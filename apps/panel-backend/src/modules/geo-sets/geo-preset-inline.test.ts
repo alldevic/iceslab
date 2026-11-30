@@ -53,10 +53,10 @@ describe('presetGeoInline', () => {
     expect(JSON.stringify(d)).not.toContain('ads.example.com');
   });
 
-  it('cn-split is not embedded (12.5 decision), even with both sets served', async () => {
+  it('cn-split is embedded too, as the old fork did (21.3): the cn domains and IPv4 networks, no ads', async () => {
     await builtin('geosite', sites);
     await builtin('geoip', ips);
-    expect(await presetGeoInline('cn-split')).toBeNull();
+    expect(await presetGeoInline('cn-split')).toEqual({ domains: { cn: ['domain:baidu.com'] }, cidrs: { cn: ['1.0.1.0/24'] } });
   });
 
   it('proxy-all has nothing to embed', async () => {
@@ -85,7 +85,7 @@ describe('presetGeoInline', () => {
 
   it('no answer when a category holds no IPv4 network, or no domain', async () => {
     await builtin('geosite', sites);
-    await builtin('geoip', datFile(geoip('RU', cidr(v6, 32)), geoip('CN', cidr([1, 0, 1, 0], 24))));
+    await builtin('geoip', datFile(geoip('RU', cidr(v6, 32)), geoip('CN', cidr(v6, 32))));
     expect(await presetGeoInline('ru-split')).toBeNull();
     expect(await presetGeoInline('cn-split')).toBeNull();
   });

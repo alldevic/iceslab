@@ -47,8 +47,9 @@ const sites = datFile(
   site('CATEGORY-ADS-ALL', domain(ROOT, 'ads.example.com')),
   site('CATEGORY-RU', domain(ROOT, 'yandex.ru')),
   site('CATEGORY-GOV-RU', domain(ROOT, 'gosuslugi.ru')),
+  site('CN', domain(ROOT, 'baidu.com')),
 );
-const ips = datFile(geoip('RU', cidr([5, 3, 0, 0], 16)));
+const ips = datFile(geoip('RU', cidr([5, 3, 0, 0], 16)), geoip('CN', cidr([1, 0, 1, 0], 24)));
 
 const REALITY = {
   security: 'reality',
@@ -106,13 +107,18 @@ describe('GET /sub/:token with the switch on', () => {
     expect(before[0]).toContain('geosite:category-ru');
   });
 
-  it('cn-split is the same as without the sets, geosite:cn named (12.5 decision)', async () => {
+  it('cn-split carries its lists as the old fork did (21.3), and names geosite:cn without the sets', async () => {
     const t = await user();
     const before = await sub(t, 'xrayjson', 'cn-split');
+    expect(before).toContain('geosite:cn');
     await builtin('geosite', sites);
     await builtin('geoip', ips);
-    expect(await sub(t, 'xrayjson', 'cn-split')).toBe(before);
-    expect(before).toContain('geosite:cn');
+    for (const format of ['xrayjson', 'xrayjson-array']) {
+      const body = await sub(t, format, 'cn-split');
+      expect(body).toContain('domain:baidu.com');
+      expect(body).toContain('1.0.1.0/24');
+      expect(body).not.toMatch(/geosite:|geoip:/);
+    }
   });
 
   it('proxy-all is the same as without the sets', async () => {

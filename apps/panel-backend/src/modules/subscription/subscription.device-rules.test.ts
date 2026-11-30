@@ -282,15 +282,17 @@ describe.skipIf(!XRAY_BIN)('xray -test accepts the split presets with the lists 
       domains: { 'category-ru': ['domain:yandex.ru', 'full:www.example.ru', 'keyword:ruword', 'regexp:^a\\.ru$'], 'category-gov-ru': ['domain:gosuslugi.ru'] },
       cidrs: { ru: ['5.3.0.0/16', '77.88.0.0/16'] },
     },
+    // cn-split too since 21.3 (the old fork's coverage); the ad category is in neither document.
+    'cn-split': { domains: { cn: ['domain:baidu.com', 'full:www.example.cn', 'keyword:cnword'] }, cidrs: { cn: ['1.0.1.0/24'] } },
   };
-  it.each(['ru-split'] as const)('%s: flat, balancer and array', (routingPreset) => {
+  it.each(['ru-split', 'cn-split'] as const)('%s: flat, balancer and array', (routingPreset) => {
     const opts = { routingPreset, presetGeoInline: INLINE[routingPreset] };
     for (const config of [
       buildXrayJson(LOADABLE, opts),
       buildXrayJson(LOADABLE, { ...opts, bundle: 'balancer' }),
       ...(JSON.parse(buildXrayJsonArray(LOADABLE, opts)) as unknown[]).map((c) => JSON.stringify(c)),
     ]) {
-      expect(config).not.toMatch(/geosite:|geoip:/);
+      expect(config).not.toMatch(/geosite:|geoip:|category-ads-all/);
       expect(run(XRAY_BIN, (f) => ['-test', '-c', f], config, { XRAY_LOCATION_ASSET: empty })).toBe('');
     }
   });

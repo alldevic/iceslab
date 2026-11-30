@@ -1219,6 +1219,21 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
 
   app.get(`${config.SUBSCRIPTION_PATH_PREFIX}/:token`, subOptions, serve);
   app.get(`${config.SUBSCRIPTION_PATH_PREFIX}/:token/:client`, subOptions, serve);
+
+  // With the Remnawave facade on, the same subscription under the facade's
+  // prefix: `<prefix>/api/sub/<token>[/<client>]` (milestone 21.3). The shop's
+  // gateway (SUBSCRIPTION_LINK_MODE=minishop) fetches PANEL_API_URL + /sub/<short
+  // uuid>, and the facade's short uuid is the subscription token. It treats a 3xx
+  // as a failure (502), so the old fork's redirect to /sub was no answer for it:
+  // this is the body itself, from the same handler and the same limits. It sits
+  // here and not in the facade plugin because it is public (the token is the
+  // credential) and must answer, errors included, exactly as /sub does. Facade
+  // off: not registered, a plain 404.
+  if (config.REMNAWAVE_COMPAT_ENABLED) {
+    const facadeSub = `/${config.REMNAWAVE_COMPAT_PREFIX}/api/sub`;
+    app.get(`${facadeSub}/:token`, subOptions, serve);
+    app.get(`${facadeSub}/:token/:client`, subOptions, serve);
+  }
 }
 
 /**

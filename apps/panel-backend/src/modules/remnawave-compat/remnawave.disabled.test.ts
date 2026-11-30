@@ -34,6 +34,9 @@ describe('facade flag off (default)', () => {
       ['GET', '/rw/api/users'],
       ['POST', '/rw/api/users'],
       ['GET', '/rw/api/nodes'],
+      // The shop's public subscription route exists only with the facade (21.3).
+      ['GET', '/rw/api/sub/aaaaaaaaaaaa'],
+      ['GET', '/rw/api/sub/aaaaaaaaaaaa/singbox'],
     ] as const) {
       const res = await app.inject({ method, url, headers: auth });
       expect(res.statusCode, `${method} ${url}`).toBe(404);

@@ -382,6 +382,19 @@ export const CLIENTS = {
     // No rule of CLIENT_RULES names it, so a request from it (UA `INCY/...`,
     // hosts.ts DESCRIPTION_CLIENTS) falls to the Default rule: plain links.
     format: 'plain',
+    // The iOS listing (6756943388) was in the Russian storefront on 2026-09-16
+    // and is gone from it on 2026-10-28: `lookup?id=6756943388&country=ru` -> 0,
+    // `country=us` -> 1, with Telegram present and Proton VPN absent as the
+    // controls (customer patch 0001, carried over). Android is on Google Play and
+    // desktop on GitHub, so the gap is the iPhone tab only. Two look-alikes in
+    // the Russian storefront on 2026-10-28, neither by LLC ITDEV: "Incy VPN
+    // Випиэн" and "INCY VPN ВПН Випиэн".
+    storeGap: { ios: 'ru-storefront' },
+    storeNameAlike: true,
+    // Ships with the local listener's authorisation ON (customer, 2026-09-05; fork
+    // catalog, carried over). Still stated on the card: a buyer who turned it off
+    // has no way to learn what that cost them.
+    localProxyAuth: 'on-by-default',
     uaSamples: [],
     uaUnknown: 'not researched yet',
   },

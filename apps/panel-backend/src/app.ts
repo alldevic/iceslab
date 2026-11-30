@@ -351,8 +351,9 @@ export async function buildApp(opts: { log?: { level: string; stream: { write(li
   // the plugin and mounted under /<prefix>, so they never meet the native API.
   // Off (the default): nothing is mounted and the panel is the base. After the
   // global rate limit, the security gate and the scope hook, like every route;
-  // the scope hook maps its resources (requiredCompatScope). It has no public
-  // route: every one is behind requireAuth.
+  // the scope hook maps its resources (requiredCompatScope). Every route of the
+  // plugin is behind requireAuth; the one public path under the prefix,
+  // `/api/sub/:token`, is registered by the subscription module (21.3).
   if (config.REMNAWAVE_COMPAT_ENABLED) {
     await app.register(remnawaveCompatRoutes, { prefix: `/${config.REMNAWAVE_COMPAT_PREFIX}` });
   }

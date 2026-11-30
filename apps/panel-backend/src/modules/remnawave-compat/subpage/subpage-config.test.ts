@@ -441,7 +441,8 @@ describe('an app the store does not give this buyer', () => {
     expect(note.en).toContain('Karing');
     expect(note.en).not.toContain('Shadowrocket');
     expect(note.en).not.toContain('V2Box');
-    expect(note.ru).toContain('ставятся без этого ограничения');
+    // One free alternative on the iPhone tab since INCY left the Russian storefront (21.3).
+    expect(note.ru).toContain('ставится без этого ограничения');
     // Similar-named apps are another publisher's.
     expect(note.en).toContain('similar names');
   });
@@ -472,7 +473,18 @@ describe('an app the store does not give this buyer', () => {
     const t = titles(appOn(doc, 'ios', 'Karing'));
     expect(t).not.toContain('A paid app');
     expect(t.some((x) => x.startsWith('Not in'))).toBe(false);
-    expect(titles(appOn(doc, 'ios', 'INCY')).some((x) => x.startsWith('Not in'))).toBe(false);
+    // INCY left the Russian storefront on 2026-10-28 (customer patch 0001, 21.3), so it
+    // is no longer an example of an available app on the iPhone tab.
+  });
+
+  it('says INCY is not in the Russian App Store on the iPhone tab only (21.3)', () => {
+    const incy = appOn(doc, 'ios', 'INCY')!;
+    expect(titles(incy)[0]).toBe('Not in the Russian App Store');
+    expect(incy.blocks[0].description.en).toContain('similar names');
+    expect(incy.blocks[0].description.en).not.toContain('INCY is free');
+    for (const p of ['android', 'windows', 'linux'] as const) {
+      expect(titles(appOn(doc, p, 'INCY')).some((x) => x.startsWith('Not in')), p).toBe(false);
+    }
   });
 
   it('names the price of a paid app with its measurement date, and offers only free alternatives', () => {
@@ -489,12 +501,13 @@ describe('an app the store does not give this buyer', () => {
   });
 
   it('agrees in number with the list it names', () => {
-    const one = appOn(doc, 'appleTV', 'Shadowrocket')!.blocks[0].description;
-    const many = appOn(doc, 'ios', 'Shadowrocket')!.blocks[0].description;
+    // The Apple TV tab names three, the iPhone tab one (INCY is out of the Russian storefront there, 21.3).
+    const many = appOn(doc, 'appleTV', 'Shadowrocket')!.blocks[0].description;
+    const one = appOn(doc, 'ios', 'Shadowrocket')!.blocks[0].description;
     expect(many.en).toMatch(/ are free and work /);
     expect(many.ru).toContain('ставятся бесплатно и работают');
     // Either way somebody is named, so the note never ends in a bare price.
-    expect(one.en).toMatch(/On this tab .+ (is|are) free/);
+    expect(one.en).toMatch(/On this tab Karing is free/);
   });
 
   it('keeps the AmneziaWG buyer off subscription clients', () => {

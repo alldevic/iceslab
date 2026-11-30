@@ -102,6 +102,8 @@ describe('the availability fields of the catalog', () => {
 
   it('are read from CLIENTS: V2Box is out of the Russian store, Shadowrocket costs money', () => {
     expect(CLIENTS.v2box.storeGap).toEqual({ ios: 'ru-storefront' });
+    expect(CLIENTS.incy.storeGap).toEqual({ ios: 'ru-storefront' });
+    expect(CLIENTS.incy.localProxyAuth).toBe('on-by-default');
     expect(CLIENTS.shadowrocket.storePrice).toEqual({ ios: '249 ₽', appletv: '249 ₽' });
   });
 });

@@ -129,11 +129,11 @@ export const ConfigSchema = z.object({
     .transform((s) => s.toLowerCase() === 'true' || s === '1'),
   // The split presets of the xray-json documents carry the region's domain and
   // IPv4 lists themselves instead of naming geosite:/geoip: categories
-  // (milestone 12.5), for ru-split only (cn-split is ~4 MB and stays as the
-  // base, with geosite:/geoip:): Happ and INCY on mobile trim their geo files to the tags
-  // their routing profile names, and a named category is then missing. The lists
+  // (milestone 12.5; both splits since 21.3, as the old fork did): Happ and INCY
+  // on mobile trim their geo files to the tags their routing profile names, and
+  // a named category is then missing (the core refuses to start). The lists
   // come from the panel's verified built-in sets and cost about 300 KB a
-  // document; with a set unverified or a category missing the document names the
+  // ru-split document and several MB a cn-split one; with a set unverified or a category missing the document names the
   // categories as before. Off by default: the document is the base's, byte for
   // byte. Independent of GEO_SELF_HOST.
   SUBSCRIPTION_XRAY_GEO_INLINE: z

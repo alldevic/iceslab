@@ -1043,10 +1043,22 @@ describe('the split presets embed the region\'s lists (f12-21)', () => {
     expect(strategy([{ match: ['geosite:category-ru'], action: 'direct', note: '' }])).toBe('IPIfNonMatch');
   });
 
-  it('cn-split is issued as the base, with the data handed in or without (12.5 decision)', () => {
+  it('cn-split embeds its lists as the old fork did (21.3); without the data it names the categories', () => {
     const base = buildXrayJson([xrayEp], { routingPreset: 'cn-split' });
-    expect(buildXrayJson([xrayEp], { routingPreset: 'cn-split', presetGeoInline: CN })).toBe(base);
     expect(text(JSON.parse(base).routing.rules)).toContain('geosite:cn');
+    const cfg = parse(buildXrayJson([xrayEp], { routingPreset: 'cn-split', presetGeoInline: CN }));
+    expect(cfg.routing.rules[0]).toEqual({ type: 'field', domain: ['domain:baidu.com'], outboundTag: 'direct' });
+    expect(cfg.routing.rules[1]!.ip as string[]).toEqual(expect.arrayContaining(['10.0.0.0/8', '1.0.1.0/24']));
+    noRegionRef(text(cfg.routing.rules) + text((cfg as unknown as { dns: unknown }).dns));
+    expect(text(cfg.routing.rules)).not.toContain('block');
+  });
+
+  it('a Happ/INCY document names no geo category at all: not the ads one, not private (the core would refuse to start)', () => {
+    for (const [preset, data] of [['ru-split', RU], ['cn-split', CN]] as const) {
+      const body = buildXrayJsonArray([xrayEp, xrayEp2], { routingPreset: preset, presetGeoInline: data });
+      expect(body).not.toMatch(/geosite:|geoip:/);
+      expect(body).not.toContain('category-ads-all');
+    }
   });
 
   it('the array form: every element carries the lists', () => {

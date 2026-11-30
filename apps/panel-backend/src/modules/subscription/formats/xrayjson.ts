@@ -232,13 +232,11 @@ const PRIVATE_CIDRS: readonly string[] = [
   '255.255.255.255/32',
 ];
 
-/** The embedded data when this document is to carry it: ru-split, not the router form, every category of the preset covered. */
+/** The embedded data when this document is to carry it: a split preset, not the router form, every category of the preset covered. */
 function inlineFor(opts: XrayJsonBuildOpts): PresetGeoInline | null {
   const inline = opts.presetGeoInline;
   if (!inline || opts.ownPresetRules || opts.forRouter) return null;
   const preset = opts.routingPreset ?? 'proxy-all';
-  // ru-split only: cn-split stays as the base (12.5).
-  if (preset !== 'ru-split') return null;
   const want = splitGeoTags(preset);
   if (want.geosite.length === 0) return null;
   if (!want.geosite.every((t) => inline.domains[t]?.length) || !want.geoip.every((t) => inline.cidrs[t]?.length)) return null;

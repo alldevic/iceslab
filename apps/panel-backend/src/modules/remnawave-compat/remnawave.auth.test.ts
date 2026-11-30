@@ -37,6 +37,8 @@ function facadeRoutes(): { method: string; url: string }[] {
     if (!withMethods) continue;
     const url = stack.slice(0, depth + 1).join('');
     if (!url.startsWith('/rw/')) continue;
+    // The one public route, on purpose (21.3): the token in the path is the credential; remnawave.public-sub.test.ts.
+    if (url.startsWith('/rw/api/sub/')) continue;
     for (const method of withMethods[2]!.split(', ')) {
       if (method !== 'HEAD' && method !== 'OPTIONS') out.push({ method, url });
     }
