@@ -26,8 +26,10 @@ import { linkCellPair, nativeEngineOfIntent } from '@/lib/domain/engines';
 export type CascadeRole = 'entry' | 'transit' | 'exit';
 
 export interface CascadeLegs {
-  /** The entry's client-facing protocol (entry only). */
+  /** The entry's client-facing protocol (entry only): the primary one. */
   entryProtocol?: string | null;
+  /** 21.1: every client-facing protocol of the entry; each adds its engine. Wins over `entryProtocol` when present. */
+  entryProtocols?: readonly string[] | null;
   /** The cell of the leg this node is dialled on (transit, exit). */
   inLeg?: string | null;
   /** The cell of the leg this node dials (entry, transit). */
@@ -79,7 +81,10 @@ export function cascadeNodeChips(
   const add = (e: EngineName) => {
     if (!used.includes(e)) used.push(e);
   };
-  if (role === 'entry' && legs.entryProtocol) add(nativeEngineOfIntent(legs.entryProtocol));
+  if (role === 'entry') {
+    const protocols = legs.entryProtocols?.length ? legs.entryProtocols : legs.entryProtocol ? [legs.entryProtocol] : [];
+    for (const p of protocols) add(nativeEngineOfIntent(p));
+  }
   // `undefined` is «this screen does not know the leg» and adds nothing; `null`
   // is an unset cell, i.e. the default vless leg on xray.
   const chain = node.cores?.chainEngine;

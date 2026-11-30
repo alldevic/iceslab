@@ -8,6 +8,14 @@ import type { EngineName, NodeCoreInfo } from '@iceslab/shared';
 import {
   CHAIN_ENTRY_PROTOCOLS,
   ENTRY_PROTOCOLS,
+  canonicalEntryProtocols,
+  entryChainFactsList,
+  entryChipValues,
+  entryHas,
+  entryList,
+  entryPatch,
+  entryProtocolsOf,
+  refusedEntryList,
   entryPolicyPlace,
   protocolOptions,
   LINK_PROTOCOL_VALUES,
@@ -712,6 +720,15 @@ describe('refusedEntryChange', () => {
     for (const x of [null, undefined, 'строка']) expect(refusedEntryChange(x)).toBeNull();
     expect(refusedEntryChange({ response: { status: 409, data: { error: 'LINK_PORT_IN_USE' } } })).toBeNull();
     expect(refusedEntryChange({ response: { status: 409, data: { error: 'ENTRY_CHANGE_DROPS_USERS' } } })).toBeNull();
+    // 21.1, the shape cascade.routes.ts sends: the removed protocols under details.removed.
+    expect(
+      refusedEntryChange({
+        response: {
+          status: 409,
+          data: { error: 'ENTRY_CHANGE_DROPS_USERS', from: 'tuic', to: 'xray', conflicts: [{ nodeName: 's1', profileName: 'p' }], details: { removed: ['tuic'] } },
+        },
+      })?.protocols,
+    ).toEqual(['tuic']);
   });
 
   it('2. перечисляются все профили с нодами, мусор пропускается, from и to от сервера', () => {
@@ -738,6 +755,7 @@ describe('refusedEntryChange', () => {
         { nodeName: 'ru-01', profileName: 'vless-reality' },
         { nodeName: 'ru-02', profileName: 'vless-xhttp' },
       ],
+      protocols: [],
     });
   });
 
@@ -745,7 +763,16 @@ describe('refusedEntryChange', () => {
     const r = refusedEntryChange({
       response: { status: 409, data: { error: 'ENTRY_CHANGE_DROPS_USERS', conflicts: [] } },
     });
-    expect(r).toEqual({ from: null, to: null, conflicts: [] });
+    expect(r).toEqual({ from: null, to: null, conflicts: [], protocols: [] });
+  });
+
+  it('4. 21.1: протоколы, которые убирает сохранение, из details (список или объект) и из conflicts[].protocol', () => {
+    const refusal = (data: object) => refusedEntryChange({ response: { status: 409, data: { error: 'ENTRY_CHANGE_DROPS_USERS', conflicts: [], ...data } } });
+    expect(refusal({ details: ['tuic', 'xray'] })!.protocols).toEqual(['xray', 'tuic']);
+    expect(refusal({ details: { protocols: ['anytls'] } })!.protocols).toEqual(['anytls']);
+    expect(
+      refusal({ conflicts: [{ nodeName: 'n', profileName: 'p', protocol: 'hysteria' }], details: ['hysteria', 7] })!.protocols,
+    ).toEqual(['hysteria']);
   });
 });
 
@@ -1422,5 +1449,98 @@ describe('11.3: закреплённые имена линий, ответ се�
     expect(directionLineName('ru', { countryCode: 'NL', label: ' Pinned ' }, 'nl-01')).toBe('Pinned');
     expect(autoLineName('ru', undefined)).toBe('⚡ ru → Auto');
     expect(autoLineName('ru', 'Fastest')).toBe('Fastest');
+  });
+});
+
+describe('21.1: несколько протоколов входа', () => {
+  it('1. список в каноническом порядке без повторов, основной первый; пустое и пробелы отбрасываются', () => {
+    expect(canonicalEntryProtocols(['tuic', 'xray', 'tuic', 'hysteria'])).toEqual(['xray', 'hysteria', 'tuic']);
+    expect(entryList(' ')).toEqual([]);
+    expect(entryList(undefined)).toEqual([]);
+    expect(entryList('amneziawg')).toEqual(['amneziawg']);
+    // значение, которого контракт не знает, остаётся в конце и не пропадает
+    expect(canonicalEntryProtocols(['vless', 'xray'])).toEqual(['xray', 'vless']);
+    expect(entryPatch(['tuic', 'hysteria'])).toEqual({ entryProtocols: ['hysteria', 'tuic'], entryProtocol: 'hysteria' });
+  });
+
+  it('2. сохранённая позиция: список, а у сервера без списка один entryProtocol', () => {
+    expect(entryProtocolsOf({ entryProtocols: ['tuic', 'xray'], entryProtocol: 'xray' })).toEqual(['xray', 'tuic']);
+    expect(entryProtocolsOf({ entryProtocol: 'hysteria' })).toEqual(['hysteria']);
+    expect(entryProtocolsOf({ entryProtocols: [], entryProtocol: null })).toEqual([]);
+    expect(entryHas(['xray', 'tuic'], 'tuic')).toBe(true);
+    expect(entryHas('xray', 'tuic')).toBe(false);
+  });
+
+  it('3. пейлоад: один протокол уходит как раньше, одним entryProtocol; несколько, списком и основным', () => {
+    const one = toPositionInputs([{ key: 0, nodeIds: ['n1'], entryProtocol: 'xray', entryProtocols: ['xray'], linkProtocol: 'xray' }])[0]!;
+    expect(one).not.toHaveProperty('entryProtocols');
+    expect(one.entryProtocol).toBe('xray');
+    const many = toPositionInputs([
+      { key: 0, nodeIds: ['n1'], ...entryPatch(['wireguard', 'tuic', 'xray']), linkProtocol: 'xray' },
+      { key: 1, nodeIds: ['n2'], entryProtocol: 'xray', entryProtocols: ['xray', 'tuic'], linkProtocol: 'xray' },
+    ]);
+    expect(many[0]).toMatchObject({ entryProtocol: 'xray', entryProtocols: ['xray', 'tuic', 'wireguard'] });
+    // только входная позиция несёт протоколы входа
+    expect(many[1]).not.toHaveProperty('entryProtocol');
+    expect(many[1]).not.toHaveProperty('entryProtocols');
+  });
+
+  it('4. политика входа: «select», если в списке есть не-xray; «xray-self» только у одного xray', () => {
+    expect(entryPolicyPlace(['xray'], true)).toBe('xray-self');
+    expect(entryPolicyPlace('xray', true)).toBe('xray-self');
+    expect(entryPolicyPlace(['xray', 'tuic'], true)).toBe('select');
+    expect(entryPolicyPlace(['hysteria', 'amneziawg'], true)).toBe('select');
+    expect(entryPolicyPlace(['shadowtls'], true)).toBe('select');
+    expect(entryPolicyPlace(['xray', 'tuic'], false)).toBe('hidden');
+    expect(entryPolicyPlace([], true)).toBe('hidden');
+  });
+
+  it('5. чужие профили считаются по протоколам ВНЕ списка; отказ без направления только при xray в списке', () => {
+    const nodes = [{ id: 'n1', name: 'ru-01', countryCode: 'RU' }];
+    const profiles = [
+      { id: 'p1', protocol: 'xray', config: { subprotocol: 'trojan' } },
+      { id: 'p2', protocol: 'tuic' },
+      { id: 'p3', protocol: 'mtproto' },
+      { id: 'p4', protocol: 'wireguard' },
+    ];
+    const bindings = profiles.map((p) => ({ profileId: p.id, nodeId: 'n1', enabled: true }));
+    expect(entryBystanders(['xray', 'tuic', 'wireguard'], nodes, bindings, profiles)).toEqual([
+      { nodeId: 'n1', nodeName: 'ru-01', countryCode: 'RU', protocols: ['mtproto'], refused: ['trojan'] },
+    ]);
+    // без xray в списке профиль xray просто чужой, а отказа без направления нет
+    expect(entryBystanders(['tuic'], nodes, bindings, profiles)![0]).toMatchObject({ protocols: ['mtproto', 'wireguard', 'xray'], refused: [] });
+    expect(entryBystanders([], nodes, bindings, profiles)).toBeUndefined();
+  });
+
+  it('6. факты по каждому протоколу списка, в порядке списка', () => {
+    const facts = entryChainFactsList(['tuic', 'xray', 'mtproto']);
+    expect(facts.map((f) => [f.protocol, f.carried, f.perUserExit])).toEqual([
+      ['xray', true, true],
+      ['tuic', true, false],
+      ['mtproto', false, false],
+    ]);
+    expect(entryChainFactsList(undefined)).toEqual([]);
+  });
+
+  it('7. фишки: все протоколы цепи, затем чужое значение из сохранённого каскада', () => {
+    expect(entryChipValues(['xray'])).toEqual(CHAIN_ENTRY_PROTOCOLS);
+    expect(entryChipValues(['xray', 'vless']).slice(-1)).toEqual(['vless']);
+  });
+
+  it('8. отказы списка: ENTRY_AGENT_NO_HANDOFF (409) и ENTRY_PROTOCOLS_CONFLICT (400)', () => {
+    expect(
+      refusedEntryList({ response: { status: 409, data: { error: 'ENTRY_AGENT_NO_HANDOFF', details: { protocols: ['tuic', 'anytls'], nodeNames: ['ru-01'] } } } }),
+    ).toEqual({ code: 'ENTRY_AGENT_NO_HANDOFF', protocols: ['tuic', 'anytls'], nodeNames: ['ru-01'] });
+    expect(refusedEntryList({ response: { status: 400, data: { error: 'ENTRY_PROTOCOLS_CONFLICT', details: ['xray', 'tuic'] } } })).toEqual({
+      code: 'ENTRY_PROTOCOLS_CONFLICT',
+      protocols: ['xray', 'tuic'],
+      nodeNames: [],
+    });
+    // The shape cascade.routes.ts sends: protocols and nodeNames at the top level.
+    expect(
+      refusedEntryList({ response: { status: 409, data: { error: 'ENTRY_AGENT_NO_HANDOFF', message: 'm', nodeNames: ['s1'], protocols: ['wireguard', 'tuic'] } } }),
+    ).toEqual({ code: 'ENTRY_AGENT_NO_HANDOFF', protocols: ['tuic', 'wireguard'], nodeNames: ['s1'] });
+    expect(refusedEntryList({ response: { status: 409, data: { error: 'OTHER' } } })).toBeNull();
+    expect(refusedEntryList(null)).toBeNull();
   });
 });

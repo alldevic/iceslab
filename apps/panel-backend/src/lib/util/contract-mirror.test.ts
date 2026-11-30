@@ -175,7 +175,7 @@ function jsonKeysOf(struct: string): string[] {
 }
 
 describe('the chain block against the agent that will decode it', () => {
-  it('carries the same seven keys on both sides', () => {
+  it('carries the same eight keys on both sides', () => {
     const keys = jsonKeysOf('NodeChain');
     // Fails rather than passes empty: if the struct is renamed or the file
     // moves, this test has to say so instead of checking nothing.
@@ -183,7 +183,7 @@ describe('the chain block against the agent that will decode it', () => {
       keys.length,
       'NodeChain was not found in dto.go, so this test is checking nothing. ' +
         'Fix the pattern or the struct name, do not delete the test.',
-    ).toBe(7);
+    ).toBe(8);
     // `userCore` joined in К6 and is the reason this guard earns its keep: it
     // carries the drawing the user's core renders while the chain process holds
     // the chain, and it ships before anything reads it, so a rename on either
@@ -191,7 +191,12 @@ describe('the chain block against the agent that will decode it', () => {
     // quietly egressed from its own country. `tunnels` joined in Ф8.1 the same
     // way, ahead of the agent that raises them. `linkIngress` in A-111: a port
     // decoded into 0 there is a leg the firewall never opens.
-    expect(keys).toEqual(['engine', 'config', 'socks', 'socksPassword', 'userCore', 'tunnels', 'linkIngress']);
+    // 21.1: `userCores` joined: the hand-off per protocol of an entry that
+    // serves several. Compared as a set: the order of fields in the Go struct is
+    // not part of the wire.
+    expect([...keys].sort()).toEqual(
+      ['engine', 'config', 'socks', 'socksPassword', 'userCore', 'userCores', 'tunnels', 'linkIngress'].sort(),
+    );
     expect(jsonKeysOf('ChainLinkIngress')).toEqual(['port', 'transports', 'allowFrom']);
   });
 
@@ -416,5 +421,11 @@ describe('the tunnel IPv6 fields against the agent', () => {
   // 18.12: the fact that says the agent can steer a chain entry's IPv6.
   it('has the TPROXY-for-IPv6 fact on the core row', () => {
     expect(jsonKeysOf('CoreStatus')).toContain('awgTproxy6');
+  });
+
+  // 21.1: the fact that says the agent hands users over per core, which the
+  // panel reads before it saves an entry with several protocols.
+  it('has the chain hand-off fact on the core row', () => {
+    expect(jsonKeysOf('CoreStatus')).toContain('chainHandoff');
   });
 });

@@ -274,15 +274,14 @@ func (m *Manager) reservedPortsLocked() []dto.ReservedPortDto {
 	return held
 }
 
-// tproxyPortOf is the port the block's AmneziaWG hand-off steers to, 0 for
-// none. The two interfaces share one listener.
+// tproxyPortOf is the port the block's AmneziaWG and WireGuard hand-offs steer
+// to, 0 for none. Every interface of both shares one listener (21.1).
 func tproxyPortOf(block *dto.NodeChain) int {
-	if block.UserCore == nil {
-		return 0
-	}
-	for _, t := range []*dto.ChainUserCoreTProxy{block.UserCore.TProxy, block.UserCore.TProxy3} {
-		if t != nil && t.Port > 0 {
-			return t.Port
+	for _, u := range block.Handoffs() {
+		for _, t := range []*dto.ChainUserCoreTProxy{u.TProxy, u.TProxy3} {
+			if t != nil && t.Port > 0 {
+				return t.Port
+			}
 		}
 	}
 	return 0

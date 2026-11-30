@@ -119,6 +119,21 @@ func chainTProxyHooks(t ChainTProxy) (up, down []string, err error) {
 	return up, down, nil
 }
 
+// chainClosedHooks are the lines of an interface drawn closed (milestone 21.1,
+// 19.15's rule for AmneziaWG and WireGuard): every packet it would forward is
+// dropped, at the top of FORWARD so it is ahead of the ACCEPT the defaults
+// insert. PostUp runs last, so `-I FORWARD 1` lands above those; PostDown comes
+// first. IPv6 only where the interface has an address for it.
+func chainClosedHooks(ipv6 bool) (up, down []string) {
+	up = []string{"iptables -I FORWARD 1 -i %i -j DROP"}
+	down = []string{"iptables -D FORWARD -i %i -j DROP"}
+	if ipv6 {
+		up = append(up, "ip6tables -I FORWARD 1 -i %i -j DROP")
+		down = append([]string{"ip6tables -D FORWARD -i %i -j DROP"}, down...)
+	}
+	return up, down
+}
+
 // forInterface substitutes the interface name for %i, the one substitution
 // awg-quick makes itself. Needed where the lines run outside awg-quick.
 func forInterface(cmd, iface string) string {

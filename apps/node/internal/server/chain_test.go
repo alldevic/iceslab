@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -526,5 +527,175 @@ func TestChainPortsAreNotInTheCoresRawJson(t *testing.T) {
 	}
 	if !strings.Contains(body[strings.Index(body, `"chain"`):], chain.PortOwner) {
 		t.Fatalf("chain-socks does not appear inside the chain block:\n%s", body)
+	}
+}
+
+/*
+21.1: a cascade entry that serves several protocols is handed several hand-offs,
+one per core (NodeChain.userCores). The addressee is the engine, and for sing-box
+the instance's protocol; a broken one closes only its own core.
+*/
+
+// serverWithRunningChain is serverWithChain over a chain process that starts, so
+// a push counts as failed only for what the hand-offs themselves say.
+func serverWithRunningChain(t *testing.T, logs *strings.Builder, adapters ...core.CoreAdapter) *Server {
+	t.Helper()
+	var logger *slog.Logger
+	if logs != nil {
+		logger = slog.New(slog.NewTextHandler(logs, nil))
+	} else {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	s, err := New(Config{Logger: logger, Payload: &payload.Payload{}, Adapters: adapters, Chain: pickyChain(t)})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s
+}
+
+func entryCore(name, engine string) *closableEntryCore {
+	return &closableEntryCore{cascadeCore: cascadeCore{fakeCore: fakeCore{name: name, engine: engine, running: true}}}
+}
+
+func listBlock(cores ...dto.ChainUserCore) *dto.NodeChain {
+	b := chainBlock()
+	b.UserCore = &cores[0]
+	if len(cores) > 1 {
+		b.UserCores = cores
+	}
+	return b
+}
+
+var (
+	listSocks  = &dto.ChainUserCoreSocks{Port: 26000, Username: "chain", Password: "chain-socks-fixture-password-0000"}
+	listTProxy = &dto.ChainUserCoreTProxy{Port: 25000, Mark: 0x10000 + 51820}
+)
+
+func TestAMixedListGivesEveryCoreItsOwnHandoff(t *testing.T) {
+	xray := entryCore("vless", "xray")
+	tuic := entryCore("tuic", "singbox")
+	sbHy := entryCore("hysteria", "singbox")
+	nativeHy := entryCore("hysteria", "hysteria")
+	awg := entryCore("amneziawg", "amneziawg")
+	wg := entryCore("wireguard", "wireguard")
+	var logs strings.Builder
+	s := serverWithRunningChain(t, &logs, xray, tuic, sbHy, nativeHy, awg, wg)
+
+	_, failed, reasons := s.applyPush(context.Background(), dto.ApplyInboundsRequest{Chain: listBlock(
+		dto.ChainUserCore{Engine: "xray", Fragments: json.RawMessage(handoverFragments)},
+		dto.ChainUserCore{Engine: "singbox", Protocol: "tuic", Socks: listSocks},
+		dto.ChainUserCore{Engine: "hysteria", Socks: listSocks},
+		dto.ChainUserCore{Engine: "singbox", Protocol: "hysteria", Socks: listSocks},
+		dto.ChainUserCore{Engine: "amneziawg", TProxy: listTProxy},
+		dto.ChainUserCore{Engine: "wireguard", TProxy: &dto.ChainUserCoreTProxy{Port: 25000, Mark: 0x10000 + 51821}},
+	)})
+	if failed != 0 {
+		t.Fatalf("failed %d: %v", failed, reasons)
+	}
+	socks := `{"port":26000,"username":"chain","password":"chain-socks-fixture-password-0000"}`
+	want := map[string]string{
+		"xray":     handoverFragments,
+		"tuic":     socks,
+		"sbHy":     socks,
+		"nativeHy": socks,
+		"awg":      `{"port":25000,"mark":` + strconv.Itoa(0x10000+51820) + `}`,
+		"wg":       `{"port":25000,"mark":` + strconv.Itoa(0x10000+51821) + `}`,
+	}
+	for name, c := range map[string]*closableEntryCore{"xray": xray, "tuic": tuic, "sbHy": sbHy, "nativeHy": nativeHy, "awg": awg, "wg": wg} {
+		if len(c.got) != 1 || string(c.got[0]) != want[name] {
+			t.Errorf("%s got %q, want %s", name, c.got, want[name])
+		}
+		if len(c.closes) != 0 {
+			t.Errorf("%s was closed: %v", name, c.closes)
+		}
+	}
+	if strings.Contains(logs.String(), "no core on this node draws the cascade") {
+		t.Errorf("the alarm fired though every core took its hand-off:\n%s", logs.String())
+	}
+}
+
+func TestAnEmptyListFallsBackToTheOneUserCore(t *testing.T) {
+	tuic := entryCore("tuic", "singbox")
+	other := entryCore("anytls", "singbox")
+	s := serverWithRunningChain(t, nil, tuic, other)
+	b := singboxBlock("tuic", singboxSocks)
+	b.UserCores = nil
+	if _, failed, reasons := s.applyPush(context.Background(), dto.ApplyInboundsRequest{Chain: b}); failed != 0 {
+		t.Fatalf("failed %d: %v", failed, reasons)
+	}
+	if len(tuic.got) != 1 || len(tuic.got[0]) == 0 || len(other.got) != 1 || len(other.got[0]) != 0 {
+		t.Errorf("tuic %q, anytls %q", tuic.got, other.got)
+	}
+}
+
+// A hand-off that does not add up closes its own core and nothing else: the
+// others still take theirs.
+func TestABrokenHandoffInTheListClosesOnlyItsOwnCore(t *testing.T) {
+	tuic := entryCore("tuic", "singbox")
+	hy := entryCore("hysteria", "hysteria")
+	awg := entryCore("amneziawg", "amneziawg")
+	s := serverWithRunningChain(t, nil, tuic, hy, awg)
+
+	_, failed, reasons := s.applyPush(context.Background(), dto.ApplyInboundsRequest{Chain: listBlock(
+		dto.ChainUserCore{Engine: "singbox", Protocol: "tuic", Socks: listSocks},
+		dto.ChainUserCore{Engine: "hysteria"}, // no socks: refused
+		dto.ChainUserCore{Engine: "amneziawg", TProxy: listTProxy},
+	)})
+	if failed != 1 || !hasReason(reasons, "no socks hand-off") {
+		t.Fatalf("failed %d, reasons %v", failed, reasons)
+	}
+	if len(hy.closes) != 1 || len(hy.got) != 0 {
+		t.Errorf("the broken core: closes %v, told %d times", hy.closes, len(hy.got))
+	}
+	for name, c := range map[string]*closableEntryCore{"tuic": tuic, "awg": awg} {
+		if len(c.got) != 1 || len(c.got[0]) == 0 || len(c.closes) != 0 {
+			t.Errorf("%s: got %q, closes %v", name, c.got, c.closes)
+		}
+	}
+}
+
+// Two hand-offs for one core: which it is to take is not a guess, so the whole
+// list is refused, every core keeps what it had, and the entries it names close.
+func TestTwoHandoffsForOneCoreRefuseTheWholeList(t *testing.T) {
+	for name, pair := range map[string][2]dto.ChainUserCore{
+		"engine":   {{Engine: "hysteria", Socks: listSocks}, {Engine: "hysteria", Socks: listSocks}},
+		"instance": {{Engine: "singbox", Protocol: "tuic", Socks: listSocks}, {Engine: "singbox", Protocol: "tuic", Socks: listSocks}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tuic := entryCore("tuic", "singbox")
+			hy := entryCore("hysteria", "hysteria")
+			awg := entryCore("amneziawg", "amneziawg")
+			s := serverWithRunningChain(t, nil, tuic, hy, awg)
+			b := listBlock(pair[0], pair[1], dto.ChainUserCore{Engine: "amneziawg", TProxy: listTProxy})
+			_, failed, reasons := s.applyPush(context.Background(), dto.ApplyInboundsRequest{Chain: b})
+			if failed != 1 || !hasReason(reasons, "two hand-offs for the core") {
+				t.Fatalf("failed %d, reasons %v", failed, reasons)
+			}
+			for n, c := range map[string]*closableEntryCore{"tuic": tuic, "hy": hy, "awg": awg} {
+				if len(c.got) != 0 {
+					t.Errorf("%s was told %q though the list was refused", n, c.got)
+				}
+			}
+			// Every core the list names is closed once (a core that holds a
+			// hand-off keeps it; one with none must not fall back to direct).
+			if len(awg.closes) != 1 {
+				t.Errorf("amneziawg closes: %v", awg.closes)
+			}
+			if len(tuic.closes)+len(hy.closes) != 1 {
+				t.Errorf("closes: tuic %v, hysteria %v", tuic.closes, hy.closes)
+			}
+		})
+	}
+}
+
+// 21.1: the agent says its cores take their own hand-off, so the panel may give
+// one entry several.
+func TestACoreThatCanBeAnEntryReportsChainHandoff(t *testing.T) {
+	yes := healthBody(t, &cascadeCore{fakeCore: fakeCore{name: "tuic", engine: "singbox", running: true}})
+	if !strings.Contains(yes, `"chainHandoff":true`) {
+		t.Errorf("the fact is missing: %s", yes)
+	}
+	if no := healthBody(t, &fakeCore{name: "mtproto", running: true}); strings.Contains(no, `"chainHandoff"`) {
+		t.Errorf("a core with no hand-off reports it: %s", no)
 	}
 }

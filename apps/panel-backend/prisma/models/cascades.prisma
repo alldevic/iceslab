@@ -109,6 +109,10 @@ model CascadePosition {
   position      Int
   // Client-facing protocol; set ONLY on position 0.
   entryProtocol String?  @map("entry_protocol") @db.VarChar(32)
+  // 21.1: every client-facing protocol of the entry, the MAIN record; set only
+  // on position 0, empty elsewhere. `entryProtocol` stays as the first of them
+  // in the canonical order (xray first) for the 20.4 rollback and old readers.
+  entryProtocols String[] @default([]) @map("entry_protocols") @db.VarChar(32)
   // Protocol of the hop OUT of this position, towards the next position or a
   // direction. Concrete credentials live per node pair in CascadeLink.
   linkProtocol  String?  @map("link_protocol") @db.VarChar(32)

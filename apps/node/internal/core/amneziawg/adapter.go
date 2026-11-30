@@ -1141,6 +1141,7 @@ func (a *Adapter) ApplyInbound(port int, rawCfg json.RawMessage) error {
 	// And the hand-off to the chain, which is the push's userCore and not the
 	// inbound's: ApplyCascade set it earlier in this same push.
 	newInbound.Chain = a.cfg.Inbound.Chain
+	newInbound.ChainClosed = a.cfg.Inbound.ChainClosed
 	if wire.InboundID != "" {
 		a.inboundID = wire.InboundID
 	}
@@ -1360,17 +1361,6 @@ var _ core.CascadeReceiver = (*Adapter)(nil)
 // (`tproxy3`, its own mark), and each goes to its own interface. Both are
 // read and checked before either is applied, so a bad half changes nothing.
 func (a *Adapter) ApplyCascade(raw json.RawMessage) error {
-	if a.plain() {
-		// Plain WireGuard exits directly, it is not a chain entry (decision of
-		// 9.1). The server calls every CascadeReceiver with nil when the push
-		// holds no hand-off for it, and that is answered as "nothing to draw";
-		// a real hand-off is refused, as the server refuses an engine that is
-		// no receiver.
-		if len(raw) > 0 && string(raw) != "null" {
-			return fmt.Errorf("%s ApplyCascade: not a chain entry, its users exit directly", a.Name())
-		}
-		return nil
-	}
 	var next1, next3 *ChainTProxy
 	if len(raw) > 0 && string(raw) != "null" {
 		var wire struct {
@@ -1392,6 +1382,10 @@ func (a *Adapter) ApplyCascade(raw json.RawMessage) error {
 				return fmt.Errorf("amneziawg ApplyCascade: %w", err)
 			}
 			next1 = &t
+		}
+		if wire.TProxy3 != nil && a.plain() {
+			// Plain WireGuard has the one interface, the 1.x form (milestone 21.1).
+			return fmt.Errorf("%s ApplyCascade: a 3.1 hand-off, which a plain WireGuard interface does not carry", a.Name())
 		}
 		if wire.TProxy3 != nil {
 			t := ChainTProxy{Port: wire.TProxy3.Port, Mark: wire.TProxy3.Mark, IPv6: wire.TProxy3.IPv6 && a.tproxy6Allowed()}
@@ -1427,12 +1421,14 @@ func (a *Adapter) applyCascadeOne(next *ChainTProxy) error {
 
 	a.mu.Lock()
 	prev := a.cfg.Inbound.Chain
-	if chainEqual(prev, next) {
+	wasClosed := a.cfg.Inbound.ChainClosed != ""
+	if chainEqual(prev, next) && !wasClosed {
 		a.mu.Unlock()
 		return nil
 	}
 	if a.cfg.Inbound.PrivateKey == "" {
 		a.cfg.Inbound.Chain = next
+		a.cfg.Inbound.ChainClosed = ""
 		iface := a.cfg.Inbound.Interface
 		a.mu.Unlock()
 		a.logger.Info("amneziawg ApplyCascade: hand-off to the chain remembered, no interface yet",
@@ -1441,6 +1437,8 @@ func (a *Adapter) applyCascadeOne(next *ChainTProxy) error {
 	}
 	inbound := a.cfg.Inbound
 	inbound.Chain = next
+	// A hand-off (or none) lifts the closing of an entry that had none (21.1).
+	inbound.ChainClosed = ""
 	peers := sortedPeers(a.peers)
 	// Rendered before it is stored: a hand-off the renderer refuses must not
 	// become what the next ApplyInbound renders against.
@@ -1448,7 +1446,9 @@ func (a *Adapter) applyCascadeOne(next *ChainTProxy) error {
 		a.mu.Unlock()
 		return fmt.Errorf("amneziawg ApplyCascade: render: %w", err)
 	}
+	closedWhy := a.cfg.Inbound.ChainClosed
 	a.cfg.Inbound.Chain = next
+	a.cfg.Inbound.ChainClosed = ""
 	a.mu.Unlock()
 
 	// Not bounced while the interface is up. Stand run on se-02, 26.09: a bounce
@@ -1476,8 +1476,17 @@ func (a *Adapter) applyCascadeOne(next *ChainTProxy) error {
 			a.undoSwap(ctx, inbound.Interface, prev, next)
 			a.mu.Lock()
 			a.cfg.Inbound.Chain = prev
+			a.cfg.Inbound.ChainClosed = closedWhy
 			a.mu.Unlock()
 			return fmt.Errorf("amneziawg ApplyCascade: %w; the interface keeps the hand-off it had", err)
+		}
+		if closedWhy != "" {
+			// The steering is in; the DROP of the closing comes out last, so
+			// there is no moment with the interface's packets forwarded.
+			_, down := chainClosedHooks(true)
+			if err := a.sweepLines(ctx, inbound.Interface, down); err != nil {
+				a.logger.Error("amneziawg: lifting the closed entry", "interface", inbound.Interface, "err", err)
+			}
 		}
 		if err := writeConfig(a.cfg.ConfigPath, mustRender(inbound, peers)); err != nil {
 			return err
@@ -1491,6 +1500,93 @@ func (a *Adapter) applyCascadeOne(next *ChainTProxy) error {
 	a.logger.Info("amneziawg ApplyCascade: hand-off to the chain changed, bringing the interface up with it",
 		"interface", inbound.Interface, "chain", next != nil)
 	return a.restartInterfaceFrom(context.Background(), inbound, peers, prev)
+}
+
+var _ core.CascadeCloser = (*Adapter)(nil)
+
+// CloseCascade implements core.CascadeCloser (milestone 21.1): the push named
+// this entry and gave it no hand-off to the chain. With none held, every
+// interface of the adapter is drawn closed, FORWARD -i <iface> -j DROP in its
+// PostUp, so its users get nothing instead of leaving by the host's own route
+// out of the entry country; a hand-off already held is kept, as in the other
+// cores. The error goes back to the caller either way.
+func (a *Adapter) CloseCascade(reason string) error {
+	cause := errors.New(reason)
+	why := "cascade entry closed: " + reason
+	// A hand-off held on either interface is kept, as in the other cores.
+	for _, one := range a.both() {
+		one.mu.Lock()
+		held := one.cfg.Inbound.Chain != nil
+		one.mu.Unlock()
+		if held {
+			return cause
+		}
+	}
+	for _, one := range a.both() {
+		one.closeOne(why)
+	}
+	return cause
+}
+
+// CascadeClosed implements core.CascadeCloser: the reason, empty while open.
+func (a *Adapter) CascadeClosed() string {
+	for _, one := range a.both() {
+		one.mu.Lock()
+		why := one.cfg.Inbound.ChainClosed
+		one.mu.Unlock()
+		if why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func (a *Adapter) closeOne(why string) {
+	a.restartMu.Lock()
+	defer a.restartMu.Unlock()
+
+	a.mu.Lock()
+	if a.cfg.Inbound.Chain != nil || a.cfg.Inbound.ChainClosed == why {
+		a.mu.Unlock()
+		return
+	}
+	a.cfg.Inbound.ChainClosed = why
+	if a.cfg.Inbound.PrivateKey == "" {
+		// Nothing configured: remembered for the interface that comes.
+		a.mu.Unlock()
+		return
+	}
+	inbound := a.cfg.Inbound
+	peers := sortedPeers(a.peers)
+	a.mu.Unlock()
+	blob, err := renderConfig(inbound, peers)
+	if err != nil {
+		a.logger.Error("amneziawg: drawing the closed cascade entry failed", "interface", inbound.Interface, "err", err)
+		return
+	}
+	if err := writeConfig(a.cfg.ConfigPath, blob); err != nil {
+		a.logger.Error("amneziawg: writing the closed cascade entry", "interface", inbound.Interface, "err", err)
+		return
+	}
+	a.saveState()
+	if a.cfg.AwgQuickBin != "" && interfaceExists(inbound.Interface) {
+		// In place, not bounced: a bounce drops every session, and the DROP is
+		// the only thing that has to change. Swept first so a repeat never
+		// doubles the line.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		up, down := chainClosedHooks(inbound.Address6 != "")
+		_ = a.sweepLines(ctx, inbound.Interface, down)
+		for _, l := range up {
+			argv := strings.Fields(forInterface(l, inbound.Interface))
+			if out, err := a.cfg.runCmd(ctx, argv[0], argv[1:]...); err != nil {
+				a.logger.Error("amneziawg: closing the cascade entry", "interface", inbound.Interface,
+					"line", strings.Join(argv, " "), "err", err, "out", strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	a.logger.Warn(a.Name()+": no hand-off to the chain, the entry forwards nothing",
+		"interface", inbound.Interface, "why", why)
 }
 
 // ipv6ShapeChanges: whether handing the interface from `prev` to `next` changes

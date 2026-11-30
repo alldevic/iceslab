@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from 'vitest';
-import { policyBadgeFacts, policyCoverage, policyReachFacts } from '@/contours/nodes/lib/policyReach';
+import { policyBadgeFacts, policyCoverage, policyReachFacts, policyViaChainCores } from '@/contours/nodes/lib/policyReach';
 import type { NodeCore } from '@/lib/domain/nodes';
 
 /**
@@ -185,5 +185,44 @@ describe('policyCoverage', () => {
     expect(policyCoverage(null)).toEqual({ applied: [], missing: [], unknown: [] });
     expect(policyCoverage(undefined)).toEqual({ applied: [], missing: [], unknown: [] });
     expect(policyCoverage([])).toEqual({ applied: [], missing: [], unknown: [] });
+  });
+});
+
+describe('21.1: policyViaChain, ядра, чьих пользователей политика достаёт через цепь входа', () => {
+  const cores = [
+    core({ name: 'xray', rendersPolicy: true, provisioned: true }),
+    core({ name: 'tuic', engine: 'singbox', rendersPolicy: false, provisioned: true }),
+    core({ name: 'amneziawg', rendersPolicy: false, provisioned: true }),
+    core({ name: 'hysteria', engine: 'hysteria', rendersPolicy: undefined, provisioned: true }),
+  ];
+
+  it('1. охваченное через цепь ядро переходит из «не применяет» и «молчит» в «применяет»', () => {
+    const c = policyCoverage(cores, ['tuic', 'hysteria']);
+    expect(c.applied).toEqual(['xray', 'tuic (singbox)', 'hysteria (hysteria)'].filter((x) => x !== 'hysteria (hysteria)').concat(['hysteria']));
+    expect(c.missing).toEqual(['amneziawg']);
+    expect(c.unknown).toEqual([]);
+    expect(policyViaChainCores(cores, ['tuic', 'hysteria'])).toEqual(['tuic (singbox)', 'hysteria']);
+  });
+
+  it('2. без policyViaChain всё как прежде', () => {
+    expect(policyCoverage(cores)).toEqual(policyCoverage(cores, []));
+    expect(policyCoverage(cores).missing).toEqual(['tuic (singbox)', 'amneziawg']);
+    expect(policyViaChainCores(cores, undefined)).toEqual([]);
+  });
+
+  it('3. ядро, которое политику рисует само, в «через цепь» не попадает; пустое ядро не охвачено никем', () => {
+    expect(policyViaChainCores(cores, ['xray'])).toEqual([]);
+    const empty = [core({ name: 'tuic', rendersPolicy: false, provisioned: false })];
+    expect(policyCoverage(empty, ['tuic'])).toEqual({ applied: [], missing: [], unknown: [] });
+  });
+
+  it('4. нода, у которой политику рисует только цепь входа, получает applies, а не not-applicable', () => {
+    const only = [core({ name: 'amneziawg', rendersPolicy: false }), core({ name: 'tuic', rendersPolicy: false })];
+    expect(policyReachFacts(only)).toEqual({ state: 'not-applicable', gap: 'no-router' });
+    expect(policyReachFacts(only, ['tuic'])).toEqual({ state: 'applies', router: { name: 'tuic' } });
+    // ядро не установлено: охватывать нечего
+    expect(policyReachFacts([core({ name: 'tuic', rendersPolicy: false, installed: false })], ['tuic'])).toEqual({ state: 'not-applicable', gap: 'no-router' });
+    expect(policyBadgeFacts({ policyId: 'p', cores: { cores: only }, policyViaChain: ['tuic'] })).toBeNull();
+    expect(policyBadgeFacts({ policyId: 'p', cores: { cores: only } })?.state).toBe('not-applicable');
   });
 });

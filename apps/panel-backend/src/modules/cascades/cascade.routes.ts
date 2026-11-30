@@ -16,6 +16,7 @@ import { CascadeNodeInOtherCascadeError } from './cascade-exclusive.js';
 import {
   CascadeDirectionShapeError,
   CascadeEntryNotChainableError,
+  CascadeEntryProtocolsConflictError,
   CascadeValidationError,
 } from './cascade.validation.js';
 
@@ -34,6 +35,15 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
       message: err.message,
       directionIndex: err.directionIndex,
       directionTag: err.directionTag,
+    });
+  }
+  // Before the general one: it is a CascadeValidationError with a code of its own.
+  if (err instanceof CascadeEntryProtocolsConflictError) {
+    return reply.code(400).send({
+      error: err.code,
+      message: err.message,
+      entryProtocol: err.entryProtocol,
+      entryProtocols: err.entryProtocols,
     });
   }
   if (err instanceof CascadeValidationError) {
@@ -124,6 +134,15 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
     // 409: well-formed, and in conflict with what those nodes have installed.
     return reply.code(409).send({ error: err.code, message: err.message, conflicts: err.conflicts });
   }
+  if (err instanceof svc.CascadeEntryAgentNoHandoffError) {
+    // 409 by fact: the node reported its cores and none hands users over per core.
+    return reply.code(409).send({
+      error: err.code,
+      message: err.message,
+      nodeNames: err.nodeNames,
+      protocols: err.protocols,
+    });
+  }
   if (err instanceof svc.CascadeEntryProtocolNotOnSingboxError) {
     // 409 like ENTRY_CANNOT_CHAIN: the profiles are named, none is guessed.
     return reply.code(409).send({ error: err.code, message: err.message, conflicts: err.conflicts });
@@ -138,6 +157,8 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
       from: err.from,
       to: err.to,
       conflicts: err.conflicts,
+      // 21.1: the protocols taken out that have users.
+      details: { removed: err.removed },
     });
   }
   if (err instanceof svc.CascadeEntryNodesDroppedError) {

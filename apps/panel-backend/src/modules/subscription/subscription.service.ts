@@ -378,7 +378,12 @@ function endpointDescriptors(e: SubscriptionEndpoint): (string | undefined)[] {
       ? PLAIN_LABEL[e.subprotocol]
       : e.protocol === 'xray'
         ? TRANSPORT_LABEL[e.network ?? 'raw']
-        : PROTOCOL_LABEL[e.protocol],
+        : // 21.1: the WireGuard host of a cascade entry carries the cascade's name, and the
+          // protocol tells it from the cascade's other lines. Any other WireGuard
+          // endpoint has no protocol to say (its name is unchanged).
+          e.protocol === 'wireguard' && e.cascadeEntry
+          ? 'WireGuard'
+          : PROTOCOL_LABEL[e.protocol],
     e.hostRemark && e.hostRemark !== 'Default' ? e.hostRemark : undefined,
     String(e.port),
   ];
@@ -1032,7 +1037,8 @@ export async function generateSubscription(
   // 11.4: and through sing-box (tuic, anytls, shadowtls, shadowsocks), one
   // lookup per protocol a binding actually has.
   const singboxEntryLabels = new Map<string, Map<string, string>>();
-  for (const protocol of SINGBOX_ENTRY_PROTOCOLS) {
+  // 21.1: and plain WireGuard, an entry like AmneziaWG whose host is the cascade.
+  for (const protocol of [...SINGBOX_ENTRY_PROTOCOLS, 'wireguard']) {
     const nodeIds = [...new Set(bindings.filter((b) => b.profile.protocol === protocol).map((b) => b.node.id))];
     if (nodeIds.length === 0) continue;
     singboxEntryLabels.set(protocol, await getHysteriaEntryLabels(nodeIds, groupIds, entryReach, protocol));
@@ -1523,6 +1529,7 @@ export async function generateSubscription(
           privateKey: device.privateKey,
           allowedIp: `${peer.ip}/32`,
           ...peerIpv6(b.node.id, 'wg', cfg.subnet6, peer.ip),
+          ...(cascadeLabel ? { cascadeEntry: true as const } : {}),
           deviceId: device.id,
           deviceIndex: idx + 1,
           ...(cfg.presharedKey === true && device.presharedKey ? { presharedKey: device.presharedKey } : {}),

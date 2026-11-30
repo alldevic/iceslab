@@ -70,6 +70,18 @@ missing `migrate` dependency. If you restore with the `v0.3.1` script, run
 `ICESLAB_REF=v0.3.1 scripts/ops/deploy.sh` first, as above, and check
 `docker ps` shows the images of that build.
 
+## A cascade with several entry protocols on older code
+
+A cascade can name several entry protocols (`cascade_positions.entry_protocols`,
+milestone 21.1); `entry_protocol` keeps the first of them, the **primary**, for
+older readers. Code from before 21.1 reads that column only, so after a
+downgrade the cascade serves **the primary protocol alone**; the users of the
+other protocols are no longer handed to the chain and leave the entry node
+directly, from its own address, not through the exit. The column stays in the
+database and the list is there again when a newer build starts. A restore of a
+backup taken before 21.1 needs none of this: the old database has the one
+protocol it had.
+
 ## What a rollback does not bring back
 
 Changes made in the panel after the backup (users, hosts, traffic), and what the

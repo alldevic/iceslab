@@ -126,6 +126,14 @@ export interface Node {
    * node never carries a copy of them.
    */
   policyId: string | null;
+  /**
+   * 21.1: the entry protocols whose users this node's policy reaches THROUGH the
+   * chain (the node is the entry of a cascade, and the chain of the entry draws
+   * the policy for their hand-off). Cores serving them count as covered by the
+   * policy though their own adapter does not draw it. Absent = a server older
+   * than the field: nothing is claimed.
+   */
+  policyViaChain?: string[];
   /** Who answers the name lookups of this node's users (nodes.mapper.ts). null =
    *  the node's built-in resolver set; absent on a server older than the field. */
   dns?: DnsCfg | null;

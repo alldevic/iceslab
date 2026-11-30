@@ -129,3 +129,53 @@ func TestAmneziawgHandoffCarriesTheIPv6FlagOnlyWhenSet(t *testing.T) {
 		t.Errorf("an agent that does not know the flag read %+v, %v", old, err)
 	}
 }
+
+// 21.1: plain WireGuard is handed the 1.x TPROXY form and no other, and a
+// sing-box instance of hysteria is a hand-off addressee.
+func TestWireguardAndSingboxHysteriaHandoffsHaveTheirShapes(t *testing.T) {
+	tp := &ChainUserCoreTProxy{Port: 25000, Mark: 0x1ca6c, IPv6: true}
+	raw, err := (&ChainUserCore{Engine: EngineWireguard, TProxy: tp}).Payload()
+	if err != nil || string(raw) != `{"port":25000,"mark":117356,"ipv6":true}` {
+		t.Errorf("wireguard: %s, %v", raw, err)
+	}
+	for name, u := range map[string]ChainUserCore{
+		"no tproxy":   {Engine: EngineWireguard},
+		"3.1 form":    {Engine: EngineWireguard, TProxy: tp, TProxy3: tp},
+		"socks":       {Engine: EngineWireguard, TProxy: tp, Socks: &ChainUserCoreSocks{Port: 1}},
+		"3.1 alone":   {Engine: EngineWireguard, TProxy3: tp},
+		"fragments":   {Engine: EngineWireguard, TProxy: tp, Fragments: []byte(`{}`)},
+		"awg no form": {Engine: EngineAmneziawg},
+	} {
+		if _, err := u.Payload(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	socks := &ChainUserCoreSocks{Port: 26000, Username: "u", Password: "p"}
+	if _, err := (&ChainUserCore{Engine: EngineSingbox, Protocol: ProtocolHysteria, Socks: socks}).Payload(); err != nil {
+		t.Errorf("singbox hysteria: %v", err)
+	}
+	if _, err := (&ChainUserCore{Engine: EngineSingbox, Protocol: ProtocolName("vless"), Socks: socks}).Payload(); err == nil {
+		t.Error("singbox vless accepted")
+	}
+	if IsSingboxEntryProtocol(ProtocolHysteria) || !IsSingboxHandoffProtocol(ProtocolHysteria) || !IsSingboxHandoffProtocol(ProtocolTuic) {
+		t.Error("entry and hand-off protocol sets drifted")
+	}
+}
+
+func TestHandoffsIsTheListOrTheOneUserCore(t *testing.T) {
+	one := &ChainUserCore{Engine: EngineXray}
+	if h := (&NodeChain{UserCore: one}).Handoffs(); len(h) != 1 || h[0] != one {
+		t.Errorf("one: %v", h)
+	}
+	list := []ChainUserCore{{Engine: EngineXray}, {Engine: EngineHysteria}}
+	if h := (&NodeChain{UserCore: &list[0], UserCores: list}).Handoffs(); len(h) != 2 || h[1].Engine != EngineHysteria {
+		t.Errorf("list: %v", h)
+	}
+	if h := (&NodeChain{}).Handoffs(); len(h) != 0 {
+		t.Errorf("none: %v", h)
+	}
+	var nilBlock *NodeChain
+	if len(nilBlock.Handoffs()) != 0 {
+		t.Error("nil block")
+	}
+}

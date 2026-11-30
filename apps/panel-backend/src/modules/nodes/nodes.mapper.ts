@@ -205,6 +205,15 @@ export interface PublicNodeDto {
    */
   cascadeNeedsEngines?: CascadeEngineNeed[];
   /**
+   * 21.1: the entry protocols the node's policy acts on THROUGH the cascade's
+   * chain, not through the core that serves them: the non-xray protocols of
+   * this node's cascade entry (enabled cascade, living). Those cores render no
+   * policy themselves, so the screen's "this core ignores the node policy"
+   * must not be said of them. Empty when the node is not such an entry. Present
+   * on the list and on GET by id.
+   */
+  policyViaChain?: string[];
+  /**
    * Phase 9.2: what the agent says lies in its geo directory. null = it has
    * not said (an agent older than geo, or not polled yet), which the card
    * shows as "the node did not report" and never as "behind".
@@ -275,6 +284,7 @@ export const NODE_DTO_FIELDS = [
   'deferredDns',
   'hiddenByCascade',
   'cascadeNeedsEngines',
+  'policyViaChain',
   'cores[].reason',
   'geo',
   'geoIntended',

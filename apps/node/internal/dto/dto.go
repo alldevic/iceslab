@@ -418,6 +418,12 @@ type NodeChain struct {
 	//
 	// Absent on a transit or an exit: they have no user core to hand over from.
 	UserCore *ChainUserCore `json:"userCore,omitempty"`
+	// UserCores (milestone 21.1) is every hand-off of a cascade entry that
+	// serves several protocols, one per core: sent only when there is more than
+	// one, and UserCore is then the first of them. Mirrors NodeChain.userCores.
+	// An agent that does not know the key reads UserCore alone, a panel that
+	// does not send it leaves it empty: see Handoffs.
+	UserCores []ChainUserCore `json:"userCores,omitempty"`
 	// Tunnels are the AWG tunnels this node's legs ride in, phase 8, on both
 	// ends of each leg. Mirrors NodeChain.tunnels. Shipped in the contract ahead
 	// of the agent's half (Ф8.2); until then no panel sends it.
@@ -427,6 +433,26 @@ type NodeChain struct {
 	// NodeChain.linkIngress: the agent opens these in the firewall on every
 	// push and at start from the stored push.
 	LinkIngress []ChainLinkIngress `json:"linkIngress,omitempty"`
+}
+
+// Handoffs is every hand-off the block carries: UserCores when the panel sent
+// the list, else the one UserCore (a panel without 21.1 sends nothing else), or
+// none for a transit or an exit.
+func (c *NodeChain) Handoffs() []*ChainUserCore {
+	if c == nil {
+		return nil
+	}
+	if len(c.UserCores) > 0 {
+		out := make([]*ChainUserCore, len(c.UserCores))
+		for i := range c.UserCores {
+			out[i] = &c.UserCores[i]
+		}
+		return out
+	}
+	if c.UserCore != nil {
+		return []*ChainUserCore{c.UserCore}
+	}
+	return nil
 }
 
 // ChainLinkIngress mirrors ChainLinkIngress in shared/transport.ts.
@@ -457,8 +483,8 @@ type ChainTunnel struct {
 
 // ChainUserCore mirrors NodeChain.userCore in shared/transport.ts, which is a
 // union by engine: xray carries Fragments, hysteria carries Socks (phase 6),
-// amneziawg carries TProxy (phase 7), singbox carries Socks and the Protocol
-// of the instance that takes it (11.5).
+// amneziawg carries TProxy (phase 7), wireguard carries TProxy alone (21.1),
+// singbox carries Socks and the Protocol of the instance that takes it (11.5).
 //
 // Go has no sum types, so the union is optional halves here and the rule is
 // enforced by Payload: the half that belongs to the named engine must be there,
@@ -520,6 +546,14 @@ func IsSingboxEntryProtocol(p ProtocolName) bool {
 	return false
 }
 
+// IsSingboxHandoffProtocol: the protocols a sing-box instance can be handed to
+// the chain for (21.1): the entry protocols and hysteria, whose sing-box
+// instance is told alongside the native core. Mirrors
+// SINGBOX_HANDOFF_PROTOCOLS in shared/transport.ts.
+func IsSingboxHandoffProtocol(p ProtocolName) bool {
+	return IsSingboxEntryProtocol(p) || p == ProtocolHysteria
+}
+
 // Payload is what the adapter of the named engine receives, or an error for a
 // block whose halves do not match its engine.
 //
@@ -553,17 +587,26 @@ func (u *ChainUserCore) Payload() (json.RawMessage, error) {
 			return nil, fmt.Errorf("chain userCore: engine xray carries a tproxy hand-off")
 		}
 		return u.Fragments, nil
-	case EngineAmneziawg:
+	case EngineAmneziawg, EngineWireguard:
 		// Same failure shape as the other two: an awg entry told "nothing"
 		// draws no TPROXY rules, and its users leave by the host's own route,
 		// out of the entry country.
 		// One of the two interfaces at least (t07-6b): an entry that serves
 		// 3.1 alone has no 1.x hand-off.
+		if u.Engine == EngineWireguard {
+			// Plain WireGuard has the one interface, the 1.x form (21.1).
+			if u.TProxy == nil {
+				return nil, fmt.Errorf("chain userCore: engine wireguard carries no tproxy hand-off")
+			}
+			if u.TProxy3 != nil {
+				return nil, fmt.Errorf("chain userCore: engine wireguard carries a 3.1 tproxy hand-off")
+			}
+		}
 		if u.TProxy == nil && u.TProxy3 == nil {
 			return nil, fmt.Errorf("chain userCore: engine amneziawg carries no tproxy hand-off")
 		}
 		if hasFragments || u.Socks != nil {
-			return nil, fmt.Errorf("chain userCore: engine amneziawg carries another engine's hand-off")
+			return nil, fmt.Errorf("chain userCore: engine %s carries another engine's hand-off", u.Engine)
 		}
 		h := AwgHandoff{TProxy3: u.TProxy3}
 		if u.TProxy != nil {
@@ -578,7 +621,7 @@ func (u *ChainUserCore) Payload() (json.RawMessage, error) {
 		if u.Socks == nil {
 			return nil, fmt.Errorf("chain userCore: engine singbox carries no socks hand-off")
 		}
-		if !IsSingboxEntryProtocol(u.Protocol) {
+		if !IsSingboxHandoffProtocol(u.Protocol) {
 			return nil, fmt.Errorf("chain userCore: engine singbox names protocol %q, which is not a sing-box cascade entry", u.Protocol)
 		}
 		if hasFragments {
@@ -858,6 +901,13 @@ type CoreStatus struct {
 	// in a scratch chain). Absent for an agent of 18.11 and for a host without it:
 	// the panel then keeps IPv6 off an interface handed to a chain.
 	AwgTproxy6 bool `json:"awgTproxy6,omitempty"`
+	// ChainHandoff (milestone 21.1): this core takes its own hand-off of the
+	// chain, and the agent hands every core of a cascade entry its own from
+	// NodeChain.userCores. Mirrors CoreStatus.chainHandoff. Set for a core that
+	// can be an entry (core.CascadeReceiver); absent from an older agent, which
+	// reads one userCore alone: the panel refuses a list of several protocols
+	// for it (ENTRY_AGENT_NO_HANDOFF).
+	ChainHandoff bool `json:"chainHandoff,omitempty"`
 	// Provisioned tells "this core has a config and should be running" apart
 	// from "nobody has configured this core yet". The installer registers an
 	// adapter for every protocol the operator might switch on later, so an

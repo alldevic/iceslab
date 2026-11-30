@@ -1,9 +1,8 @@
 import { Fragment, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, SegmentedControl, Select, Stack, Switch, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Box, Chip as MantineChip, SegmentedControl, Select, Stack, Switch, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { Link } from 'react-router-dom';
-import type { CascadeProtocol } from '@/lib/domain/cascades';
 import type { Node } from '@/lib/domain/nodes';
 import { COUNTRIES, countryFlag, countryName } from '@/lib/domain/countries';
 import { protocolLabelCompact } from '@/lib/domain/protocols';
@@ -30,10 +29,11 @@ import {
   CHAIN_ENTRY_PROTOCOLS,
   entryNoteKind,
   isSingboxEntry,
+  entryChipValues,
+  entryList,
   isKnownProtocol,
   legParamFacts,
   poolRowFacts,
-  protocolOptions,
   statusTone,
   type CellGap,
   type EntryBystander,
@@ -333,8 +333,8 @@ export function PositionRow({
   usedElsewhere,
   addNodeLabel,
   onNodes,
-  entryProtocol,
-  onEntryProtocol,
+  entryProtocols,
+  onEntryProtocols,
   entryNote,
   canUp,
   canDown,
@@ -355,8 +355,9 @@ export function PositionRow({
   usedElsewhere: string[];
   addNodeLabel: string;
   onNodes: (ids: string[]) => void;
-  entryProtocol: CascadeProtocol | null;
-  onEntryProtocol: (v: CascadeProtocol) => void;
+  /** 21.1: the entry protocols (position 0), null on the other positions. At least one stays selected. */
+  entryProtocols: string[] | null;
+  onEntryProtocols: (list: string[]) => void;
   /** Строка под селектором протокола входа: сюда идёт предупреждение, что цепь
    *  трафик этого протокола пока не несёт. Варианты из списка при этом НЕ
    *  прячутся: оператор должен видеть, что это планируется. */
@@ -396,7 +397,7 @@ export function PositionRow({
           meta={role === 'entry' ? 'core' : 'status'}
           // The leg's cell is picked under the pool; the page hands it in so
           // the pickers judge the cell this pool has to carry (A-170).
-          legs={{ entryProtocol, ...(linkCell !== undefined ? { outLeg: linkCell } : {}) }}
+          legs={{ entryProtocol: entryProtocols?.[0] ?? null, entryProtocols, ...(linkCell !== undefined ? { outLeg: linkCell } : {}) }}
           // Every position links onward, to the next position or to the
           // directions, so every machine in a pool has to be able to build one.
           needsLink
@@ -410,18 +411,29 @@ export function PositionRow({
         {entryNote}
       </Stack>
 
-      <Stack gap={6} className="cascade-hop-field">
-        <FieldLabel muted={entryProtocol === null}>{t('cascadeCreate.entryProtocol')}</FieldLabel>
-        {entryProtocol === null ? (
+      <Stack gap={6} className="cascade-hop-field cascade-hop-field-entries">
+        <FieldLabel muted={entryProtocols === null}>{t('cascadeCreate.entryProtocols')}</FieldLabel>
+        {entryProtocols === null ? (
           <InertField>{t('cascadeCreate.notApplicable')}</InertField>
         ) : (
-          <Select
-            data={protocolOptions(entryProtocol)}
-            value={entryProtocol}
-            allowDeselect={false}
-            error={!isKnownProtocol(entryProtocol)}
-            onChange={(v) => v && onEntryProtocol(v as CascadeProtocol)}
-          />
+          // 21.1: any number of protocols, at least one. The group ignores the
+          // click that would empty it: a cascade without an entry protocol is
+          // not a shape the server stores.
+          <MantineChip.Group
+            multiple
+            value={entryProtocols}
+            onChange={(v) => {
+              if (v.length > 0) onEntryProtocols(entryList(v));
+            }}
+          >
+            <Box style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {entryChipValues(entryProtocols).map((p) => (
+                <MantineChip key={p} value={p} size="xs" variant="outline" color={isKnownProtocol(p) ? 'cyan' : 'red'}>
+                  {protocolLabelCompact(p)}
+                </MantineChip>
+              ))}
+            </Box>
+          </MantineChip.Group>
         )}
       </Stack>
 
@@ -2013,16 +2025,20 @@ export function EntryPolicyRow({
  * ошибка оператора, а свойство протокола, о котором он должен знать заранее.
  */
 export function EntryChainNote({
-  facts,
+  facts: factsInput,
   noEntryCore = false,
+  added = [],
 }: {
-  facts: EntryChainFacts | null;
+  /** One protocol's facts (older callers) or the list of them (21.1), in the list's order. */
+  facts: EntryChainFacts | EntryChainFacts[] | null;
+  /** 21.1: protocols the operator added to a stored cascade in this form. Their users start leaving through the exit country; the save does not ask, so the screen says it. */
+  added?: string[];
   /** Первая нода входа не несёт ядра ни для одного входа (entryProtocolDefault
    *  сказал none): говорится первым, это причина, а не следствие. */
   noEntryCore?: boolean;
 }) {
   const { t } = useTranslation();
-  const kind = entryNoteKind(facts);
+  const all = factsInput === null ? [] : Array.isArray(factsInput) ? factsInput : [factsInput];
   if (noEntryCore) {
     return (
       <Note tone={RED} icon={<WarnIcon size={13} color={RED} />}>
@@ -2030,24 +2046,44 @@ export function EntryChainNote({
       </Note>
     );
   }
-  if (!facts || !kind) return null;
-  if (kind === 'notCarried') {
-    return (
-      <Note tone={RED} icon={<WarnIcon size={13} color={RED} />}>
-        {t('cascadeCreate.entryNotCarried', { protocol: facts.protocol, supported: chainEntryList() })}
-      </Note>
-    );
-  }
+  const refused = all.filter((f) => entryNoteKind(f) === 'notCarried');
+  const autoOnly = all.filter((f) => entryNoteKind(f) === 'autoOnly');
+  const singbox = autoOnly.filter((f) => isSingboxEntry(f.protocol));
+  const handoffs = autoOnly.length;
   return (
     <>
-      <Note tone={MIST} icon={<InfoIcon size={13} color={MIST} />}>
-        {t('cascadeCreate.entryAutoOnly', { protocol: facts.protocol === 'amneziawg' ? 'AmneziaWG' : facts.protocol })}
-      </Note>
+      {refused.map((f) => (
+        <Note key={`refused-${f.protocol}`} tone={RED} icon={<WarnIcon size={13} color={RED} />}>
+          {t('cascadeCreate.entryNotCarried', { protocol: f.protocol, supported: chainEntryList() })}
+        </Note>
+      ))}
+      {autoOnly.length > 0 && (
+        // 21.1: one sentence for all the non-xray protocols of the list, the
+        // edge the operator must hear where they pick: Auto only, Russian
+        // addresses by the entry node's own policy.
+        <Note tone={MIST} icon={<InfoIcon size={13} color={MIST} />}>
+          {t('cascadeCreate.entryAutoOnly', {
+            protocol: autoOnly.map((f) => (f.protocol === 'amneziawg' ? 'AmneziaWG' : protocolLabelCompact(f.protocol))).join(', '),
+          })}{' '}
+          {t('cascadeCreate.entryNonXrayHint')}
+        </Note>
+      )}
       {/* 11.4: the sing-box entries need an agent that takes their hand-off; an
           older one refuses the block and the cascade does not work. */}
-      {isSingboxEntry(facts.protocol) && (
+      {singbox.map((f) => (
+        <Note key={`singbox-${f.protocol}`} tone={AMBER} icon={<WarnIcon size={13} color={AMBER} />}>
+          {t('cascadeCreate.entrySingboxAgent', { protocol: f.protocol })}
+        </Note>
+      ))}
+      {/* 21.1: several hand-offs at once need an agent that reports chainHandoff. */}
+      {handoffs > 1 && (
         <Note tone={AMBER} icon={<WarnIcon size={13} color={AMBER} />}>
-          {t('cascadeCreate.entrySingboxAgent', { protocol: facts.protocol })}
+          {t('cascadeCreate.entryManyHandoffs')}
+        </Note>
+      )}
+      {added.length > 0 && (
+        <Note tone={AMBER} icon={<WarnIcon size={13} color={AMBER} />}>
+          {t('cascadeCreate.entryAdded', { protocols: added.map((p) => protocolLabelCompact(p)).join(', ') })}
         </Note>
       )}
     </>

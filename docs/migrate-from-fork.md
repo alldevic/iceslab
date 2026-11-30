@@ -23,7 +23,7 @@ traffic history, the admin account and its 2FA, API tokens, the node trust
 - A window of downtime for the panel: from the stop of backend and frontend
   (step 5 below) to the moment `/health` answers. The images are built BEFORE
   the stop (step 2), so the window holds no build: the copy of the database,
-  54 migrations, the transforms and the verification (they grow with the size of
+  55 migrations, the transforms and the verification (they grow with the size of
   the database; the 20.3 stand, a small synthetic one, took seconds), the swap
   and the start of the containers. The script prints the measured window at the
   end ("the panel was down for ..."). Measure it on a copy first if it matters
@@ -69,7 +69,7 @@ Then:
 6. **on a copy of the database** (`<db>_migrating`): the 7 migrations of this
    fork whose effect the old database already has are marked applied, the 15
    names only the old fork has leave the journal, `prisma migrate deploy` applies
-   the other 48 + 6, then the transforms below, then the verification (the
+   the other 48 + 7, then the transforms below, then the verification (the
    schema equals this fork's, the journal is exactly this fork's, no row of a
    common table is lost, the checksums of secrets are equal);
 7. `TRUST_PROXY_HOPS` is written into `.env.production` with the value the old
@@ -116,6 +116,7 @@ not counted and not touched.
 
 | Step | What |
 |---|---|
+| bridge-entries | `hardening.bridgeNonXrayInbounds` (the old fork's bridges A and B: the non-xray inbounds of an entry node went through the cascade) becomes **entry protocols** of the cascade, before the key is removed. A node with the flag that sits in position 0 of an **enabled cascade with exactly one direction** adds the protocols of its enabled bindings to the position: `tuic`, `anytls`, `shadowtls`, `amneziawg`, plain `wireguard`, and `hysteria` / `shadowsocks` when every binding of that protocol in the pool is on sing-box; the list is written in the canonical order (xray first when the position had it, which `entry_protocol` keeps as the primary). **Not carried, and written to the report** (`bridge-entries-not-carried`): a native hysteria, xray on sing-box, mtproto, naive, mieru, a shadowsocks on xray, and every cascade with **several directions** (the old bridge did not work there either), a disabled cascade, a flagged node that is not an entry. The list belongs to the position, so it applies to every node of position 0: when the flag stood on some of them only, the report warns (`bridge-entries-pool-partial`). Where the old fork split Russian addresses by the cascade member's policy, that policy is the entry node's policy now (egress-policies) and the chain of the entry draws it for these protocols too |
 | hardening-strip | removes `zapret2`, `bridgeNonXrayInbounds`, `egressPolicy` from `nodes.hardening` (the strict schema of this fork answers 400 otherwise); values go to the report |
 | egress-policies | the egress policy of a **node** becomes a node policy `fork-<node>`; the policy of a **cascade member** only when the node is in exactly one position and has no policy of its own; rules the old compiler dropped anyway (zapret2, link-out on a node, WARP without WARP) are dropped with a reason. Everything else is written in full to `egress-policies-not-converted.json`: move it by hand |
 | geo | geo sources with their own URLs become url sets (`<name>-site`, `<name>-ip`); the default runetfreedom source is not carried (the built-in sets are its place); categories become the composite sets `geo-custom` (domains) and `geo-custom-ip` (addresses) with the same names, lower-cased; `ext:geo-custom.dat:X` in stored rules becomes `ext:geo-custom:x`. **Nothing is rolled out to nodes**: do it from the geo screen when the sets are built |
@@ -132,6 +133,7 @@ not counted and not touched.
 |---|---|---|
 | zapret2: `hardening.zapret2`, `/applyEgress`, self-tune, `nodes.egress_tune` | not carried over by decision | values are in the report; clean the nodes (below) |
 | Post-quantum REALITY / VLESS Encryption fields, `abusePolicy` of a profile | dropped by decision | **blocking**: re-issue the profiles first, or `--accept-loss` (and type the sentence): clients holding links built on them stop connecting |
+| `bridgeNonXrayInbounds` | the new fork has no switch; the entry protocols of the cascade replace it | converted for single-direction cascades (step bridge-entries); the rest is in the report, those users leave the node directly |
 | Egress policies of cascade members | one policy per node here | the unambiguous ones are converted, the rest are in the report |
 | Geo sources and categories | another subsystem (geo sets) | converted; rollout to nodes is yours |
 | Hysteria port-hopping range | the agent reports it now | comes back after the agent is reinstalled; until then the subscription does not carry it |

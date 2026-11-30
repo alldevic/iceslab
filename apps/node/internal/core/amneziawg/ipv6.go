@@ -155,7 +155,7 @@ func (a *Adapter) hostCanTProxy6() bool {
 // stale fact) is served without it, and the interface then has no IPv6 address
 // (withDefaults), so nothing of the client's IPv6 leaves around the chain.
 func (a *Adapter) tproxy6Allowed() bool {
-	if a.plain() || !a.hostCanNAT6() {
+	if !a.hostCanNAT6() {
 		return false
 	}
 	return a.hostCanTProxy6()

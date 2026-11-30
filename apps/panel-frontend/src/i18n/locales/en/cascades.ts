@@ -34,6 +34,7 @@ export const cascades = {
     hopsLeft: '{{n}} left',
     nodePlaceholder: 'pick a node',
     entryProtocol: 'Entry protocol',
+    entryProtocols: 'Entry protocols',
     linkProtocol: 'Link to next',
     linkProtocolBalancer: 'Link to exits',
     notApplicable: 'not applicable',
@@ -106,7 +107,17 @@ export const cascades = {
     // The edge, and it belongs where the operator picks the entry: hearing it
     // from a user who "cannot choose a country" is worse.
     entryAutoOnly:
-      'A {{protocol}} entry leaves through Auto or by policy rules; picking the exit per user is available only to an xray entry.',
+      'Entry over {{protocol}} leaves through Auto or by policy rules; picking the exit per user is available only to an xray entry.',
+    // 21.1: what a list with non-xray protocols means, said once under the picker.
+    entryNonXrayHint: 'Non-xray entries go to Auto; Russian addresses go by the entry node policy.',
+    entryManyHandoffs:
+      'Several hand-offs at once need an up-to-date agent on every entry node (it reports chainHandoff): an older one takes the first only, and the save is refused while it reports it.',
+    entryAdded:
+      'Added to the entry: {{protocols}}. Their users on the entry nodes will start leaving through the exit country instead of the entry node. The save does not ask for confirmation.',
+    entryNoHandoff:
+      'The agent of an entry node cannot take several hand-offs ({{protocols}}). Update the agent of {{nodes}} or keep one non-xray protocol.',
+    entryConflict:
+      'The entry protocol and the list of entry protocols disagree ({{protocols}}). Reload the page and save again.',
     // The four sing-box entries (11.4): the entry node's agent must take their
     // hand-off, an older one refuses the block loudly and the cascade stays
     // down; the delivery reason says so. Update the entry nodes' agents first.
@@ -198,6 +209,8 @@ export const cascades = {
     // before it happens. The SERVER names from and to: guessing them from the
     // form would caption the wrong change if the form moved again meanwhile.
     entryDropTitle: 'Change the cascade entry from {{from}} to {{to}}?',
+    entryDropTitleList: 'Take {{protocols}} out of the cascade entry?',
+    entryDropProtocols: 'Removed from the entry: {{protocols}}. Their users on these nodes stop going through the cascade.',
     entryDropTitleBare: 'Change the cascade entry?',
     entryDropBody: 'The xray traffic of these profiles is left without a direction at the entry and is refused (profiles of other cores leave direct, out of the entry country):',
     entryDropRow: '{{profile}} on {{node}}',

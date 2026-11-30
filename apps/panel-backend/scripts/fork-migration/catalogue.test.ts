@@ -25,12 +25,12 @@ describe('the two migration chains (20.3)', () => {
     if (listed) expect(listed).toEqual([...old].sort());
   });
 
-  it('50 migrations are common, 15 are the old fork only, 61 the new one only', () => {
+  it('50 migrations are common, 15 are the old fork only, 62 the new one only', () => {
     const o = new Set(old);
     const w = new Set(omega);
     expect(old.filter((n) => w.has(n))).toHaveLength(50);
     expect(old.filter((n) => !w.has(n))).toHaveLength(15);
-    expect(omega.filter((n) => !o.has(n))).toHaveLength(61);
+    expect(omega.filter((n) => !o.has(n))).toHaveLength(62);
   });
 
   it('the seven analogs exist in this repository and replace old migrations only', () => {
@@ -46,10 +46,10 @@ describe('the two migration chains (20.3)', () => {
     expect([...OLD_ONLY_MIGRATIONS].sort()).toEqual(old.filter((n) => !w.has(n)).sort());
   });
 
-  it('48 migrations of the base and 6 of the new fork are left to run', () => {
+  it('48 migrations of the base and 7 of the new fork are left to run', () => {
     const run = migrationsToApply();
-    expect(run).toHaveLength(54);
-    expect(run.filter((n) => n >= '20261126')).toHaveLength(6);
+    expect(run).toHaveLength(55);
+    expect(run.filter((n) => n >= '20261126')).toHaveLength(7);
     expect(run.filter((n) => n < '20261126')).toHaveLength(48);
   });
 });

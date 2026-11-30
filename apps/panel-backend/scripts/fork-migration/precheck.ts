@@ -6,6 +6,7 @@ import { block, newReport, note, warn, type Report } from './report.js';
 import { rowCounts } from './snapshot.js';
 import { checkStoredContent, LOSSY_KEYS } from './stored-content.js';
 import { readFileSync } from 'node:fs';
+import { planBridgeEntries, type BridgeCascade } from './transforms/bridge-entries.js';
 
 /**
  * The pre-check of 20.3 (`--check`, and the first step of `--run`): reads the
@@ -148,7 +149,14 @@ async function classes(c: Client, r: Report): Promise<void> {
   const z = withKey('zapret2');
   if (z.length) warn(r, 'zapret2-config', `${z.length} nodes carry a zapret2 configuration. The new fork does not have zapret2: the values go to the report and the keys are removed. The zapret2 services and the self-tune timer stay on those nodes until cleaned by hand (the document lists them).`, z);
   const bridge = withKey('bridgeNonXrayInbounds');
-  if (bridge.length) warn(r, 'bridge-non-xray', `${bridge.length} nodes have bridgeNonXrayInbounds; the key is removed (the new fork has no such switch).`, bridge);
+  if (bridge.length) {
+    warn(
+      r,
+      'bridge-non-xray',
+      `${bridge.length} nodes have bridgeNonXrayInbounds. The new fork has no such switch; a node in position 0 of an enabled cascade with ONE direction gets the protocols of its bound inbounds as entry protocols of the cascade (step bridge-entries), anything else is not carried and its users leave the node directly. Per node below.`,
+      await bridgeVerdicts(c, bridge),
+    );
+  }
   const nodeEg = withKey('egressPolicy');
   if (nodeEg.length) note(r, 'egress-policy-node', `${nodeEg.length} nodes have an egress policy; each becomes a node policy "fork-<node>".`, nodeEg);
   const tuned = nodes.filter((n) => n.egress_tune !== null).map((n) => n.name);
@@ -170,6 +178,46 @@ async function classes(c: Client, r: Report): Promise<void> {
   );
   const used = ext.filter((e) => Number(e.n) > 0);
   if (used.length) note(r, 'geo-custom-refs', 'Stored rules name ext:geo-custom.dat categories; they are rewritten to the composite sets.', used);
+}
+
+/** What becomes of each bridge flag: the protocols it will add, or why nothing. */
+async function bridgeVerdicts(c: Client, flagged: string[]): Promise<unknown[]> {
+  const nodes = await rows<{ id: string; name: string }>(c, `SELECT id, name FROM nodes WHERE deleted_at IS NULL AND name = ANY($1::text[]) ORDER BY name`, [flagged]);
+  const cascades = await rows<{ cascade_id: string; cascade: string; enabled: boolean; directions: string; position_id: string; entry_protocol: string | null; node_id: string; node: string; flagged: boolean }>(
+    c,
+    `SELECT c.id AS cascade_id, c.name AS cascade, c.enabled,
+            (SELECT count(*)::text FROM cascade_directions d WHERE d.cascade_id = c.id) AS directions,
+            p.id AS position_id, p.entry_protocol, n.id AS node_id, n.name AS node, (n.hardening ->> 'bridgeNonXrayInbounds' = 'true') AS flagged
+       FROM cascades c
+       JOIN cascade_positions p ON p.cascade_id = c.id AND p."position" = 0
+       JOIN cascade_position_nodes pn ON pn.position_id = p.id
+       JOIN nodes n ON n.id = pn.node_id AND n.deleted_at IS NULL
+      ORDER BY c.name, n.name`,
+  );
+  const grouped = new Map<string, BridgeCascade>();
+  for (const x of cascades) {
+    const g = grouped.get(x.cascade_id) ?? { id: x.cascade_id, name: x.cascade, enabled: x.enabled, directions: Number(x.directions), positionId: x.position_id, entryProtocol: x.entry_protocol, entryProtocols: [], pool: [] };
+    g.pool.push({ id: x.node_id, name: x.node, flagged: x.flagged });
+    grouped.set(x.cascade_id, g);
+  }
+  const bindings = await rows<{ node_id: string; protocol: string; engine: string | null }>(
+    c,
+    `SELECT b.node_id, p.protocol, p.engine FROM profile_node_bindings b JOIN profiles p ON p.id = b.profile_id WHERE b.enabled`,
+  );
+  const plan = planBridgeEntries(
+    nodes.map((n) => ({ id: n.id, name: n.name, flagged: true })),
+    [...grouped.values()],
+    bindings.map((b) => ({ nodeId: b.node_id, protocol: b.protocol, engine: b.engine })),
+  );
+  return nodes.map((n) => {
+    const p = plan.plans.find((x) => x.nodes.includes(n.name));
+    return {
+      node: n.name,
+      becomes: p ? { cascade: p.cascade, entryProtocols: p.entryProtocols } : null,
+      notCarried: plan.notCarried.filter((x) => x.node === n.name).map((x) => ({ cascade: x.cascade, what: x.what, reason: x.reason })),
+      poolPartial: plan.partialPools.filter((x) => p && x.cascade === p.cascade).length > 0,
+    };
+  });
 }
 
 async function content(c: Client, r: Report): Promise<void> {

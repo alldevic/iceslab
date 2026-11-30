@@ -62,10 +62,62 @@ function assertLinkCellExists(protocol: string | null | undefined, where: string
  * About the protocol's nature, not about what is allowed: what may be saved is
  * CHAIN_ENTRY_PROTOCOLS (both since t07-wire).
  */
-export const ENTRIES_ONLY_THROUGH_CHAIN: readonly string[] = ['hysteria', 'amneziawg', ...SINGBOX_ENTRY_PROTOCOLS];
+export const ENTRIES_ONLY_THROUGH_CHAIN: readonly string[] = [
+  'hysteria',
+  'amneziawg',
+  // 21.1: a WireGuard user is a key, like an AmneziaWG one.
+  'wireguard',
+  ...SINGBOX_ENTRY_PROTOCOLS,
+];
 
 export function entryReachesCascadeOnlyThroughChain(protocol: string | null | undefined): boolean {
   return protocol != null && ENTRIES_ONLY_THROUGH_CHAIN.includes(protocol);
+}
+
+/**
+ * 21.1: the entry protocols of a position or hop row, in the canonical order.
+ * The list column is the main record; a row written before it reads as the one
+ * protocol `entry_protocol` names. And so does a row whose primary was moved
+ * alone, by a writer that does not know the list (the 20.4 rollback, a script):
+ * a list that does not start with the stored primary is stale, and the primary
+ * wins, which is also what "after a rollback only the primary is left" means.
+ */
+export function entryProtocolsOf(p: {
+  entryProtocols?: readonly string[] | null;
+  entryProtocol?: string | null;
+}): string[] {
+  const list = canonicalEntryOrder(p.entryProtocols ?? []);
+  if (list.length === 0) return p.entryProtocol ? [p.entryProtocol] : [];
+  if (p.entryProtocol && list[0] !== p.entryProtocol) return [p.entryProtocol];
+  return list;
+}
+
+/** CHAIN_ENTRY_PROTOCOLS order (xray first); a name outside it keeps its place at the end. */
+export function canonicalEntryOrder(list: readonly string[]): string[] {
+  const rank = (x: string): number => {
+    const i = (CHAIN_ENTRY_PROTOCOLS as readonly string[]).indexOf(x);
+    return i < 0 ? CHAIN_ENTRY_PROTOCOLS.length : i;
+  };
+  return [...new Set(list)].map((x, i) => ({ x, i })).sort((a, b) => rank(a.x) - rank(b.x) || a.i - b.i).map((e) => e.x);
+}
+
+export function entryHas(list: readonly string[], protocol: string): boolean {
+  return list.includes(protocol);
+}
+
+export function entryHasXray(list: readonly string[]): boolean {
+  return list.includes('xray');
+}
+
+/** Some protocol of the list reaches the cascade only through the chain, so the
+ *  entry node's chain process takes users from at least one other core. */
+export function entryHandsOverCores(list: readonly string[]): boolean {
+  return list.some((x) => entryReachesCascadeOnlyThroughChain(x));
+}
+
+/** More than one hand-off: the contract carries `userCores` and the agent must know it. */
+export function entryHandoffCount(list: readonly string[]): number {
+  return list.filter((x) => entryReachesCascadeOnlyThroughChain(x)).length;
 }
 
 /** A sing-box entry (11.4): the hand-off names the instance by this protocol. */
@@ -104,6 +156,41 @@ export class CascadeValidationError extends Error {
     super(message);
     this.name = 'CascadeValidationError';
   }
+}
+
+/**
+ * `entryProtocol` and `entryProtocols` that name different things: 400
+ * ENTRY_PROTOCOLS_CONFLICT. The singular is the PRIMARY (first in the canonical
+ * order) of the list, so a client that echoes back what it read agrees.
+ */
+export class CascadeEntryProtocolsConflictError extends CascadeValidationError {
+  readonly code = 'ENTRY_PROTOCOLS_CONFLICT';
+  constructor(
+    public entryProtocol: string,
+    public entryProtocols: string[],
+  ) {
+    super(
+      `entryProtocol ${entryProtocol} and entryProtocols [${entryProtocols.join(', ')}] do not agree: ` +
+        `send one of them, or make entryProtocol the first of the list`,
+    );
+    this.name = 'CascadeEntryProtocolsConflictError';
+  }
+}
+
+/**
+ * What a save says about the entry, as one pair: the list in the canonical
+ * order and its primary. Either field alone is enough; both must agree.
+ * A payload with neither is returned as it is (the topology check names it).
+ */
+export function normalizeEntryProtocols<T extends { entryProtocol?: string | undefined; entryProtocols?: string[] | undefined }>(
+  p: T,
+): T {
+  if (!p.entryProtocols && !p.entryProtocol) return p;
+  const list = canonicalEntryOrder(p.entryProtocols ?? [p.entryProtocol!]);
+  if (p.entryProtocols && p.entryProtocol && p.entryProtocol !== list[0]) {
+    throw new CascadeEntryProtocolsConflictError(p.entryProtocol, p.entryProtocols);
+  }
+  return { ...p, entryProtocols: list, entryProtocol: list[0] };
 }
 
 /**
@@ -237,11 +324,12 @@ export function validateCascadeTopology(
 
   sorted.forEach((p, i) => {
     const isEntry = i === 0;
-    if (isEntry && !p.entryProtocol) {
+    const protocols = entryProtocolsOf(p);
+    if (isEntry && protocols.length === 0) {
       throw new CascadeValidationError('the entry position needs an entryProtocol');
     }
-    if (isEntry && p.entryProtocol) assertEntryIsChainable(p.entryProtocol);
-    if (!isEntry && p.entryProtocol) {
+    if (isEntry) for (const x of protocols) assertEntryIsChainable(x);
+    if (!isEntry && protocols.length > 0) {
       throw new CascadeValidationError(
         `entryProtocol is only valid on the entry, not position ${p.position}`,
       );
@@ -479,7 +567,8 @@ export function foldPositionsIntoHops(
     {
       nodeId: entry.nodeIds[0]!,
       position: 0,
-      ...(entry.entryProtocol ? { entryProtocol: entry.entryProtocol } : {}),
+      // The legacy hop holds the primary protocol only (21.1).
+      ...(entryProtocolsOf(entry)[0] ? { entryProtocol: entryProtocolsOf(entry)[0] as CascadeHopInput['entryProtocol'] } : {}),
       ...(entry.linkProtocol ? { linkProtocol: entry.linkProtocol } : {}),
     },
   ];

@@ -603,6 +603,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			}
 			cs.RendersPolicy = &rendersPolicy
 			cs.RendersDns = &rendersDns
+			// 21.1: a core that can be a cascade entry takes its own hand-off
+			// from userCores, so the panel may give one entry several.
+			_, cs.ChainHandoff = adapter.(core.CascadeReceiver)
 			// Whether this core is configured at all. Same optional-interface
 			// pattern; adapters that don't report count as configured.
 			if p, ok := adapter.(core.Provisionable); ok {
@@ -1331,6 +1334,28 @@ func (s *Server) applyPush(
 	return o.applied, o.failed, o.reasons
 }
 
+// cascadeTarget is one core's share of a push's cascade: the engine (and, for
+// sing-box, the protocol of the instance) that takes it, and its payload.
+type cascadeTarget struct {
+	engine, protocol string
+	payload          json.RawMessage
+}
+
+// closeTarget is an entry core drawn closed in this push, and why.
+type closeTarget struct {
+	core   *dto.ChainUserCore
+	reason string
+}
+
+// handoffKey names the core a hand-off is for, the way isRouter matches it:
+// the engine, and for sing-box the protocol of the instance too.
+func handoffKey(engine, protocol string) string {
+	if engine == string(dto.EngineSingbox) {
+		return engine + "/" + protocol
+	}
+	return engine
+}
+
 // pushOutcome is applyPush with the parts the cores refused named, which is
 // what persistAccepted needs to store only what they took.
 type pushOutcome struct {
@@ -1468,10 +1493,10 @@ func (s *Server) applyPushKept(
 	// that knows it must therefore IGNORE the fragments: two processes drawing
 	// one chain fight over the link port, and the loser's users go nowhere.
 	chainInForce := false
-	// The entry core that is drawn closed in this push, and why (19.15, item 4):
-	// the userCore of a block whose hand-off no core was given.
-	var closeTarget *dto.ChainUserCore
-	closeReason := ""
+	// The entry cores that are drawn closed in this push, each with its why
+	// (19.15, item 4; 21.1: one per hand-off, a broken one closes only its own
+	// core): the userCore of a block whose hand-off no core was given.
+	var closeTargets []closeTarget
 	// The block whose hand-off the user's core is drawn to: the pushed one,
 	// unless the chain refused it while an earlier one still runs.
 	handoffBlock := req.Chain
@@ -1512,22 +1537,26 @@ func (s *Server) applyPushKept(
 		// 19.15: with no `cascade` block either, nothing below draws this
 		// node's entry, and a core told nothing draws `direct`. The entry the
 		// block names is closed instead.
-		if req.Cascade == nil && req.Chain.UserCore != nil {
-			closeTarget = req.Chain.UserCore
-			closeReason = "this agent cannot run a chain process"
+		if req.Cascade == nil {
+			for _, u := range req.Chain.Handoffs() {
+				closeTargets = append(closeTargets, closeTarget{u, "this agent cannot run a chain process"})
+			}
 		}
 	}
 
-	var cascadeFragments json.RawMessage
-	router := ""
-	// For engine singbox, the instance that takes the hand-off: every sing-box
-	// instance answers to the engine, and only the protocol tells them apart.
-	routerProtocol := ""
+	// The hand-offs this push draws, one per core (21.1): the engine (and for
+	// sing-box the protocol of the instance) says which core takes it, and
+	// the payload is that engine's own shape of it.
+	var targets []cascadeTarget
 	// Set when the userCore block is malformed. Then NO adapter is told about a
 	// cascade in this push, not even "nil": nil means "you are no longer an
 	// entry", and a hysteria entry told that renders with no outbounds, which
 	// sends its users straight out of the entry country. Refusing leaves every
 	// core on whatever it last applied, and the refusal travels back as a reason.
+	//
+	// 21.1: with several hand-offs, a broken one refuses only its own core
+	// (closed when it holds none) and the others are delivered; the whole list
+	// is refused when no hand-off is usable or two of them name one core.
 	userCoreRefused := false
 	if chainInForce {
 		// The chain block brings its own drawing for the user's core: the same
@@ -1538,32 +1567,62 @@ func (s *Server) applyPushKept(
 		if req.Cascade != nil {
 			s.cfg.Chain.NoteCascadeIgnored()
 		}
-		if handoffBlock != nil && handoffBlock.UserCore != nil {
+		if handoffs := handoffBlock.Handoffs(); len(handoffs) > 0 {
 			// One shape per engine since phase 6: xray gets its fragments, a
 			// hysteria entry gets the socks hand-off. A block whose halves do not
 			// match its engine is refused OUT LOUD and delivered to nobody: handed
 			// on as "nothing", a hysteria entry would render with no outbounds and
 			// send every user out of the entry country with a working connection.
-			payload, err := handoffBlock.UserCore.Payload()
-			if err != nil {
-				s.logger.Error("applyInbounds: chain userCore refused, every core keeps what it had", "err", err)
+			seen := make(map[string]bool, len(handoffs))
+			twice := ""
+			for _, u := range handoffs {
+				key := handoffKey(string(u.Engine), string(u.Protocol))
+				if seen[key] {
+					twice = key
+				}
+				seen[key] = true
+			}
+			if twice != "" {
+				// Two hand-offs for one core: which one it is meant to take is
+				// not a guess to make. The whole list is refused.
+				err := fmt.Errorf("chain userCores: two hand-offs for the core %s", twice)
+				s.logger.Error("applyInbounds: chain userCores refused, every core keeps what it had", "err", err)
 				failed++
 				reasons = append(reasons, err.Error())
 				userCoreRefused = true
 				o.userCoreRefused = true
-				closeTarget = handoffBlock.UserCore
-				closeReason = err.Error()
+				// Every core the list names, once each: one that holds a hand-off
+				// keeps it (CloseCascade), one that holds none is drawn closed
+				// and not left to `direct`.
+				closed := make(map[string]bool, len(handoffs))
+				for _, u := range handoffs {
+					if key := handoffKey(string(u.Engine), string(u.Protocol)); !closed[key] {
+						closed[key] = true
+						closeTargets = append(closeTargets, closeTarget{u, err.Error()})
+					}
+				}
 			} else {
-				cascadeFragments = payload
-				router = string(handoffBlock.UserCore.Engine)
-				routerProtocol = string(handoffBlock.UserCore.Protocol)
+				for _, u := range handoffs {
+					payload, err := u.Payload()
+					if err != nil {
+						s.logger.Error("applyInbounds: chain userCore refused, its core keeps what it had", "engine", u.Engine, "err", err)
+						failed++
+						reasons = append(reasons, err.Error())
+						closeTargets = append(closeTargets, closeTarget{u, err.Error()})
+						continue
+					}
+					targets = append(targets, cascadeTarget{string(u.Engine), string(u.Protocol), payload})
+				}
+				if len(targets) == 0 {
+					userCoreRefused = true
+					o.userCoreRefused = true
+				}
 			}
 		}
-	} else if req.Cascade != nil {
-		cascadeFragments = req.Cascade.Fragments
-		router = string(req.Cascade.Engine)
+	} else if req.Cascade != nil && req.Cascade.Engine != "" {
+		targets = append(targets, cascadeTarget{string(req.Cascade.Engine), "", req.Cascade.Fragments})
 	}
-	deliveredCascade := false
+	delivered := make([]bool, len(targets))
 	// The cores this push names: every one an inbound matches below, and the
 	// one handed a non-empty cascade drawing here (xray on the exit of a legacy
 	// cascade has no inbound and must keep running for the leg).
@@ -1578,12 +1637,19 @@ func (s *Server) applyPushKept(
 		// 19.15: an entry nobody gave a hand-off is drawn closed, where told
 		// nothing it would draw `direct`. Only the entry; the others are not
 		// told anything, as before (no `nil`: it would lift an earlier closing).
-		if closeTarget != nil && isRouter(adapter, string(closeTarget.Engine), string(closeTarget.Protocol)) {
+		closing := false
+		for _, ct := range closeTargets {
+			if !isRouter(adapter, string(ct.core.Engine), string(ct.core.Protocol)) {
+				continue
+			}
+			closing = true
 			if cc, ok := adapter.(core.CascadeCloser); ok {
-				if err := cc.CloseCascade(closeReason); err != nil {
-					s.logger.Error("cascade entry is closed: no hand-off to the chain", "core", adapter.Name(), "why", closeReason)
+				if err := cc.CloseCascade(ct.reason); err != nil {
+					s.logger.Error("cascade entry is closed: no hand-off to the chain", "core", adapter.Name(), "why", ct.reason)
 				}
 			}
+		}
+		if closing {
 			continue
 		}
 		if userCoreRefused {
@@ -1603,10 +1669,14 @@ func (s *Server) applyPushKept(
 		// A sing-box hand-off goes to the instance of its protocol and to no other
 		// one: the rest are other profiles of the node and keep leaving the way
 		// they did. Told "nothing" like every non-addressee below.
-		addressee := isRouter(adapter, router, routerProtocol)
-		if addressee {
-			mine = cascadeFragments
-			deliveredCascade = true
+		addressee := false
+		for i, t := range targets {
+			if !isRouter(adapter, t.engine, t.protocol) {
+				continue
+			}
+			addressee = true
+			mine = t.payload
+			delivered[i] = true
 			if len(mine) > 0 && string(mine) != "null" {
 				named[adapter] = true
 			}
@@ -1629,9 +1699,11 @@ func (s *Server) applyPushKept(
 	// Under handover the fragments are the chain's, and a transit or an exit
 	// has none at all: there the cores are meant to receive nil, and shouting
 	// about it would teach an operator to ignore the one line that matters.
-	if router != "" && !deliveredCascade {
-		s.logger.Error("applyInbounds: no core on this node draws the cascade, the chain is NOT applied",
-			"engine", router, "protocol", routerProtocol)
+	for i, t := range targets {
+		if !delivered[i] {
+			s.logger.Error("applyInbounds: no core on this node draws the cascade, the chain is NOT applied",
+				"engine", t.engine, "protocol", t.protocol)
+		}
 	}
 
 	// Which core each inbound goes to, settled before any of them is applied,

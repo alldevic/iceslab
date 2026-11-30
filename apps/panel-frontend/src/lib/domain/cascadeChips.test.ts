@@ -90,3 +90,14 @@ describe('A-170: подсказка «ногой быть не может» по
     expect(nodeCarriesCell({}, 'vless')).toBeUndefined();
   });
 });
+
+describe('21.1: вход с несколькими протоколами', () => {
+  it('движок каждого протокола списка, без повторов; список главнее основного', () => {
+    expect(
+      texts(cascadeNodeChips(node, 'entry', { entryProtocol: 'xray', entryProtocols: ['xray', 'tuic', 'amneziawg', 'shadowsocks'], outLeg: 'vless' })).shown,
+    ).toEqual(['xray 26.3.27', 'sing-box 1.13.14', 'AWG 1.0.20260611']);
+    expect(texts(cascadeNodeChips(node, 'entry', { entryProtocol: 'amneziawg', entryProtocols: ['xray'], outLeg: 'vless' })).shown).toEqual(['xray 26.3.27']);
+    // пустой список: читается основной
+    expect(texts(cascadeNodeChips(node, 'entry', { entryProtocol: 'amneziawg', entryProtocols: [], outLeg: 'vless' })).shown).toEqual(['AWG 1.0.20260611', 'xray 26.3.27']);
+  });
+});

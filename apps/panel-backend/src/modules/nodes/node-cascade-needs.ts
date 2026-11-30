@@ -1,7 +1,12 @@
 import { ENGINE_NAMES, type EngineName } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
 import { nativeEngineFor } from './node-engines.js';
-import { isSingboxEntry } from '../cascades/cascade.validation.js';
+import { deadCascadeIds } from '../cascades/cascade-exclusive.js';
+import {
+  entryProtocolsOf,
+  entryReachesCascadeOnlyThroughChain,
+  isSingboxEntry,
+} from '../cascades/cascade.validation.js';
 
 /** One core a node must keep because a cascade runs on it, and which ones. */
 export interface CascadeEngineNeed {
@@ -45,7 +50,9 @@ export async function cascadeNeedsByNode(nodeIds: string[]): Promise<Map<string,
       name: true,
       enabled: true,
       hops: { select: { nodeId: true } },
-      positions: { select: { position: true, entryProtocol: true, nodes: { select: { nodeId: true } } } },
+      positions: {
+        select: { position: true, entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
+      },
       directions: { select: { nodes: { select: { nodeId: true } } } },
       tunnels: { select: { fromNodeId: true, toNodeId: true } },
     },
@@ -71,8 +78,15 @@ export async function cascadeNeedsByNode(nodeIds: string[]): Promise<Map<string,
           need(n.nodeId, 'singbox', c);
           // A sing-box entry (11.4) needs sing-box, which every position already
           // does; nativeEngineFor would add xray for shadowsocks.
-          if (p.position === 0 && !isSingboxEntry(p.entryProtocol)) {
-            need(n.nodeId, nativeEngineFor(p.entryProtocol ?? 'xray'), c);
+          // 21.1: one core per protocol of the entry's list. Plain WireGuard runs
+          // on the amneziawg core; hysteria on sing-box is a binding's choice, and
+          // its native core is the one the entry always names.
+          if (p.position === 0) {
+            const list = entryProtocolsOf(p);
+            for (const protocol of list.length > 0 ? list : ['xray']) {
+              if (isSingboxEntry(protocol)) continue;
+              need(n.nodeId, protocol === 'wireguard' ? 'amneziawg' : nativeEngineFor(protocol), c);
+            }
           }
         }
       }
@@ -94,6 +108,34 @@ export async function cascadeNeedsByNode(nodeIds: string[]): Promise<Map<string,
         cascades: [...engines.get(engine)!.values()].sort((a, b) => a.name.localeCompare(b.name)),
       })),
     );
+  }
+  return out;
+}
+
+/**
+ * 21.1: for each node, the entry protocols its node policy acts on THROUGH the
+ * chain (`policyViaChain`): the non-xray protocols of the entry list of the
+ * enabled, living cascade the node is an entry of. Those cores render no
+ * policy of their own; the chain of the entry draws the node's policy for them
+ * (chain.config.ts, entryNodePolicy), so the screen counts them as covered.
+ * Canonical order; empty for a node that is not an entry, or whose cascade is
+ * off or has lost its way out (A-223).
+ */
+export async function policyViaChainByNode(nodeIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (nodeIds.length === 0) return out;
+  const rows = await prisma.cascadePosition.findMany({
+    where: {
+      position: 0,
+      nodes: { some: { nodeId: { in: nodeIds } } },
+      cascade: { enabled: true, id: { notIn: [...(await deadCascadeIds())] } },
+    },
+    select: { entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
+  });
+  for (const p of rows) {
+    const via = entryProtocolsOf(p).filter(entryReachesCascadeOnlyThroughChain);
+    if (via.length === 0) continue;
+    for (const n of p.nodes) if (nodeIds.includes(n.nodeId)) out.set(n.nodeId, via);
   }
   return out;
 }

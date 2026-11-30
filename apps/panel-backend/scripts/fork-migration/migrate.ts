@@ -6,6 +6,7 @@ import { runPrecheck, type PrecheckOptions } from './precheck.js';
 import { block, newReport, step, warn, type Report } from './report.js';
 import { checksums, numericIdSequence, rowCounts } from './snapshot.js';
 import { checkNodePolicies, checkStoredContent } from './stored-content.js';
+import { bridgeEntriesStep } from './transforms/bridge-entries.js';
 import { convertEgressPolicies, type NotConverted } from './transforms/egress.js';
 import { geoStep } from './transforms/geo.js';
 import { stripHardeningStep } from './transforms/hardening.js';
@@ -145,6 +146,7 @@ export async function runMigration(opts: MigrateOptions): Promise<{ report: Repo
       await inTx(t, report, 'egress-policies', async () => {
         notConverted = await convertEgressPolicies(t, report);
       });
+      await inTx(t, report, 'bridge-entries', () => bridgeEntriesStep(t, report));
       await inTx(t, report, 'hardening-strip', () => stripHardeningStep(t, report));
       await inTx(t, report, 'geo', () => geoStep(t, report));
       if (opts.acceptLoss) await inTx(t, report, 'accept-loss', () => lossStep(t, report));

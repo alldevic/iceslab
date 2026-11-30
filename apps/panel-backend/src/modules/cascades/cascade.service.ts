@@ -6,6 +6,7 @@ import {
   type ChainStatus,
   type ChainTunnel,
   type ChainUserCore,
+  type ChainUserCoreTProxy,
   type LinkCongestion,
   type NodeChain,
   type NodeCores,
@@ -36,9 +37,15 @@ import { isUniqueViolationOn } from '../../lib/util/unique-violation.js';
 import {
   assertDirectionShapes,
   CascadeValidationError,
+  entryHandoffCount,
+  entryHandsOverCores,
+  entryHas,
+  entryHasXray,
+  entryProtocolsOf,
   entryReachesCascadeOnlyThroughChain,
   foldPositionsIntoHops,
   isSingboxEntry,
+  normalizeEntryProtocols,
   validateCascadeHops,
   validateCascadeTopology,
 } from './cascade.validation.js';
@@ -55,6 +62,7 @@ import {
   giveRealityToPlainVless,
   normalizeLinkProtocol,
   parseLinkCred,
+  policyCascadeOutTag,
   routeTag,
   serializeLinkCred,
   topologyLinkKey,
@@ -83,7 +91,7 @@ import {
   type ChainRole,
   type ChainWarp,
 } from './chain.config.js';
-import { CHAIN_TPROXY_PORT, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
+import { CHAIN_TPROXY_PORT, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { tunnelIpv6OfNode } from '../amneziawg/awg-ipv6.js';
 import { canRunChainAtSave, carriesCellAtSave, chainEngineOf } from './cell-carriage.js';
@@ -488,6 +496,8 @@ export class CascadeEntryChangeDropsUsersError extends Error {
     public from: string,
     public to: string,
     public conflicts: { nodeName: string; profileName: string }[],
+    /** 21.1: the protocols taken out of the entry that have users (the `details` of the 409). */
+    public removed: string[] = [],
   ) {
     super(
       `Changing the entry from ${from} to ${to} takes these profiles out of the cascade, and ` +
@@ -544,6 +554,14 @@ export class CascadeEntryProtocolNotOnSingboxError extends Error {
   }
 }
 
+/** What the entry gates read of a position: the pool and the entry protocols. */
+type EntryPositionInput = {
+  position: number;
+  nodeIds: string[];
+  entryProtocol?: string | undefined;
+  entryProtocols?: string[] | undefined;
+};
+
 /**
  * The entry nodes this save removes, and who is on them.
  *
@@ -556,7 +574,7 @@ export class CascadeEntryProtocolNotOnSingboxError extends Error {
  */
 async function assertEntryNodesDropConfirmed(
   cascadeId: string,
-  positions: { position: number; nodeIds: string[]; entryProtocol?: string }[] | undefined,
+  positions: EntryPositionInput[] | undefined,
   confirmed: boolean,
 ): Promise<void> {
   const next = positions?.find((p) => p.position === 0);
@@ -564,7 +582,7 @@ async function assertEntryNodesDropConfirmed(
   const [storedV4, storedHop] = await Promise.all([
     prisma.cascadePosition.findFirst({
       where: { cascadeId, position: 0 },
-      select: { entryProtocol: true, nodes: { select: { nodeId: true } } },
+      select: { entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
     }),
     prisma.cascadeHop.findFirst({
       where: { cascadeId, position: 0 },
@@ -576,13 +594,14 @@ async function assertEntryNodesDropConfirmed(
     : storedHop
       ? [storedHop.nodeId]
       : [];
-  const protocol = storedV4?.entryProtocol ?? storedHop?.entryProtocol ?? null;
+  // 21.1: every protocol of the stored list, as the nodes carried them all.
+  const protocols = storedV4 ? entryProtocolsOf(storedV4) : entryProtocolsOf(storedHop ?? {});
   const keep = new Set(next.nodeIds);
   const dropped = storedNodes.filter((id) => !keep.has(id));
-  if (!protocol || dropped.length === 0) return;
+  if (protocols.length === 0 || dropped.length === 0) return;
 
   const leaving = await prisma.profileNodeBinding.findMany({
-    where: { nodeId: { in: dropped }, enabled: true, profile: { protocol } },
+    where: { nodeId: { in: dropped }, enabled: true, profile: { protocol: { in: protocols } } },
     select: { node: { select: { name: true } }, profile: { select: { name: true } } },
     orderBy: [{ node: { name: 'asc' } }, { profile: { name: 'asc' } }],
   });
@@ -602,11 +621,11 @@ async function assertEntryNodesDropConfirmed(
  * only (canRunChainAtSave): a node that has not reported its engines is not a
  * "no".
  */
-async function assertEntryCanChain(
-  positions?: { position: number; nodeIds: string[]; entryProtocol?: string }[],
-): Promise<void> {
+async function assertEntryCanChain(positions?: EntryPositionInput[]): Promise<void> {
   const entry = positions?.find((p) => p.position === 0);
-  if (!entryReachesCascadeOnlyThroughChain(entry?.entryProtocol) || !entry || entry.nodeIds.length === 0) return;
+  if (!entry || entry.nodeIds.length === 0) return;
+  const protocols = entryProtocolsOf(entry);
+  if (!entryHandsOverCores(protocols)) return;
   const nodes = await prisma.node.findMany({
     where: { id: { in: entry.nodeIds } },
     select: { name: true, cores: true, chainStatus: true },
@@ -615,7 +634,44 @@ async function assertEntryCanChain(
     .map((n) => ({ node: n, verdict: canRunChainAtSave(n) }))
     .filter((x) => !x.verdict.ok)
     .map((x) => ({ nodeName: x.node.name, engines: x.verdict.engines }));
-  if (conflicts.length > 0) throw new CascadeEntryCannotChainError(conflicts, entry.entryProtocol!);
+  const handedOver = protocols.filter((x) => entryReachesCascadeOnlyThroughChain(x));
+  if (conflicts.length > 0) throw new CascadeEntryCannotChainError(conflicts, handedOver.join(', '));
+  // 21.1: several hand-offs need an agent that gives each core its own.
+  // By fact only: a node whose report has no `chainHandoff` on any core. No
+  // report at all is not a "no".
+  if (entryHandoffCount(protocols) > 1) {
+    const stale = nodes
+      .filter((n) => {
+        const cores = (n.cores as NodeCores | null)?.cores;
+        return Array.isArray(cores) && cores.length > 0 && !cores.some((c) => c.chainHandoff === true);
+      })
+      .map((n) => n.name)
+      .sort();
+    if (stale.length > 0) throw new CascadeEntryAgentNoHandoffError(stale, handedOver);
+  }
+}
+
+/**
+ * Several hand-offs on an entry node whose agent hands only one over, 21.1.
+ *
+ * An older agent reads `userCore` and nothing else: of a list of protocols it
+ * would serve the first and leave the rest of the users to exit from the entry
+ * country. Refused by FACT only (the node reported its cores and none has
+ * `chainHandoff`); a node that has not reported is not a "no".
+ */
+export class CascadeEntryAgentNoHandoffError extends Error {
+  readonly code = 'ENTRY_AGENT_NO_HANDOFF';
+  constructor(
+    public nodeNames: string[],
+    public protocols: string[],
+  ) {
+    super(
+      `The entry serves ${protocols.join(', ')}, which the chain takes from several cores at once, and ` +
+        `the agent of ${nodeNames.map((n) => `"${n}"`).join(', ')} hands over only one. Update the agent ` +
+        `on ${nodeNames.length === 1 ? 'that node' : 'those nodes'}, or keep one non-xray protocol on the entry.`,
+    );
+    this.name = 'CascadeEntryAgentNoHandoffError';
+  }
 }
 
 /**
@@ -624,13 +680,15 @@ async function assertEntryCanChain(
  * would leave directly. Only profiles that exist now: a binding made after the
  * save is not asked about here.
  */
-async function assertSingboxEntryProtocolOnSingbox(
-  positions?: { position: number; nodeIds: string[]; entryProtocol?: string }[],
-): Promise<void> {
+async function assertSingboxEntryProtocolOnSingbox(positions?: EntryPositionInput[]): Promise<void> {
   const entry = positions?.find((p) => p.position === 0);
-  if (!entry || entry.nodeIds.length === 0 || !isSingboxEntry(entry.entryProtocol)) return;
+  if (!entry || entry.nodeIds.length === 0) return;
+  // Hysteria is not asked about: it is served on its own core or on sing-box,
+  // and both are handed over (21.1).
+  const singbox = entryProtocolsOf(entry).filter(isSingboxEntry);
+  if (singbox.length === 0) return;
   const bindings = await prisma.profileNodeBinding.findMany({
-    where: { nodeId: { in: entry.nodeIds }, enabled: true, profile: { protocol: entry.entryProtocol } },
+    where: { nodeId: { in: entry.nodeIds }, enabled: true, profile: { protocol: { in: singbox } } },
     select: {
       node: { select: { name: true } },
       profile: { select: { name: true, protocol: true, engine: true } },
@@ -641,7 +699,10 @@ async function assertSingboxEntryProtocolOnSingbox(
     .map((b) => ({ b, engine: effectiveEngineOf(b.profile) }))
     .filter((x) => x.engine !== 'singbox')
     .map((x) => ({ nodeName: x.b.node.name, profileName: x.b.profile.name, engine: x.engine as string }));
-  if (conflicts.length > 0) throw new CascadeEntryProtocolNotOnSingboxError(entry.entryProtocol, conflicts);
+  if (conflicts.length > 0) {
+    const named = new Set(bindings.filter((b) => conflicts.some((c) => c.profileName === b.profile.name)).map((b) => b.profile.protocol));
+    throw new CascadeEntryProtocolNotOnSingboxError(singbox.filter((x) => named.has(x)).join(', '), conflicts);
+  }
 }
 
 /** A direction names an outbound the panel does not have (deleted since the
@@ -744,36 +805,42 @@ async function assertDirectionOutbounds(
  */
 async function assertEntryChangeConfirmed(
   cascadeId: string,
-  positions: { position: number; nodeIds: string[]; entryProtocol?: string }[] | undefined,
+  positions: EntryPositionInput[] | undefined,
   confirmed: boolean,
 ): Promise<void> {
   const next = positions?.find((p) => p.position === 0);
-  if (!next?.entryProtocol || confirmed) return;
+  const nextList = next ? entryProtocolsOf(next) : [];
+  if (!next || nextList.length === 0 || confirmed) return;
   const [storedV4, storedHop] = await Promise.all([
     prisma.cascadePosition.findFirst({
       where: { cascadeId, position: 0 },
-      select: { entryProtocol: true },
+      select: { entryProtocol: true, entryProtocols: true },
     }),
     prisma.cascadeHop.findFirst({
       where: { cascadeId, position: 0 },
       select: { entryProtocol: true },
     }),
   ]);
-  const from = storedV4?.entryProtocol ?? storedHop?.entryProtocol ?? null;
-  if (!from || from === next.entryProtocol) return;
+  // 21.1: only a REMOVED protocol asks for consent; adding one does not (its
+  // users start leaving through the exit country, said on the screen).
+  const storedList = storedV4 ? entryProtocolsOf(storedV4) : entryProtocolsOf(storedHop ?? {});
+  const removed = storedList.filter((x) => !nextList.includes(x));
+  if (removed.length === 0) return;
 
   const leaving = await prisma.profileNodeBinding.findMany({
-    where: { nodeId: { in: next.nodeIds }, enabled: true, profile: { protocol: from } },
-    select: { node: { select: { name: true } }, profile: { select: { name: true } } },
+    where: { nodeId: { in: next.nodeIds }, enabled: true, profile: { protocol: { in: removed } } },
+    select: { node: { select: { name: true } }, profile: { select: { name: true, protocol: true } } },
     orderBy: [{ node: { name: 'asc' } }, { profile: { name: 'asc' } }],
   });
   // Nobody on the old protocol, nobody to warn: the switch goes through as an
   // ordinary edit.
   if (leaving.length === 0) return;
+  const removedWithUsers = removed.filter((x) => leaving.some((b) => b.profile.protocol === x));
   throw new CascadeEntryChangeDropsUsersError(
-    from,
-    next.entryProtocol,
+    removed.join(', '),
+    nextList.join(', '),
     leaving.map((b) => ({ nodeName: b.node.name, profileName: b.profile.name })),
+    removedWithUsers,
   );
 }
 
@@ -1109,14 +1176,23 @@ export async function getHysteriaEntryLabels(
       // A-223: a dead cascade does not chain its entry; its host is a plain one.
       id: { notIn: [...(await deadCascadeIds())] },
       positions: {
-        some: { position: 0, entryProtocol: protocol, nodes: { some: { nodeId: { in: nodeIds } } } },
+        some: {
+          position: 0,
+          // 21.1: loose here (the list, or the primary a row without a list has),
+          // exact below through entryProtocolsOf, which knows a stale list.
+          OR: [{ entryProtocols: { has: protocol } }, { entryProtocol: protocol }],
+          nodes: { some: { nodeId: { in: nodeIds } } },
+        },
       },
     },
     select: {
       id: true,
       name: true,
       autoLabel: true,
-      positions: { where: { position: 0 }, select: { nodes: { select: { nodeId: true } } } },
+      positions: {
+        where: { position: 0 },
+        select: { entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
+      },
       directions: {
         orderBy: { tag: 'asc' },
         select: {
@@ -1140,6 +1216,7 @@ export async function getHysteriaEntryLabels(
   for (const r of offRows) offByCascade.set(r.cascadeId, (offByCascade.get(r.cascadeId) ?? new Set()).add(r.groupId));
 
   for (const c of [...cascades].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entryHas(entryProtocolsOf(c.positions[0] ?? {}), protocol)) continue;
     const usable = c.directions.filter(directionServes);
     if (usable.length === 0) continue;
     let label: string;
@@ -1383,7 +1460,8 @@ export async function getRouteProfilesByEntryNode(
       // carry. The entry's hy2 host stands for the cascade instead
       // (getHysteriaEntryLabels).
       // An amneziawg entry the same, t07-wire: its awg host stands for it.
-      if (entryReachesCascadeOnlyThroughChain(entryPos?.entryProtocol)) continue;
+      // 21.1: with xray among the entry's protocols the vless profiles stay.
+      if (entersOnAnotherCoreList(entryProtocolsOf(entryPos ?? {}))) continue;
       /**
        * Policies that apply to THIS direction: only the ones granted by squads
        * that also let the user reach it.
@@ -1897,6 +1975,9 @@ async function positionsForSave(
   incoming: CascadePositionInput[] | undefined,
 ): Promise<CascadePositionInput[] | undefined> {
   if (!incoming) return undefined;
+  // 21.1: the entry as one pair (the list in canonical order and its primary),
+  // here and nowhere later, so every gate and the write read the same thing.
+  incoming = incoming.map((p) => normalizeEntryProtocols(p) as CascadePositionInput);
   if (!cascadeId) return incoming;
   const stored = await prisma.cascadePosition.findMany({
     where: { cascadeId },
@@ -1941,7 +2022,13 @@ async function storedTopologyForGates(
     prisma.cascadePosition.findMany({
       where: { cascadeId },
       orderBy: { position: 'asc' },
-      select: { position: true, entryProtocol: true, linkProtocol: true, nodes: { select: { nodeId: true } } },
+      select: {
+        position: true,
+        entryProtocol: true,
+        entryProtocols: true,
+        linkProtocol: true,
+        nodes: { select: { nodeId: true } },
+      },
     }),
     prisma.cascadeDirection.findMany({ where: { cascadeId }, select: { id: true } }),
   ]);
@@ -1950,7 +2037,12 @@ async function storedTopologyForGates(
     positions: positions.map((p) => ({
       position: p.position,
       nodeIds: p.nodes.map((n) => n.nodeId),
-      ...(p.entryProtocol ? { entryProtocol: p.entryProtocol as CascadePositionInput['entryProtocol'] } : {}),
+      ...(entryProtocolsOf(p).length > 0
+        ? {
+            entryProtocol: entryProtocolsOf(p)[0] as CascadePositionInput['entryProtocol'],
+            entryProtocols: entryProtocolsOf(p) as CascadePositionInput['entryProtocols'],
+          }
+        : {}),
       ...(p.linkProtocol ? { linkProtocol: p.linkProtocol as CascadePositionInput['linkProtocol'] } : {}),
     })),
     directions: directions.map((d) => ({ id: d.id })),
@@ -2001,7 +2093,8 @@ async function writeTopologyV4(
   positions: {
     nodeIds: string[];
     position: number;
-    entryProtocol?: string;
+    entryProtocol?: string | undefined;
+    entryProtocols?: string[] | undefined;
     linkProtocol?: string;
     linkParams?: LegParams | null;
   }[],
@@ -2105,7 +2198,9 @@ async function writeTopologyV4(
       data: {
         cascadeId,
         position: p.position,
-        entryProtocol: p.entryProtocol ?? null,
+        // 21.1: the list is the main record, `entry_protocol` its primary.
+        entryProtocol: entryProtocolsOf(p)[0] ?? null,
+        entryProtocols: entryProtocolsOf(p),
         linkProtocol: p.linkProtocol ?? null,
         // Absence never reaches here: positionsForSave already carried the
         // stored knob forward, so `?? DbNull` writes a choice rather than
@@ -2897,26 +2992,38 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
   const secret = await chainSecretFor(nodeId);
   const base = chainInputFor(nodeId, topology, role, secret);
   if (!base) return null;
+  const entryList = entryProtocolsOf(topology);
   let input = role === 'exit' ? { ...base, ...(await exitPolicyFor(nodeId)) } : base;
+  // 21.1: an entry whose users arrive from a core other than xray carries the
+  // node's policy in its chain too: those cores draw none of their own.
+  if (role === 'entry' && entryHandsOverCores(entryList)) {
+    input = { ...input, ...(await entryNodePolicyFor(nodeId, topology, entryList, input.ruleSets)) };
+  }
   // t07-wire: an AmneziaWG entry's hand-off is minted from its interface's
   // listen port, so it is read here, where the database is.
   // t07-6b: one per interface, the 1.x one and the 3.1 one.
-  const awgEntry = role === 'entry' && topology.entryProtocol === 'amneziawg';
+  const awgEntry = role === 'entry' && entryHas(entryList, 'amneziawg');
   const awgPorts = awgEntry
     ? { one: await awgInterfacePort(nodeId, 1), three: await awgInterfacePort(nodeId, 3) }
     : undefined;
+  // 21.1: and a plain WireGuard entry's, from its one interface.
+  const wgEntry = role === 'entry' && entryHas(entryList, 'wireguard');
+  const wgPort = wgEntry ? await wgInterfacePort(nodeId) : undefined;
   // 18.12: the interfaces that carry IPv6 in the tunnel are steered for it too,
   // by the same answer the push and the client configs read, so the agent's
   // rules, the chain's `::1` listener and the clients' addresses cannot disagree.
+  const tunnelV6 = awgEntry || wgEntry ? await tunnelIpv6OfNode(nodeId) : undefined;
   const awgIpv6 = awgEntry
-    ? await tunnelIpv6OfNode(nodeId).then((t) => ({
-        one: awgPorts?.one !== undefined && t.one,
-        three: awgPorts?.three !== undefined && t.three,
-      }))
+    ? {
+        one: awgPorts?.one !== undefined && tunnelV6!.one,
+        three: awgPorts?.three !== undefined && tunnelV6!.three,
+      }
     : undefined;
-  if (awgIpv6 && (awgIpv6.one || awgIpv6.three) && input.tproxy) {
+  const wgIpv6 = wgEntry ? wgPort !== undefined && tunnelV6!.wg : undefined;
+  if ((awgIpv6?.one || awgIpv6?.three || wgIpv6) && input.tproxy) {
     input = { ...input, tproxy: { ...input.tproxy, ipv6: true } };
   }
+  const hysteriaOnSingbox = role === 'entry' && entryHas(entryList, 'hysteria') ? await hysteriaOnSingboxAt(nodeId) : false;
 
   const config = renderChainConfig(input);
   // One listener per way out this node offers its user core. Only an entry has
@@ -2939,7 +3046,7 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
     config: config as Record<string, unknown>,
     socks,
     socksPassword: secret,
-    ...userCoreFor(nodeId, topology, role, secret, awgPorts, awgIpv6),
+    ...userCoresFor(nodeId, topology, role, secret, { awgPorts, awgIpv6, wgPort, wgIpv6, hysteriaOnSingbox }),
     ...(tunnels.length > 0 ? { tunnels } : {}),
     ...(linkIngress.length > 0 ? { linkIngress } : {}),
   };
@@ -3001,10 +3108,61 @@ export function chainLinkIngressOf(nodeId: string, t: TopologyInput): ChainLinkI
 async function exitPolicyFor(
   nodeId: string,
 ): Promise<Pick<ChainRenderInput, 'exitPolicy' | 'ruleSets'>> {
+  const drawn = await nodePolicyForChain(nodeId, 'exit');
+  if (!drawn) return {};
+  return {
+    exitPolicy: { rules: drawn.rules, ...(drawn.warp ? { warp: drawn.warp } : {}) },
+    ...(drawn.ruleSets.length > 0 ? { ruleSets: drawn.ruleSets } : {}),
+  };
+}
+
+/**
+ * 21.1: the node policy of an ENTRY, for its chain, when the entry takes users
+ * from cores other than xray (hysteria, sing-box, AmneziaWG, WireGuard): those
+ * cores render no policy, so a user's Russian addresses left the entry through
+ * the exit. The same rules as the exit's, plus the `cascade` rules into this
+ * chain's own ways out (`out-d<tag>`), drawn in the chain.
+ *
+ * With xray in the list the rules are `bound` to the non-xray hand-offs: the
+ * socks user `h<ordinal>` and the tproxy listener (see chainHandoffUser).
+ */
+async function entryNodePolicyFor(
+  nodeId: string,
+  topology: TopologyInput,
+  list: readonly string[],
+  ruleSets: ChainRenderInput['ruleSets'],
+): Promise<Pick<ChainRenderInput, 'entryNodePolicy' | 'ruleSets'>> {
+  const cascadeOut = new Map<string, string>();
+  for (const d of topology.directions) {
+    const exit = policyCascadeOutTag(d.tag, 'legacy');
+    if (exit) cascadeOut.set(exit, `out-d${d.tag}`);
+  }
+  const drawn = await nodePolicyForChain(nodeId, 'entry', cascadeOut);
+  if (!drawn) return {};
+  const merged = new Map((ruleSets ?? []).map((r) => [r.tag, r]));
+  for (const r of drawn.ruleSets) merged.set(r.tag, r);
+  return {
+    entryNodePolicy: {
+      rules: drawn.rules,
+      ...(drawn.warp ? { warp: drawn.warp } : {}),
+      ...(entryHasXray(list) ? { bound: true } : {}),
+    },
+    ...(merged.size > 0
+      ? { ruleSets: [...merged.values()].sort((a, b) => a.tag.localeCompare(b.tag)) }
+      : {}),
+  };
+}
+
+/** The node policy as route rules of a chain, and its WARP egress; null when there are no rules. */
+async function nodePolicyForChain(
+  nodeId: string,
+  as: 'exit' | 'entry',
+  cascadeOut?: ReadonlyMap<string, string>,
+): Promise<{ rules: Record<string, unknown>[]; ruleSets: { tag: string; path: string }[]; warp?: ChainWarp } | null> {
   const policy = await resolvePolicyForNode(nodeId);
-  if (!policy || policy.rules.length === 0) return {};
-  const { rules, ruleSets, usesWarp } = chainNodePolicyOf(policy.rules);
-  if (rules.length === 0) return {};
+  if (!policy || policy.rules.length === 0) return null;
+  const { rules, ruleSets, usesWarp } = chainNodePolicyOf(policy.rules, cascadeOut);
+  if (rules.length === 0) return null;
   let warp: ChainWarp | undefined;
   if (usesWarp) {
     const node = await prisma.node.findUnique({ where: { id: nodeId }, select: { warpEnabled: true, warpAccount: true } });
@@ -3018,7 +3176,7 @@ async function exitPolicyFor(
     if (!acct?.secretKey || !acct.address?.length) {
       throw new CascadeTopologyBrokenError(
         nodeId,
-        'the node policy routes into WARP and this exit has no usable WARP account (enable WARP on the node)',
+        `the node policy routes into WARP and this ${as} has no usable WARP account (enable WARP on the node)`,
       );
     }
     warp = {
@@ -3030,8 +3188,9 @@ async function exitPolicyFor(
     };
   }
   return {
-    exitPolicy: { rules, ...(warp ? { warp } : {}) },
-    ...(ruleSets.length > 0 ? { ruleSets: ruleSets.map((r) => ({ tag: r.tag, path: r.path })) } : {}),
+    rules,
+    ruleSets: ruleSets.map((r) => ({ tag: r.tag, path: r.path })),
+    ...(warp ? { warp } : {}),
   };
 }
 
@@ -3064,6 +3223,34 @@ async function awgInterfacePort(nodeId: string, generation: 1 | 3): Promise<numb
 }
 
 /**
+ * 21.1: the UDP port of this node's plain WireGuard interface: the enabled
+ * binding with the highest port, as the push serves it (the adapter carries
+ * one such interface), or undefined when the node serves none.
+ */
+async function wgInterfacePort(nodeId: string): Promise<number | undefined> {
+  const b = await prisma.profileNodeBinding.findFirst({
+    where: { nodeId, enabled: true, profile: { enabled: true, protocol: 'wireguard' } },
+    orderBy: { port: 'desc' },
+    select: { port: true },
+  });
+  return b?.port;
+}
+
+/**
+ * 21.1: does this node serve hysteria on sing-box (an enabled binding of a
+ * hysteria profile whose effective engine is sing-box)? Then the entry's
+ * hand-off names that instance too: the agent's `hysteria` engine is the
+ * native core and cannot reach it, so its users left the entry directly.
+ */
+async function hysteriaOnSingboxAt(nodeId: string): Promise<boolean> {
+  const rows = await prisma.profileNodeBinding.findMany({
+    where: { nodeId, enabled: true, profile: { enabled: true, protocol: 'hysteria' } },
+    select: { profile: { select: { protocol: true, engine: true } } },
+  });
+  return rows.some((b) => effectiveEngineOf(b.profile) === 'singbox');
+}
+
+/**
  * 18.9: which AmneziaWG interfaces of this node are handed to a cascade chain,
  * i.e. which of `tproxy` / `tproxy3` getChainForNode puts into the entry's
  * `userCore`: the same three conditions (a topology, this node its entry,
@@ -3076,13 +3263,19 @@ async function awgInterfacePort(nodeId: string, generation: 1 | 3): Promise<numb
  * when the agent steers IPv6 into the chain and the exits have it, else a
  * client's IPv6 would leave the entry node directly, around the cascade.
  */
-export async function awgInterfacesInChain(nodeId: string): Promise<{ one: boolean; three: boolean }> {
+export async function awgInterfacesInChain(
+  nodeId: string,
+): Promise<{ one: boolean; three: boolean; wg: boolean }> {
   const topology = await readTopologyForNode(nodeId);
-  if (!topology || chainRoleOf(nodeId, topology) !== 'entry' || topology.entryProtocol !== 'amneziawg') {
-    return { one: false, three: false };
-  }
-  const [one, three] = await Promise.all([awgInterfacePort(nodeId, 1), awgInterfacePort(nodeId, 3)]);
-  return { one: one !== undefined, three: three !== undefined };
+  if (!topology || chainRoleOf(nodeId, topology) !== 'entry') return { one: false, three: false, wg: false };
+  const list = entryProtocolsOf(topology);
+  const [one, three, wg] = await Promise.all([
+    entryHas(list, 'amneziawg') ? awgInterfacePort(nodeId, 1) : undefined,
+    entryHas(list, 'amneziawg') ? awgInterfacePort(nodeId, 3) : undefined,
+    // 21.1: the plain WireGuard interface is handed over when it is in the list.
+    entryHas(list, 'wireguard') ? wgInterfacePort(nodeId) : undefined,
+  ]);
+  return { one: one !== undefined, three: three !== undefined, wg: wg !== undefined };
 }
 
 /**
@@ -3100,73 +3293,85 @@ export async function awgInterfacesInChain(nodeId: string): Promise<{ one: boole
  * hysteria users with no hand-off at all: out of the entry country, with a
  * working connection, while the panel shows a cascade.
  */
-function userCoreFor(
+function userCoresFor(
   nodeId: string,
   topology: TopologyInput,
   role: ChainRole,
   secret: string,
-  awgPorts?: { one?: number; three?: number },
-  awgIpv6?: { one: boolean; three: boolean },
-): { userCore?: ChainUserCore } {
+  facts: {
+    awgPorts?: { one?: number; three?: number } | undefined;
+    awgIpv6?: { one: boolean; three: boolean } | undefined;
+    wgPort?: number | undefined;
+    wgIpv6?: boolean | undefined;
+    hysteriaOnSingbox?: boolean;
+  } = {},
+): { userCore?: ChainUserCore; userCores?: ChainUserCore[] } {
   if (role !== 'entry') return {};
-  if (topology.entryProtocol === 'amneziawg') {
-    // t07-wire: the agent steers the awg interface into the chain's tproxy
-    // listener; t07-6b: each interface, 1.x and 3.1, with its own mark. No
-    // AWG binding on this entry, no interface to steer: then nothing is
-    // handed over, and no xray drawing either (entersOnAnotherCore).
-    // 18.12: `ipv6` only on an interface that carries IPv6 in the tunnel.
-    const handoff = (port: number | undefined, ipv6: boolean | undefined) =>
-      port === undefined
-        ? undefined
-        : { port: CHAIN_TPROXY_PORT, mark: chainTProxyMark(port), ...(ipv6 ? { ipv6: true } : {}) };
-    const tproxy = handoff(awgPorts?.one, awgIpv6?.one);
-    const tproxy3 = handoff(awgPorts?.three, awgIpv6?.three);
-    if (!tproxy && !tproxy3) return {};
-    return {
-      userCore: {
+  const list = entryProtocolsOf(topology);
+  // 21.1: where the non-xray socks hand-offs arrive as. In a cascade with no
+  // xray the same `p<ordinal>` as ever; beside xray, `h<ordinal>`, so the chain
+  // can tell them from the xray users already sorted by xray's own policy.
+  const ordinal = topology.entryPolicyOrdinal ?? 0;
+  const socksUser = entryHasXray(list) ? chainHandoffUser(ordinal) : chainSocksUser(ordinal);
+  const socks = { port: chainSocksPort(0), username: socksUser, password: secret };
+  const cores: ChainUserCore[] = [];
+  for (const protocol of list) {
+    if (protocol === 'amneziawg') {
+      // t07-wire: the agent steers the awg interface into the chain's tproxy
+      // listener; t07-6b: each interface, 1.x and 3.1, with its own mark. No
+      // AWG binding on this entry, no interface to steer: then nothing is
+      // handed over, and no xray drawing either (entersOnAnotherCore).
+      // 18.12: `ipv6` only on an interface that carries IPv6 in the tunnel.
+      const handoff = (port: number | undefined, ipv6: boolean | undefined) =>
+        port === undefined
+          ? undefined
+          : { port: CHAIN_TPROXY_PORT, mark: chainTProxyMark(port), ...(ipv6 ? { ipv6: true } : {}) };
+      const tproxy = handoff(facts.awgPorts?.one, facts.awgIpv6?.one);
+      const tproxy3 = handoff(facts.awgPorts?.three, facts.awgIpv6?.three);
+      if (!tproxy && !tproxy3) continue;
+      cores.push({
         engine: 'amneziawg',
         ...(tproxy ? { tproxy } : {}),
         ...(tproxy3 ? { tproxy3 } : {}),
-      },
-    };
+      });
+    } else if (protocol === 'wireguard') {
+      // 21.1: the plain WireGuard interface, the same TPROXY with its own mark.
+      if (facts.wgPort === undefined) continue;
+      const tproxy: ChainUserCoreTProxy = {
+        port: CHAIN_TPROXY_PORT,
+        mark: chainTProxyMark(facts.wgPort),
+        ...(facts.wgIpv6 ? { ipv6: true } : {}),
+      };
+      cores.push({ engine: 'wireguard', tproxy });
+    } else if (isSingboxEntry(protocol)) {
+      // 11.4: tuic, anytls, shadowtls and shadowsocks entries on sing-box, handed
+      // over exactly like hysteria (Auto's listener, the entry policy's user),
+      // and addressed to the one sing-box instance of that protocol: every
+      // instance answers to engine "singbox", so the protocol is what keeps the
+      // block from reaching the node's other sing-box profiles.
+      cores.push({ engine: 'singbox', protocol, socks });
+    } else if (protocol === 'hysteria') {
+      // One listener for the whole entry: Auto's, which chainInputFor always
+      // renders for a hysteria entry. A port and not an address; the agent
+      // writes 127.0.0.1 itself.
+      //
+      // Phase 9.3: every hysteria user is handed over as the user of the
+      // cascade's ENTRY policy (the owner's decision of 24.09: they cannot pick
+      // one), so the chain applies that policy's rules to all of them. None set
+      // is the plain profile, p0, which the chain draws no rules for.
+      cores.push({ engine: 'hysteria', socks });
+      // 21.1: and the sing-box instance of hysteria, when the node serves it:
+      // the native core's hand-off does not reach it.
+      if (facts.hysteriaOnSingbox) cores.push({ engine: 'singbox', protocol: 'hysteria', socks });
+    } else if (protocol === 'xray') {
+      const handover = buildTopologyFragmentsForNode(nodeId, { ...topology, chainSocksPassword: secret });
+      if (handover) cores.push({ engine: 'xray', fragments: toWireFragments(handover) });
+    }
   }
-  if (isSingboxEntry(topology.entryProtocol)) {
-    // 11.4: tuic, anytls, shadowtls and shadowsocks entries on sing-box, handed
-    // over exactly like hysteria (Auto's listener, the entry policy's user),
-    // and addressed to the one sing-box instance of that protocol: every
-    // instance answers to engine "singbox", so the protocol is what keeps the
-    // block from reaching the node's other sing-box profiles.
-    return {
-      userCore: {
-        engine: 'singbox',
-        protocol: topology.entryProtocol,
-        socks: {
-          port: chainSocksPort(0),
-          username: chainSocksUser(topology.entryPolicyOrdinal ?? 0),
-          password: secret,
-        },
-      },
-    };
-  }
-  if (topology.entryProtocol === 'hysteria') {
-    // One listener for the whole entry: Auto's, which chainInputFor always
-    // renders for a hysteria entry. A port and not an address; the agent
-    // writes 127.0.0.1 itself.
-    //
-    // Phase 9.3: every hysteria user is handed over as the user of the
-    // cascade's ENTRY policy (the owner's decision of 24.09: they cannot pick
-    // one), so the chain applies that policy's rules to all of them. None set
-    // is the plain profile, p0, which the chain draws no rules for.
-    const ordinal = topology.entryPolicyOrdinal ?? 0;
-    return {
-      userCore: {
-        engine: 'hysteria',
-        socks: { port: chainSocksPort(0), username: chainSocksUser(ordinal), password: secret },
-      },
-    };
-  }
-  const handover = buildTopologyFragmentsForNode(nodeId, { ...topology, chainSocksPassword: secret });
-  return handover ? { userCore: { engine: 'xray', fragments: toWireFragments(handover) } } : {};
+  if (cores.length === 0) return {};
+  // `userCore` stays the FIRST hand-off, and `userCores` only appears when there
+  // are several: a cascade with one protocol carries the block of before.
+  return cores.length > 1 ? { userCore: cores[0]!, userCores: cores } : { userCore: cores[0]! };
 }
 
 /** Which end of the chain this node is. Null when it is in the topology but
@@ -3285,7 +3490,8 @@ function chainInputFor(
     // And an amneziawg entry the same way, t07-wire: its user is a key, the
     // whole entry lands on the tproxy listener, and that routes to Auto.
     // And the four sing-box entries (11.4), handed over like hysteria.
-    const handsWholeEntry = entryReachesCascadeOnlyThroughChain(t.entryProtocol);
+    const list = entryProtocolsOf(t);
+    const handsWholeEntry = entryHandsOverCores(list);
     const directionTags = handsWholeEntry
       ? [0, ...tags]
       : t.auto && tags.length > 1
@@ -3308,7 +3514,14 @@ function chainInputFor(
       ...(policies.length > 0 ? { policies, ruleSets: ruleSets.map((r) => ({ tag: r.tag, path: r.path })) } : {}),
       // The listener the agent's TPROXY rules steer to, with the entry policy
       // the whole entry carries (as a hysteria entry's socks user does).
-      ...(t.entryProtocol === 'amneziawg' ? { tproxy: { ordinal: t.entryPolicyOrdinal ?? 0 } } : {}),
+      ...(entryHas(list, 'amneziawg') || entryHas(list, 'wireguard')
+        ? { tproxy: { ordinal: t.entryPolicyOrdinal ?? 0 } }
+        : {}),
+      // 21.1: beside xray the socks hand-offs arrive as `h<ordinal>`, which the
+      // listeners must know and the entry policy of that ordinal must cover.
+      ...(entryHasXray(list) && list.some((x) => x === 'hysteria' || isSingboxEntry(x))
+        ? { handoffUser: { name: chainHandoffUser(t.entryPolicyOrdinal ?? 0), ordinal: t.entryPolicyOrdinal ?? 0 } }
+        : {}),
     };
   }
   if (!inLeg) return null;
@@ -3395,6 +3608,24 @@ async function legacyDrawingIsMoot(
   return (node?.chainStatus as ChainStatus | null)?.running === true;
 }
 
+/** The entry fields of a topology read: the primary and the list (21.1). */
+function entryOf(p: { entryProtocol: string | null; entryProtocols?: string[] } | undefined): {
+  entryProtocol?: string;
+  entryProtocols?: string[];
+} {
+  const list = p ? entryProtocolsOf(p) : [];
+  return list.length > 0 ? { entryProtocol: list[0]!, entryProtocols: list } : {};
+}
+
+/**
+ * The entry's users reach the cascade ONLY through the chain: some protocol of
+ * the list is handed over and xray, the one that carries its own fragments, is
+ * not in it. With xray in the list the node keeps its fragments.
+ */
+function entersOnAnotherCoreList(protocols: readonly string[]): boolean {
+  return entryHandsOverCores(protocols) && !entryHasXray(protocols);
+}
+
 /**
  * Is this node the entry of a cascade whose users do NOT enter on xray?
  *
@@ -3409,8 +3640,8 @@ async function legacyDrawingIsMoot(
  * would stay cascaded: the opposite of what the operator confirmed when they
  * switched the entry, and a second process drawing one chain.
  */
-function entersOnAnotherCore(nodeId: string, entryProtocol: string | null | undefined, entryNodeIds: string[]): boolean {
-  return entryReachesCascadeOnlyThroughChain(entryProtocol) && entryNodeIds.includes(nodeId);
+function entersOnAnotherCore(nodeId: string, protocols: readonly string[], entryNodeIds: string[]): boolean {
+  return entersOnAnotherCoreList(protocols) && entryNodeIds.includes(nodeId);
 }
 
 async function buildCascadeFragmentsForNode(
@@ -3422,7 +3653,7 @@ async function buildCascadeFragmentsForNode(
   if (v4) {
     // Before the fall-through, not after it: the hop path would draw the same
     // entry from the legacy rows and put the xray drawing right back.
-    if (entersOnAnotherCore(nodeId, v4.entryProtocol, v4.positions[0]?.nodeIds ?? [])) {
+    if (entersOnAnotherCore(nodeId, entryProtocolsOf(v4), v4.positions[0]?.nodeIds ?? [])) {
       return NO_LEGACY_DRAWING;
     }
     if (await legacyDrawingIsMoot(nodeId, v4.links, foreignOf(nodeId, v4).length > 0)) return NO_LEGACY_DRAWING;
@@ -3452,7 +3683,7 @@ async function buildCascadeFragmentsForNode(
   if (!cascade || cascade.hops.length < 2) return null;
   // The same rule on the legacy rows, for a cascade that only has them.
   const entryHop = cascade.hops.find((h) => h.position === 0);
-  if (entryHop && entersOnAnotherCore(nodeId, entryHop.entryProtocol, [entryHop.nodeId])) {
+  if (entryHop && entersOnAnotherCore(nodeId, entryProtocolsOf(entryHop), [entryHop.nodeId])) {
     return NO_LEGACY_DRAWING;
   }
 
@@ -3582,6 +3813,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
       select: {
         position: true,
         entryProtocol: true,
+        entryProtocols: true,
         linkParams: true,
         nodes: { select: { nodeId: true }, orderBy: { nodeId: 'asc' } },
       },
@@ -3705,7 +3937,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
     // country instead of failing, which is the one outcome worth preventing.
     auto: cascadeRow?.autoProfile ?? false,
     ...(cascadeRow?.entryPolicy ? { entryPolicyOrdinal: cascadeRow.entryPolicy.ordinal } : {}),
-    entryProtocol: positions.find((p) => p.position === 0)?.entryProtocol ?? undefined,
+    ...entryOf(positions.find((p) => p.position === 0)),
     tunnels,
     // A-134: who may take which tag at THIS entry, by the subscription's own
     // rule. Only for an entry the users dial with xray: a hysteria or AWG entry
@@ -3733,11 +3965,11 @@ export type CascadeEntryGate =
 export async function cascadeEntryGate(nodeId: string, cascadeId: string): Promise<CascadeEntryGate> {
   const positions = await prisma.cascadePosition.findMany({
     where: { cascadeId },
-    select: { position: true, entryProtocol: true, nodes: { select: { nodeId: true } } },
+    select: { position: true, entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
   });
   const entry = positions.find((p) => p.position === 0);
   if (!entry || !entry.nodes.some((n) => n.nodeId === nodeId)) return { kind: 'none' };
-  if (entryReachesCascadeOnlyThroughChain(entry.entryProtocol)) return { kind: 'ungated' };
+  if (entersOnAnotherCoreList(entryProtocolsOf(entry))) return { kind: 'ungated' };
   const { entryUserGate } = await entryGateFor(nodeId, cascadeId, positions);
   return entryUserGate ? { kind: 'gate', allowedTagsOf: entryUserGate } : { kind: 'none' };
 }
@@ -3754,11 +3986,16 @@ export async function cascadeEntryGate(nodeId: string, cascadeId: string): Promi
 async function entryGateFor(
   nodeId: string,
   cascadeId: string,
-  positions: { position: number; entryProtocol: string | null; nodes: { nodeId: string }[] }[],
+  positions: {
+    position: number;
+    entryProtocol: string | null;
+    entryProtocols?: string[];
+    nodes: { nodeId: string }[];
+  }[],
 ): Promise<{ entryUserGate?: Map<string, Set<number>> }> {
   const entry = positions.find((p) => p.position === 0);
   if (!entry || !entry.nodes.some((n) => n.nodeId === nodeId)) return {};
-  if (entryReachesCascadeOnlyThroughChain(entry.entryProtocol)) return {};
+  if (entersOnAnotherCoreList(entryProtocolsOf(entry))) return {};
 
   const memberships = await prisma.groupMember.findMany({
     where: { user: { deletedAt: null, status: 'active' } },

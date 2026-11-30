@@ -242,6 +242,7 @@ export const nodes = {
     policyDesc:
       'The ordered rules this node uses to decide which door traffic leaves by. One policy can sit on several nodes.',
     policyNone: 'No policy',
+    policyReachViaChain: 'Through the chain of the cascade entry: {{cores}}. Their users are covered by the policy though the core itself does not draw it.',
     policyReachAll: 'Every core on this node applies the policy: {{cores}}.',
     // A-232: which rules of the saved policy reach the node.
     policyDrawing: {

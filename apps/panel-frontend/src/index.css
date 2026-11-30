@@ -452,6 +452,10 @@ html:root {
   width: 170px;
   flex-shrink: 0;
 }
+/* 21.1: a chip per entry protocol, so the column is wider than a select's. */
+.cascade-hop-field-entries {
+  width: 280px;
+}
 
 /* A position holds a pool, so its node column grows downwards and the row can
    no longer share one baseline with the fixed columns. */

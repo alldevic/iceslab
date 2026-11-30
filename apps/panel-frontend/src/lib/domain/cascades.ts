@@ -10,7 +10,7 @@ import { api } from '@/lib/net/client';
 
 export type CascadeProtocol =
   | 'xray' | 'hysteria' | 'amneziawg' | 'naive' | 'shadowsocks' | 'mtproto' | 'mieru'
-  | 'tuic' | 'anytls' | 'shadowtls';
+  | 'tuic' | 'anytls' | 'shadowtls' | 'wireguard';
 
 /** 'chain' (sequential) or 'balancer' (one entry, N latency-balanced exits). */
 export type CascadeMode = 'chain' | 'balancer';
@@ -90,6 +90,13 @@ export interface CascadePosition {
   position: number;
   nodeIds: string[];
   entryProtocol: string | null;
+  /**
+   * 21.1: все протоколы входа позиции 0, в каноническом порядке (xray первым);
+   * `entryProtocol` это первый из них, основной. `undefined` у сервера старше
+   * поля (тогда протокол один, и это `entryProtocol`), пусто у позиций, кроме
+   * входной. Читать через `entryProtocolsOf`, а не напрямую.
+   */
+  entryProtocols?: string[];
   linkProtocol: string | null;
   /** Настройки ноги этой позиции, фаза 5. Те же три значения, что у
    *  направления: `undefined` это «сервер не отдаёт», `null` это «пусто». */
@@ -229,8 +236,10 @@ export interface CascadeTunnel {
 export interface CascadePositionInput {
   nodeIds: string[];
   position: number;
-  /** Entry only: the core clients dial. */
+  /** Entry only: the core clients dial. With `entryProtocols` it is the first of them (the primary): both are sent, equal. */
   entryProtocol?: CascadeProtocol;
+  /** Entry only, 21.1: every protocol the entry serves (1-8, no repeats). */
+  entryProtocols?: CascadeProtocol[];
   /**
    * ЯЧЕЙКА, которой эта позиция говорит со следующей. У выходной позиции её
    * нет. Строка, а не `CascadeProtocol`: словари ячеек и протоколов нод разные,

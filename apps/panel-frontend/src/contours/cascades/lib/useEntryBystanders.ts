@@ -1,4 +1,4 @@
-import { entryBystanders, type EntryBystander } from '@/contours/cascades/lib/cascadeForm';
+import { entryBystanders, entryList, type EntryBystander, type EntryProtocolsInput } from '@/contours/cascades/lib/cascadeForm';
 import { useEntryLists } from '@/contours/cascades/lib/useEntryLists';
 import type { LoadFailure } from '@/lib/ui/loadView';
 
@@ -14,16 +14,16 @@ import type { LoadFailure } from '@/lib/ui/loadView';
  * Не пришёл совсем: `failure` со словами сервера (A-172 п.4).
  */
 export function useEntryBystanders(
-  entryProtocol: string | null | undefined,
+  entryProtocols: EntryProtocolsInput,
   entryNodeIds: string[],
   nodeById: Map<string, { id: string; name: string; countryCode: string | null }>,
 ): { items: EntryBystander[] | undefined; failure: LoadFailure | null } {
   const ids = entryNodeIds.filter(Boolean);
-  const active = Boolean(entryProtocol) && ids.length > 0;
+  const active = entryList(entryProtocols).length > 0 && ids.length > 0;
   const { bindings, profiles, failure } = useEntryLists(active, ids);
   if (!active) return { items: undefined, failure: null };
   const nodes = ids
     .map((id) => nodeById.get(id))
     .filter((n): n is { id: string; name: string; countryCode: string | null } => Boolean(n));
-  return { items: entryBystanders(entryProtocol, nodes, bindings, profiles), failure };
+  return { items: entryBystanders(entryProtocols, nodes, bindings, profiles), failure };
 }

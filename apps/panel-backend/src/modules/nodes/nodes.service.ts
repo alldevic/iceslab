@@ -33,7 +33,7 @@ import type {
 import { resolveCoreVersions, type EngineName, type NodeCores } from '@iceslab/shared';
 import { applyCoreVersionsPatch, readCoreVersions } from './node-core-versions.js';
 import { assertTunnelPrefixFree, hostsByEngine, withNeededBy } from './node-core-gate.js';
-import { cascadeNeedsByNode, type CascadeEngineNeed } from './node-cascade-needs.js';
+import { cascadeNeedsByNode, policyViaChainByNode, type CascadeEngineNeed } from './node-cascade-needs.js';
 import { engineSet, resolveNodeEngines } from './node-intended-engines.js';
 import { acmeHostnameFor } from '../inbounds/acme-hostname.js';
 import { publicHysteriaTls, rotateHysteriaTls, type PublicHysteriaTls } from './hysteria-tls.js';
@@ -407,15 +407,16 @@ export async function listNodes(query: ListNodesQuery): Promise<{
   const [{ nodes, total }, hidden] = await Promise.all([repo.list(query), getHiddenCascadeNodes()]);
   // One query each for the whole page, not one per node.
   const ids = nodes.map((n) => n.id);
-  const [needed, cascadeNeeds, geoSites] = await Promise.all([
+  const [needed, cascadeNeeds, geoSites, viaChain] = await Promise.all([
     hostsByEngine(ids),
     cascadeNeedsByNode(ids),
     collectGeoUses(),
+    policyViaChainByNode(ids),
   ]);
   const geoIntended = await Promise.all(nodes.map((n) => nodeGeoFor(n.id, { pinMissing: false, sites: geoSites })));
   return {
     nodes: nodes.map((n, i) => ({
-      ...withHostCounts(n, hidden.get(n.id) ?? null, needed.get(n.id), cascadeNeeds.get(n.id) ?? []),
+      ...withHostCounts(n, hidden.get(n.id) ?? null, needed.get(n.id), cascadeNeeds.get(n.id) ?? [], viaChain.get(n.id) ?? []),
       geoIntended: publicIntended(geoIntended[i] ?? null),
     })),
     total,
@@ -428,14 +429,15 @@ export async function listNodes(query: ListNodesQuery): Promise<{
 export async function getNodeById(id: string): Promise<PublicNodeDto> {
   const node = await repo.findActiveById(id);
   if (!node) throw new NodeNotFoundError(id);
-  const [hidden, needed, cascadeNeeds, geoIntended] = await Promise.all([
+  const [hidden, needed, cascadeNeeds, geoIntended, viaChain] = await Promise.all([
     getHiddenCascadeNodes(),
     hostsByEngine([id]),
     cascadeNeedsByNode([id]),
     nodeGeoFor(id, { pinMissing: false }),
+    policyViaChainByNode([id]),
   ]);
   return {
-    ...withHostCounts(node, hidden.get(id) ?? null, needed.get(id), cascadeNeeds.get(id) ?? []),
+    ...withHostCounts(node, hidden.get(id) ?? null, needed.get(id), cascadeNeeds.get(id) ?? [], viaChain.get(id) ?? []),
     geoIntended: publicIntended(geoIntended),
   };
 }
@@ -447,9 +449,10 @@ function withHostCounts(
   hiddenByCascade: PublicNodeDto['hiddenByCascade'],
   counts: Map<string, number> | undefined,
   cascadeNeedsEngines: CascadeEngineNeed[],
+  policyViaChain: string[],
 ): PublicNodeDto {
   const dto = mapNodeToPublic(node);
-  return { ...dto, cores: withNeededBy(dto.cores, counts), hiddenByCascade, cascadeNeedsEngines };
+  return { ...dto, cores: withNeededBy(dto.cores, counts), hiddenByCascade, cascadeNeedsEngines, policyViaChain };
 }
 
 /**

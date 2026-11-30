@@ -121,7 +121,7 @@ export interface SquadCascade {
  * entry's xray cannot tell one user from another: the server's list
  * (cascade.validation.ts:64, ENTRIES_ONLY_THROUGH_CHAIN).
  */
-const CHAIN_ONLY_ENTRIES: readonly string[] = ['hysteria', 'amneziawg', ...SINGBOX_ENTRY_PROTOCOLS];
+const CHAIN_ONLY_ENTRIES: readonly string[] = ['hysteria', 'amneziawg', 'wireguard', ...SINGBOX_ENTRY_PROTOCOLS];
 
 export interface SquadState {
   profileIds: string[];
@@ -214,10 +214,18 @@ export function cascadeShape(c: Pick<Cascade, 'hops' | 'positions' | 'directions
   };
 }
 
-/** The cascade's entry speaks hysteria or AmneziaWG (v4 positions only; a legacy hop cascade has no entry protocol). */
+/**
+ * The cascade's entry takes users of a chain-only protocol (hysteria, AmneziaWG,
+ * plain WireGuard, the sing-box four) among its protocols. 21.1: the entry has a
+ * LIST, and one such protocol is enough: those users cannot be told apart by the
+ * squad's exit rule, whatever else the list holds. (v4 positions only; a legacy
+ * hop cascade has no entry protocol.)
+ */
 function chainOnlyEntry(c: Pick<Cascade, 'positions'>): boolean {
   const entry = c.positions.find((p) => p.position === 0);
-  return entry?.entryProtocol != null && CHAIN_ONLY_ENTRIES.includes(entry.entryProtocol);
+  if (!entry) return false;
+  const list = entry.entryProtocols && entry.entryProtocols.length > 0 ? entry.entryProtocols : entry.entryProtocol ? [entry.entryProtocol] : [];
+  return list.some((p) => CHAIN_ONLY_ENTRIES.includes(p));
 }
 
 function nodePolicyNoteOf(

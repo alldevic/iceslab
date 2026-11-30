@@ -347,3 +347,20 @@ describe('isDuplicateExitAcl: разбор 400 сначала проверяет
     expect(isDuplicateExitAcl({ response: { status: 400, data } })).toBe(true);
   });
 });
+
+describe('21.1: вход со списком протоколов', () => {
+  const acl = state({ exitAcl: [{ cascadeId: 'c1', directionIds: ['d1'] }] });
+  const withList = (entryProtocols: string[]) =>
+    ({ ...cascade, positions: [{ ...cascade.positions[0]!, entryProtocol: entryProtocols[0], entryProtocols }] }) as unknown as Cascade;
+  const note = (c: Cascade) => squadCascades('me', acl, { ...world, cascades: [c] })[0]!.nodePolicyNote;
+
+  it('одного chain-only протокола в списке хватает для оговорки «кроме входов»', () => {
+    expect(note(withList(['xray', 'tuic']))).toBe('gated-except-chain');
+    expect(note(withList(['xray', 'wireguard']))).toBe('gated-except-chain');
+    expect(note(withList(['xray']))).toBe('gated');
+  });
+
+  it('сервер без списка: читается основной entryProtocol', () => {
+    expect(note(cascade)).toBe('gated');
+  });
+});

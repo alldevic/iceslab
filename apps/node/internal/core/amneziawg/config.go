@@ -134,6 +134,14 @@ type InboundConfig struct {
 	// steering is gone.
 	Chain *ChainTProxy
 
+	// ChainClosed (milestone 21.1) is the reason this interface is drawn closed:
+	// its entry was given no hand-off to the chain, so its forwarded traffic is
+	// dropped (FORWARD -i %i -j DROP) rather than left to go out of the host.
+	// Empty while it is not. Runtime state of CloseCascade, not on the wire and
+	// not in the saved state: a restart is handed the stored push again and
+	// refuses it again.
+	ChainClosed string
+
 	// Geometry, when set, makes this a 3.1 interface (t07-6): its block
 	// replaces Jc..I5 above, and HeaderProtectionKey and the 3.1 timings come
 	// with it. nil is 1.x, rendered byte for byte as before.
@@ -440,8 +448,8 @@ func (c *InboundConfig) validate() error {
 // obfuscation knob must be unset: a value here means a caller mapped an AWG
 // config onto a plain interface, and rendering it without the obfuscation would
 // leave an operator believing a tunnel is hidden when it is not, so it fails
-// instead. The same for a 3.1 geometry and a cascade hand-off, neither of which
-// a plain interface carries.
+// instead. The same for a 3.1 geometry, which a plain interface does not carry.
+// A cascade hand-off it does (milestone 21.1): the TPROXY form of 1.x.
 func (c *InboundConfig) validatePlain() error {
 	for _, f := range []struct {
 		name string
@@ -470,9 +478,6 @@ func (c *InboundConfig) validatePlain() error {
 	}
 	if c.Geometry != nil {
 		return errors.New("a 3.1 geometry set on a plain WireGuard interface")
-	}
-	if c.Chain != nil {
-		return errors.New("a cascade hand-off set on a plain WireGuard interface (it is not a chain entry)")
 	}
 	return nil
 }
@@ -558,6 +563,11 @@ func renderHooksAndPeers(b *strings.Builder, cfg InboundConfig, peers []Peer) (s
 		if err != nil {
 			return "", err
 		}
+		up = append(append([]string{}, up...), hu...)
+		down = append(append([]string{}, hd...), down...)
+	}
+	if cfg.ChainClosed != "" {
+		hu, hd := chainClosedHooks(cfg.Address6 != "")
 		up = append(append([]string{}, up...), hu...)
 		down = append(append([]string{}, hd...), down...)
 	}

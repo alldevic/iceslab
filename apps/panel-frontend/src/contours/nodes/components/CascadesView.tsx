@@ -245,7 +245,7 @@ function CascadeCard({
           <HopTile
             hop={entry}
             role="entry"
-            legs={{ entryProtocol: entry.entryProtocol, outLeg: entry.outCell, outUnderlay: entry.outUnderlay }}
+            legs={{ entryProtocol: entry.entryProtocol, entryProtocols: entry.entryProtocols, outLeg: entry.outCell, outUnderlay: entry.outUnderlay }}
             entryPolicy={cascade.entryPolicy?.name ?? null}
           />
         )}

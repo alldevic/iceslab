@@ -300,14 +300,14 @@ describe('awgInterfacesInChain (18.9): the interfaces the chain block hands over
     await carriesBoth(entry);
     await bindAwg(entry, 51820);
     await bindAwg(entry, 51830, 3);
-    expect(await awgInterfacesInChain(entry)).toEqual({ one: false, three: false });
+    expect(await awgInterfacesInChain(entry)).toEqual({ one: false, three: false, wg: false });
     await makeCascade(entry, exit);
 
     const chain = await getChainForNode(entry);
     const userCore = chain!.userCore as { tproxy?: unknown; tproxy3?: unknown };
-    expect(await awgInterfacesInChain(entry)).toEqual({ one: userCore.tproxy !== undefined, three: userCore.tproxy3 !== undefined });
-    expect(await awgInterfacesInChain(entry)).toEqual({ one: true, three: true });
-    expect(await awgInterfacesInChain(exit)).toEqual({ one: false, three: false });
+    expect(await awgInterfacesInChain(entry)).toEqual({ one: userCore.tproxy !== undefined, three: userCore.tproxy3 !== undefined, wg: false });
+    expect(await awgInterfacesInChain(entry)).toEqual({ one: true, three: true, wg: false });
+    expect(await awgInterfacesInChain(exit)).toEqual({ one: false, three: false, wg: false });
   });
 
   it('is the 3.1 interface alone on an entry that serves 3.1 alone, none for an entry without AmneziaWG', async () => {
@@ -316,7 +316,7 @@ describe('awgInterfacesInChain (18.9): the interfaces the chain block hands over
     await bindAwg(entry, 51830, 3);
     const bare = await makeNode('ru-bare');
     await makeCascade(entry, await makeNode('nl-exit'));
-    expect(await awgInterfacesInChain(entry)).toEqual({ one: false, three: true });
-    expect(await awgInterfacesInChain(bare)).toEqual({ one: false, three: false });
+    expect(await awgInterfacesInChain(entry)).toEqual({ one: false, three: true, wg: false });
+    expect(await awgInterfacesInChain(bare)).toEqual({ one: false, three: false, wg: false });
   });
 });

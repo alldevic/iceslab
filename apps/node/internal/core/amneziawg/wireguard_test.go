@@ -106,7 +106,6 @@ func TestPlainValidateRefusesWhatIsAmneziawgOnly(t *testing.T) {
 		"H1":       func(c *InboundConfig) { c.H1 = 100 },
 		"I1":       func(c *InboundConfig) { c.I1 = "c0ffee" },
 		"geometry": func(c *InboundConfig) { c.Geometry = &Geometry3{} },
-		"cascade":  func(c *InboundConfig) { c.Chain = &ChainTProxy{Port: 25000, Mark: 0x1ec00} },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -435,28 +434,31 @@ func TestPlainAddUserOnIsScopedByItsInbound(t *testing.T) {
 	}
 }
 
-// Plain WireGuard is no chain entry: a hand-off is refused and the nil the
-// server sends every receiver is a no-op that leaves the interface alone.
-func TestPlainIsNotACascadeEntry(t *testing.T) {
-	fake := &fakeCLI{}
-	a := newPlainAdapter(t, t.TempDir(), fake)
-	if err := a.ApplyInbound(51899, plainWire(t, nil)); err != nil {
+// Plain WireGuard takes the 1.x TPROXY hand-off (milestone 21.1) and nothing of
+// the 3.1 form; the nil the server sends every receiver is a no-op that leaves
+// the interface alone.
+func TestPlainTakesOnlyTheOneInterfaceHandOff(t *testing.T) {
+	a, h := newPlainHandoffAdapter(t, plainInbound())
+	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	mark := len(fake.sequence())
+	mark := len(h.calls)
 	for _, raw := range []string{"", "null"} {
 		if err := a.ApplyCascade(json.RawMessage(raw)); err != nil {
 			t.Errorf("ApplyCascade(%q): %v", raw, err)
 		}
 	}
-	if err := a.ApplyCascade(json.RawMessage(`{"port":25000,"mark":117356}`)); err == nil {
-		t.Error("a hand-off was accepted by plain WireGuard")
+	if n := len(h.calls); n != mark {
+		t.Errorf("a nil hand-off ran commands: %v", h.calls[mark:])
 	}
-	if a.cfg.Inbound.Chain != nil {
-		t.Error("a hand-off was remembered")
+	if err := a.ApplyCascade(json.RawMessage(`{"tproxy3":{"port":25000,"mark":117356}}`)); err == nil {
+		t.Error("a 3.1 hand-off was accepted by plain WireGuard")
 	}
-	if n := len(fake.sequence()); n != mark {
-		t.Errorf("the cascade calls ran commands: %v", fake.sequence()[mark:])
+	if err := a.ApplyCascade(json.RawMessage(`{"port":25000,"mark":117356}`)); err != nil {
+		t.Fatalf("the 1.x hand-off: %v", err)
+	}
+	if a.cfg.Inbound.Chain == nil || a.cfg.Inbound.Chain.Mark != 117356 {
+		t.Errorf("the hand-off was not remembered: %+v", a.cfg.Inbound.Chain)
 	}
 }
 

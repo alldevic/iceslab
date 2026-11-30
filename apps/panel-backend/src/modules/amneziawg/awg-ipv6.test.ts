@@ -369,8 +369,8 @@ describe('an interface given to a cascade chain, the agent that cannot steer IPv
       ipv6Facts(),
     );
     const exit = await cascadeOnto(n);
-    expect(await awgInterfacesInChain(n)).toEqual({ one: true, three: true });
-    expect(await awgInterfacesInChain(exit)).toEqual({ one: false, three: false });
+    expect(await awgInterfacesInChain(n)).toEqual({ one: true, three: true, wg: false });
+    expect(await awgInterfacesInChain(exit)).toEqual({ one: false, three: false, wg: false });
     // Plain WireGuard is not an entry protocol: its interface keeps IPv6.
     await expect(tunnelIpv6OfNode(n)).resolves.toEqual({ one: false, three: false, wg: true });
 
@@ -404,7 +404,7 @@ describe('an interface given to a cascade chain, the agent that cannot steer IPv
     await host(three, n, 51830);
     await cascadeOnto(n);
     // The entry's AmneziaWG is a 3.1 one alone, and that is the handed-over interface.
-    expect(await awgInterfacesInChain(n)).toEqual({ one: false, three: true });
+    expect(await awgInterfacesInChain(n)).toEqual({ one: false, three: true, wg: false });
     expect(await tunnelIpv6OfNode(n)).toEqual({ one: true, three: false, wg: true });
   });
 
@@ -445,7 +445,7 @@ describe('an interface given to a cascade chain, the agent that steers IPv6 (18.
 
   it('exits with IPv6: the interfaces carry it, the push has subnet6, the hand-off and the chain say so', async () => {
     const { n, sq } = await chainedEntry({});
-    expect(await awgInterfacesInChain(n)).toEqual({ one: true, three: true });
+    expect(await awgInterfacesInChain(n)).toEqual({ one: true, three: true, wg: false });
     await expect(tunnelIpv6OfNode(n)).resolves.toEqual({ one: true, three: true, wg: true });
 
     const inbounds = await fetchEnabledInbounds(n);
@@ -713,5 +713,68 @@ describe('a node with a real prefix', () => {
     expect(after.allowedIp).toBe(before.allowedIp);
     expect(after.allowedIp6).toBe(ipv6OfIpv4InPrefix('2001:db8:88:0::/64', before.allowedIp!));
     expect(after.allowedIp6).not.toBe(before.allowedIp6);
+  });
+});
+
+/**
+ * 21.1: plain WireGuard as a cascade entry. It is handed to the chain by the
+ * same TPROXY, so it is held to the 4th condition of 18.12 as AmneziaWG is.
+ */
+describe('plain WireGuard handed to a cascade chain (21.1)', () => {
+  const full = { cores: coresOf([awgRow()], ipv6Facts()), ipv6Mode: 'auto' as const };
+
+  it('in a chain it carries IPv6 only when the chain can', () => {
+    const inChain = { one: false, three: false, wg: true };
+    expect(interfaceCarriesIpv6(full, 'wg', inChain)).toBe(false);
+    expect(interfaceCarriesIpv6(full, 'wg', inChain, true)).toBe(true);
+    // Out of a chain it is as it was, and the other interfaces are not asked about it.
+    expect(interfaceCarriesIpv6(full, 'wg', { one: true, three: true, wg: false })).toBe(true);
+    expect(interfaceCarriesIpv6(full, 'one', inChain)).toBe(true);
+    // The agent facts still decide first.
+    const off = { cores: coresOf([awgRow({ awgIpv6: false })], ipv6Facts()), ipv6Mode: 'auto' as const };
+    expect(interfaceCarriesIpv6(off, 'wg', inChain, true)).toBe(false);
+  });
+
+  async function wgEntry(steers: boolean) {
+    const n = await makeNode();
+    const wg = await profile('wireguard', wgCfg('10.77.77.0/24', S6_W));
+    await setCores(
+      n,
+      [
+        awgRow({ awgTproxy6: steers }),
+        { name: 'wireguard', engine: 'wireguard', running: true, installed: true },
+        { name: 'tuic', engine: 'singbox', running: true, installed: true },
+      ],
+      ipv6Facts(),
+    );
+    await host(wg, n, 51840);
+    const exit = await makeNode('nl-exit');
+    await setCores(exit, [{ name: 'xray', engine: 'xray', running: true, installed: true }], ipv6Facts({ egress: true }));
+    await post('/api/cascades', {
+      name: 'ru-wg',
+      enabled: true,
+      autoProfile: false,
+      positions: [{ position: 0, nodeIds: [n], entryProtocols: ['wireguard'], linkProtocol: 'vless' }],
+      directions: [{ countryCode: 'NL', nodeIds: [exit] }],
+    });
+    return n;
+  }
+
+  it('the agent steers IPv6 and the exit has it: the interface carries it, the hand-off and the chain say so', async () => {
+    const n = await wgEntry(true);
+    expect(await awgInterfacesInChain(n)).toEqual({ one: false, three: false, wg: true });
+    await expect(tunnelIpv6OfNode(n)).resolves.toEqual({ one: true, three: true, wg: true });
+    const chain = await getChainForNode(n);
+    expect(chain?.userCore).toEqual({ engine: 'wireguard', tproxy: { port: 25000, mark: 0x10000 + 51840, ipv6: true } });
+    const cfg = chain!.config as { inbounds: { tag: string; listen?: string }[] };
+    expect(cfg.inbounds.find((i) => i.tag === TPROXY6_IN_TAG)).toMatchObject({ type: 'tproxy', listen: '::1' });
+  });
+
+  it('the agent cannot steer IPv6: the interface has none, and the hand-off is the IPv4 one', async () => {
+    const n = await wgEntry(false);
+    await expect(tunnelIpv6OfNode(n)).resolves.toEqual({ one: true, three: true, wg: false });
+    const chain = await getChainForNode(n);
+    expect(JSON.stringify(chain!.userCore)).not.toContain('ipv6');
+    expect(JSON.stringify(chain!.config)).not.toContain(TPROXY6_IN_TAG);
   });
 });

@@ -1223,8 +1223,16 @@ export interface TopologyInput {
    *
    * It decides the shape of the hand-off, not whether there is one. Absent reads
    * as xray, which is what every cascade stored before phase 6 has.
+   *
+   * 21.1: the PRIMARY of `entryProtocols`; kept for readers of one value.
    */
   entryProtocol?: string;
+  /**
+   * 21.1: every protocol the entry serves, canonical order (xray first). The
+   * main record: the phase-6 words above about "one per cascade" now describe
+   * the cascade's FIRST protocol only. Absent reads as `[entryProtocol]`.
+   */
+  entryProtocols?: string[];
   /** Phase 8: the AWG tunnels under this cascade's `awg` legs, one per node
    *  pair. Only the chain renderer reads them. */
   tunnels?: TopologyTunnel[];

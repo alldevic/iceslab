@@ -46,6 +46,8 @@ export const ENTRY_PROTOCOLS: { value: CascadeProtocol; label: string }[] = [
     value: p as CascadeProtocol,
     label: p,
   })),
+  // 21.1: plain WireGuard enters through the chain as well; no leg can be one.
+  { value: 'wireguard', label: 'wireguard' },
 ];
 const ENTRY_PROTOCOL_VALUES = ENTRY_PROTOCOLS.map((p) => p.value) as string[];
 
@@ -84,6 +86,62 @@ export function isSingboxEntry(protocol: string | null | undefined): boolean {
 export const CHAIN_ENTRY_PROTOCOLS: string[] = [...SHARED_CHAIN_ENTRY_PROTOCOLS];
 
 /**
+ * 21.1: a cascade entry serves SEVERAL protocols. The list is kept in the
+ * canonical order of CHAIN_ENTRY_PROTOCOLS (xray first), without repeats; its
+ * first item is the PRIMARY, which the server also stores as `entryProtocol`
+ * (the old readers, and the rollback of 20.4, know only that one). Values the
+ * contract does not know keep the end, in the order they came: a stored odd
+ * value must stay visible, not vanish from the form.
+ */
+export function canonicalEntryProtocols(list: readonly string[]): string[] {
+  const rank = (p: string): number => {
+    const i = CHAIN_ENTRY_PROTOCOLS.indexOf(p);
+    return i < 0 ? CHAIN_ENTRY_PROTOCOLS.length : i;
+  };
+  return [...new Set(list)]
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i)
+    .map((x) => x.p);
+}
+
+/** The protocols of an entry from either shape: a list (21.1), a single value
+ *  (an older server, or a caller that has only the primary) or nothing. */
+export type EntryProtocolsInput = string | readonly string[] | null | undefined;
+
+export function entryList(input: EntryProtocolsInput): string[] {
+  if (input == null) return [];
+  const list = typeof input === 'string' ? [input] : [...input];
+  return canonicalEntryProtocols(list.filter((p) => p.trim() !== ''));
+}
+
+/** The protocols a stored position serves: its list, or its one protocol on a server older than the list. */
+export function entryProtocolsOf(p: { entryProtocols?: readonly string[] | null; entryProtocol?: string | null }): string[] {
+  return p.entryProtocols && p.entryProtocols.length > 0 ? entryList(p.entryProtocols) : entryList(p.entryProtocol);
+}
+
+export function entryHas(input: EntryProtocolsInput, protocol: string): boolean {
+  return entryList(input).includes(protocol);
+}
+
+/** The draft fields for a new list: the list canonical, the primary its first. */
+export function entryPatch(list: readonly string[]): { entryProtocols: CascadeProtocol[]; entryProtocol: CascadeProtocol } {
+  const l = canonicalEntryProtocols(list) as CascadeProtocol[];
+  return { entryProtocols: l, entryProtocol: (l[0] ?? 'xray') as CascadeProtocol };
+}
+
+/** The entry protocols of a draft position. */
+export function draftEntryList(p: Pick<PositionDraft, 'entryProtocol' | 'entryProtocols'> | undefined): string[] {
+  if (!p) return [];
+  return p.entryProtocols && p.entryProtocols.length > 0 ? entryList(p.entryProtocols) : entryList(p.entryProtocol);
+}
+
+/** What the chip group offers: every protocol the chain takes, then any other
+ *  value a stored cascade holds (shown, and refused at save, never hidden). */
+export function entryChipValues(selected: readonly string[]): string[] {
+  return [...CHAIN_ENTRY_PROTOCOLS, ...selected.filter((p) => !CHAIN_ENTRY_PROTOCOLS.includes(p))];
+}
+
+/**
  * Протокол входа по умолчанию, когда оператор выбрал первую ноду входа.
  *
  * Раньше брался `node.protocol`, а это с 25.09 выведенная метка: у ноды
@@ -112,7 +170,7 @@ export type EntryDefault =
 /** Входы, которые экран подставляет сам: без четырёх входов на sing-box (11.4).
  *  Их оператор выбирает явно, иначе нода только с sing-box получила бы tuic
  *  без его ведома. */
-const DEFAULT_ENTRY_PROTOCOLS: string[] = CHAIN_ENTRY_PROTOCOLS.filter((x) => !isSingboxEntry(x));
+const DEFAULT_ENTRY_PROTOCOLS: string[] = CHAIN_ENTRY_PROTOCOLS.filter((x) => !isSingboxEntry(x) && x !== 'wireguard');
 
 export function entryProtocolDefault(
   node: Pick<Node, 'intendedEngines' | 'protocol' | 'cores'>,
@@ -191,6 +249,16 @@ export function entryChainFacts(
   };
 }
 
+/** The facts of every protocol of the list, in the list's order. */
+export function entryChainFactsList(
+  input: EntryProtocolsInput,
+  supported: string[] = CHAIN_ENTRY_PROTOCOLS,
+): EntryChainFacts[] {
+  return entryList(input)
+    .map((p) => entryChainFacts(p, supported))
+    .filter((f): f is EntryChainFacts => f !== null);
+}
+
 /**
  * Что сказать под селектором входа.
  *
@@ -264,12 +332,14 @@ export interface EntryBystander {
 }
 
 export function entryBystanders(
-  entryProtocol: string | null | undefined,
+  entryProtocols: EntryProtocolsInput,
   entryNodes: { id: string; name: string; countryCode: string | null }[],
   bindings: { profileId: string; nodeId: string; enabled: boolean }[] | undefined,
   profiles: { id: string; protocol: string; config?: unknown }[] | undefined,
 ): EntryBystander[] | undefined {
-  if (!entryProtocol || !bindings || !profiles) return undefined;
+  // 21.1: «чужой» это протокол ВНЕ списка входа; xray в списке даёт ещё и отказ без направления.
+  const entry = entryList(entryProtocols);
+  if (entry.length === 0 || !bindings || !profiles) return undefined;
   const byId = new Map(profiles.map((p) => [p.id, p]));
   const out: EntryBystander[] = [];
   for (const node of entryNodes) {
@@ -281,7 +351,7 @@ export function entryBystanders(
       // Профиль, которого нет в списке, ничего не говорит о протоколе: его не
       // считаем, чтобы не назвать чужим то, чего мы просто не видим.
       if (!profile) continue;
-      if (profile.protocol !== entryProtocol) {
+      if (!entry.includes(profile.protocol)) {
         foreign.add(profile.protocol);
         continue;
       }
@@ -330,7 +400,10 @@ export function statusTone(status: string): string {
 export interface PositionDraft {
   key: number;
   nodeIds: string[];
+  /** The primary entry protocol: the first of `entryProtocols`. */
   entryProtocol: CascadeProtocol;
+  /** 21.1: every entry protocol of position 0 (min one), canonical order. Absent on a draft built without it: then `entryProtocol` alone. */
+  entryProtocols?: CascadeProtocol[];
   /**
    * ЯЧЕЙКА ноги, а не протокол ноды, и это разные словари.
    *
@@ -500,11 +573,23 @@ export function removePosition(pools: PositionDraft[], idx: number): PositionDra
  * (инцидент 2026-07-31 со сквадом, и он же в новом месте 2026-09-22, когда
  * правка ноги одного направления снимала ногу соседнему).
  */
+/**
+ * Entry fields of the payload. ONE protocol goes as `entryProtocol` alone, the
+ * shape every server understands (and the one a single-protocol cascade has
+ * always been saved in); SEVERAL go as the list together with the primary, which
+ * agree (a mismatch is the server's ENTRY_PROTOCOLS_CONFLICT).
+ */
+function entryInput(p: Pick<PositionDraft, 'entryProtocol' | 'entryProtocols'>): { entryProtocol: CascadeProtocol; entryProtocols?: CascadeProtocol[] } {
+  const list = draftEntryList(p);
+  const l = (list.length > 0 ? list : [p.entryProtocol]) as CascadeProtocol[];
+  return l.length > 1 ? { entryProtocol: l[0]!, entryProtocols: l } : { entryProtocol: l[0]! };
+}
+
 export function toPositionInputs(pools: PositionDraft[]) {
   return pools.map((p, i) => ({
     nodeIds: p.nodeIds.filter(Boolean),
     position: i,
-    ...(i === 0 ? { entryProtocol: p.entryProtocol } : {}),
+    ...(i === 0 ? entryInput(p) : {}),
     linkProtocol: p.linkProtocol,
     ...(p.linkTouched ? { linkParams: p.linkParams ?? null } : {}),
   }));
@@ -1119,10 +1204,14 @@ export type UnderlayPlace = 'position' | 'direction' | 'one-leg';
  */
 export type EntryPolicyPlace = 'select' | 'xray-self' | 'hidden';
 
-export function entryPolicyPlace(entryProtocol: string | undefined, serverKnows: boolean): EntryPolicyPlace {
+export function entryPolicyPlace(entryProtocols: EntryProtocolsInput, serverKnows: boolean): EntryPolicyPlace {
   if (!serverKnows) return 'hidden';
-  if (entryProtocol === 'hysteria' || entryProtocol === 'amneziawg' || isSingboxEntry(entryProtocol)) return 'select';
-  if (entryProtocol === 'xray') return 'xray-self';
+  const list = entryList(entryProtocols);
+  // 21.1: any non-xray protocol of the list has users who do not pick a policy
+  // themselves, so the cascade sets one for them; xray users in the same list
+  // still pick theirs (the row says so).
+  if (list.some((p) => p !== 'xray' && CHAIN_ENTRY_PROTOCOLS.includes(p))) return 'select';
+  if (list.includes('xray')) return 'xray-self';
   return 'hidden';
 }
 
@@ -1263,26 +1352,46 @@ export interface EntryChangeRefusal {
   from: string | null;
   to: string | null;
   conflicts: EntryChangeConflict[];
+  /** 21.1: the protocols the save REMOVES from the entry and whose users leave
+   *  directly (the server's `details`); empty from a server older than the list. */
+  protocols: string[];
+}
+
+/** The protocols out of the server's `details`: a list, or an object that holds one under `removed`
+ *  (ENTRY_CHANGE_DROPS_USERS, cascade.routes.ts) or `protocols`. */
+function strings(details: unknown): string[] {
+  const obj = details && typeof details === 'object' && !Array.isArray(details) ? (details as { removed?: unknown; protocols?: unknown }) : null;
+  const raw = Array.isArray(details)
+    ? details
+    : obj && Array.isArray(obj.removed)
+      ? obj.removed
+      : obj && Array.isArray(obj.protocols)
+        ? obj.protocols
+        : [];
+  return raw.filter((x): x is string => typeof x === 'string' && x !== '');
 }
 
 export function refusedEntryChange(err: unknown): EntryChangeRefusal | null {
   if (!err || typeof err !== 'object') return null;
   const res = (err as { response?: { status?: number; data?: unknown } }).response;
   if (!res || res.status !== 409) return null;
-  const data = res.data as { error?: string; conflicts?: unknown; from?: unknown; to?: unknown } | undefined;
+  const data = res.data as { error?: string; conflicts?: unknown; from?: unknown; to?: unknown; details?: unknown } | undefined;
   if (!data || data.error !== 'ENTRY_CHANGE_DROPS_USERS') return null;
   if (!Array.isArray(data.conflicts)) return null;
   const conflicts: EntryChangeConflict[] = [];
+  const protocols = new Set<string>(strings(data.details));
   for (const raw of data.conflicts) {
     if (!raw || typeof raw !== 'object') continue;
     const c = raw as Record<string, unknown>;
     if (typeof c.nodeName !== 'string' || typeof c.profileName !== 'string') continue;
     conflicts.push({ nodeName: c.nodeName, profileName: c.profileName });
+    if (typeof c.protocol === 'string' && c.protocol !== '') protocols.add(c.protocol);
   }
   return {
     from: typeof data.from === 'string' ? data.from : null,
     to: typeof data.to === 'string' ? data.to : null,
     conflicts,
+    protocols: canonicalEntryProtocols([...protocols]),
   };
 }
 
@@ -1366,6 +1475,41 @@ export function refusedEntryChain(err: unknown): EntryChainConflict[] | null {
     out.push({ nodeName: c.nodeName, engines: Array.isArray(c.engines) ? (c.engines as EngineName[]) : [] });
   }
   return out;
+}
+
+/**
+ * 21.1: two refusals of a list of entry protocols that the page words itself.
+ *
+ *   ENTRY_AGENT_NO_HANDOFF    409: more than one hand-off is asked, and the agent
+ *                             of an entry node reported cores without
+ *                             `chainHandoff` (it would take the first only);
+ *   ENTRY_PROTOCOLS_CONFLICT  400: `entryProtocol` and `entryProtocols` differ.
+ *                             The form sends them equal, so this is a server
+ *                             and a screen that disagree about the list.
+ *
+ * `details` is read as a list of protocols or an object with `protocols` (and
+ * `nodeNames`); what the server did not name stays empty.
+ */
+export interface EntryListRefusal {
+  code: 'ENTRY_AGENT_NO_HANDOFF' | 'ENTRY_PROTOCOLS_CONFLICT';
+  protocols: string[];
+  nodeNames: string[];
+}
+
+export function refusedEntryList(err: unknown): EntryListRefusal | null {
+  if (!err || typeof err !== 'object') return null;
+  const res = (err as { response?: { status?: number; data?: unknown } }).response;
+  if (!res || (res.status !== 409 && res.status !== 400)) return null;
+  const data = res.data as { error?: string; details?: unknown; nodeNames?: unknown; protocols?: unknown } | undefined;
+  if (!data || (data.error !== 'ENTRY_AGENT_NO_HANDOFF' && data.error !== 'ENTRY_PROTOCOLS_CONFLICT')) return null;
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : []);
+  const d = data.details && typeof data.details === 'object' && !Array.isArray(data.details) ? (data.details as { nodeNames?: unknown }) : {};
+  return {
+    code: data.error,
+    // ENTRY_AGENT_NO_HANDOFF names them at the top level (cascade.routes.ts), beside `nodeNames`.
+    protocols: canonicalEntryProtocols(strings(data.protocols ?? data.details)),
+    nodeNames: names(data.nodeNames ?? d.nodeNames),
+  };
 }
 
 /**

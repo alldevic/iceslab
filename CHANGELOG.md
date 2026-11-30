@@ -7,6 +7,16 @@ All notable changes to Iceslab are documented here. Format loosely follows
 
 ### Added
 
+- **Several entry protocols of a cascade** (milestone 21.1), screen and move.
+  The cascade editor picks any number of entry protocols (xray, Hysteria2,
+  AmneziaWG, plain WireGuard, TUIC, AnyTLS, ShadowTLS, Shadowsocks on sing-box);
+  the non-xray ones go to the chain's Auto line, and the entry node's own policy
+  splits Russian addresses off for them (node page: which protocols the policy
+  reaches through the chain). Removing a protocol that has users asks for
+  confirmation, adding one does not (the screen warns that its users start to
+  leave from the exit country). The move from the old fork turns
+  `bridgeNonXrayInbounds` into entry protocols for single-direction cascades
+  (step `bridge-entries`) and names what it does not carry.
 - **A move from the old fork** (`040410ac`) with the data kept:
   `scripts/ops/migrate-from-fork.sh --check | --run | --rollback`, one-off, see
   `docs/migrate-from-fork.md`. It works on a copy of the database (the old one

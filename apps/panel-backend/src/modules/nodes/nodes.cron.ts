@@ -535,6 +535,8 @@ export function observedCores(
       ...(typeof c.awgNoNat6 === 'boolean' ? { awgNoNat6: c.awgNoNat6 } : {}),
       // 18.12: whether it can steer the IPv6 of a cascade entry into the chain.
       ...(typeof c.awgTproxy6 === 'boolean' ? { awgTproxy6: c.awgTproxy6 } : {}),
+      // 21.1: whether it hands an entry's users to the chain per core (userCores).
+      ...(typeof c.chainHandoff === 'boolean' ? { chainHandoff: c.chainHandoff } : {}),
       ...(c.provisioned !== undefined ? { provisioned: c.provisioned } : {}),
       ...(c.reason ? { reason: c.reason } : {}),
       ...(c.installed !== undefined ? { installed: c.installed } : {}),

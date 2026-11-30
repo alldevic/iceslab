@@ -1,3 +1,4 @@
+import { entryProtocolsOf } from './cascade.validation.js';
 import { storedLinkParams } from './direction-merge.js';
 import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { legUnderlay, linkInListen, tunnelAddresses, tunnelIface } from './cascade-tunnel.js';
@@ -49,7 +50,10 @@ export interface CascadePositionDto {
   /** 0 = entry, then transits in order. */
   position: number;
   nodeIds: string[];
+  /** The primary entry protocol: the first of `entryProtocols`. */
   entryProtocol: string | null;
+  /** 21.1: every protocol the entry serves, canonical order (xray first). Empty on a transit. */
+  entryProtocols: string[];
   linkProtocol: string | null;
   /**
    * What the operator chose about the leg OUT of this position, beyond the
@@ -228,6 +232,9 @@ interface CascadeRow {
   positions?: {
     position: number;
     entryProtocol: string | null;
+    /** 21.1. Optional on the ROW so a narrow select still type-checks; an absent
+     *  or empty list reads as the one protocol of `entryProtocol`. */
+    entryProtocols?: string[];
     linkProtocol: string | null;
     /** Whatever jsonb holds; read, not trusted. Optional on the ROW so a narrow
      *  select still type-checks, while the DTO key stays mandatory. */
@@ -328,6 +335,7 @@ export function mapCascade(c: CascadeRow): CascadeDto {
         position: p.position,
         nodeIds: p.nodes.map((n) => n.nodeId),
         entryProtocol: p.entryProtocol,
+        entryProtocols: entryProtocolsOf(p),
         linkProtocol: p.linkProtocol,
         linkParams: legParams(p.linkParams),
       })),

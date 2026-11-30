@@ -216,6 +216,11 @@ interface SubscriptionEndpointBase {
    *  exits). Set by the subscription service, absent = no. Read only by
    *  exitsHaveIpv6. */
   exitHasIpv6?: boolean;
+  /** 21.1: a plain WireGuard line whose name is its cascade's (the node is a
+   *  cascade entry for WireGuard). Only that line says "WireGuard" when it must
+   *  be told from the cascade's other lines: a WireGuard endpoint of any other
+   *  node keeps the name it always had. */
+  cascadeEntry?: true;
   /** Set on one route of a cascade entry (expandCascadeEntry): the line's
    *  name exactly, where formats would otherwise build one from the node's. */
   routeLabel?: string;

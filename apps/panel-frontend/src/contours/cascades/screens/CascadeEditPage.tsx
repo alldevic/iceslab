@@ -108,7 +108,11 @@ import {
   LEG_PORT_BASE,
   chainEntryList,
   isKnownProtocol,
-  entryChainFacts,
+  draftEntryList,
+  entryChainFactsList,
+  entryPatch,
+  entryProtocolsOf,
+  refusedEntryList,
   lastAttemptFacts,
   legCellNotes,
   legFacts,
@@ -243,12 +247,12 @@ export function CascadeEditPage() {
   // Хук стоит ДО раннего выхода страницы: иначе число хуков меняется между
   // рендерами, пока черновик не засеян. Пока черновика нет, запросов нет.
   const bystanders = useEntryBystanders(
-    draft?.pools[0]?.entryProtocol,
+    draftEntryList(draft?.pools[0]),
     draft?.pools[0]?.nodeIds ?? [],
     nodeById,
   );
   // E58: AWG 3.1 на нодах входа, для строки подписки. Тоже до раннего выхода.
-  const entryAwg31 = useEntryAwg31(draft?.pools[0]?.entryProtocol, draft?.pools[0]?.nodeIds ?? []);
+  const entryAwg31 = useEntryAwg31(draftEntryList(draft?.pools[0]), draft?.pools[0]?.nodeIds ?? []);
 
   // Seed once per cascade, and only once the node list is in: a direction is
   // named after a country, which is a fact about the node under it. Re-seeding
@@ -293,13 +297,22 @@ export function CascadeEditPage() {
     modals.openConfirmModal({
       // Откуда и куда называет сервер. Если не назвал, подпись без них, а не с
       // угаданными по форме.
+      // 21.1: the server lists the protocols the save REMOVES; that is the
+      // question now, and «with A on B» is only for a server older than the list.
       title:
-        asked.from && asked.to
-          ? t('cascadeEdit.entryDropTitle', { from: asked.from, to: asked.to })
-          : t('cascadeEdit.entryDropTitleBare'),
+        asked.protocols.length > 0
+          ? t('cascadeEdit.entryDropTitleList', { protocols: asked.protocols.join(', ') })
+          : asked.from && asked.to
+            ? t('cascadeEdit.entryDropTitle', { from: asked.from, to: asked.to })
+            : t('cascadeEdit.entryDropTitleBare'),
       children: (
         <Stack gap={10}>
           <Text size="sm">{t('cascadeEdit.entryDropBody')}</Text>
+          {asked.protocols.length > 0 && (
+            <Text size="sm" style={{ fontFamily: MONO }}>
+              {t('cascadeEdit.entryDropProtocols', { protocols: asked.protocols.join(', ') })}
+            </Text>
+          )}
           <Stack gap={4}>
             {asked.conflicts.map((c) => (
               <Text key={`${c.nodeName}-${c.profileName}`} size="sm" style={{ fontFamily: MONO }}>
@@ -423,6 +436,17 @@ export function CascadeEditPage() {
         if (dirRef.kind === 'needsChain') setOutboundChainRefusals(dirRef.conflicts);
         else setDirRefusal(dirRef);
         if (dirRef.kind === 'notFound') qc.invalidateQueries({ queryKey: ['named-outbounds'] });
+        return;
+      }
+      // 21.1: агент входа не берёт несколько передач, или список и основной
+      // протокол разошлись: словами панели, на экране у входа.
+      const listRefusal = refusedEntryList(err);
+      if (listRefusal) {
+        setSaveRefusal(
+          listRefusal.code === 'ENTRY_AGENT_NO_HANDOFF'
+            ? t('cascadeCreate.entryNoHandoff', { protocols: listRefusal.protocols.join(', '), nodes: listRefusal.nodeNames.join(', ') })
+            : t('cascadeCreate.entryConflict', { protocols: listRefusal.protocols.join(', ') }),
+        );
         return;
       }
       // Смена протокола входа снимает каскад с профилей входных нод.
@@ -589,7 +613,9 @@ export function CascadeEditPage() {
     const first = ids.find(Boolean);
     const node = first ? nodeById.get(first) : null;
     const def = idx === 0 && node ? entryProtocolDefault(node) : null;
-    setPool(idx, { nodeIds: ids, ...(def?.kind === 'protocol' ? { entryProtocol: def.protocol } : {}) });
+    // 21.1: a default only replaces a single choice; a list the operator built (two or more) stays.
+    const replace = def?.kind === 'protocol' && draftEntryList(draft?.pools[idx]).length <= 1;
+    setPool(idx, { nodeIds: ids, ...(replace ? entryPatch([def.protocol]) : {}) });
   }
 
   function setDirection(idx: number, p: Partial<DirectionDraft>) {
@@ -634,7 +660,7 @@ export function CascadeEditPage() {
   const legacy = pools
     .map((p, i) => {
       const bad: string[] = [];
-      if (i === 0 && !isKnownProtocol(p.entryProtocol)) bad.push(p.entryProtocol);
+      if (i === 0) for (const e of draftEntryList(p)) if (!isKnownProtocol(e)) bad.push(e);
       // Колонка ноги это ЯЧЕЙКА, а не протокол ноды, и списки у них разные.
       // Пока ячеек было две, обе (`xray`, `shadowsocks`) случайно совпадали с
       // именами протоколов, и проверка работала по совпадению. С открытием
@@ -649,7 +675,11 @@ export function CascadeEditPage() {
   // Вход не на xray сохранять нельзя: цепь такой трафик не несёт, и
   // сохранённый каскад не повезёт ни одного клиента. Фронт это ПЕРВАЯ стена;
   // когда бэкенд ответит на такое 400, его текст встанет сюда же.
-  const entryChain = entryChainFacts(pools[0]?.entryProtocol);
+  const entryChain = entryChainFactsList(draftEntryList(pools[0]));
+  const entryNotCarried = entryChain.find((f) => !f.carried);
+  // 21.1: protocols the operator added to the stored list in this form. The save asks nothing for an addition (decision of the customer), so the screen says it.
+  const storedEntry = cascade ? entryProtocolsOf(cascade.positions.find((p) => p.position === 0) ?? {}) : [];
+  const addedEntry = storedEntry.length > 0 ? draftEntryList(pools[0]).filter((p) => !storedEntry.includes(p)) : [];
   // Первая нода входа без ядра для входа: говорится у селектора входа.
   const entryHead = nodeById.get(pools[0]?.nodeIds.find(Boolean) ?? '');
   const entryNoCore = entryHead ? entryProtocolDefault(entryHead).kind === 'none' : false;
@@ -661,7 +691,7 @@ export function CascadeEditPage() {
     !duplicate &&
     links <= MAX_LINKS &&
     legacy.length === 0 &&
-    (entryChain?.carried ?? true);
+    !entryNotCarried;
   const dirty =
     JSON.stringify(frozen(draft)) !== JSON.stringify(frozen(toDraft(cascade, nodeById, entryPolicyKnown)));
 
@@ -694,8 +724,8 @@ export function CascadeEditPage() {
                   node: legacy[0]!.node,
                   value: legacy[0]!.bad.join(', '),
                 })
-              : entryChain && !entryChain.carried
-                ? t('cascadeCreate.entryNotCarried', { protocol: entryChain.protocol, supported: chainEntryList() })
+              : entryNotCarried
+                ? t('cascadeCreate.entryNotCarried', { protocol: entryNotCarried.protocol, supported: chainEntryList() })
                 : null;
 
   function confirmDelete() {
@@ -903,9 +933,9 @@ export function CascadeEditPage() {
                 usedElsewhere={othersThan(pool.nodeIds)}
                 addNodeLabel={t('cascadeCreate.addNode')}
                 onNodes={(ids) => setPoolNodes(i, ids)}
-                entryProtocol={i === 0 ? pool.entryProtocol : null}
-                onEntryProtocol={(v) => setPool(i, { entryProtocol: v })}
-                entryNote={i === 0 ? <EntryChainNote facts={entryChain} noEntryCore={entryNoCore} /> : undefined}
+                entryProtocols={i === 0 ? draftEntryList(pool) : null}
+                onEntryProtocols={(list) => setPool(i, entryPatch(list))}
+                entryNote={i === 0 ? <EntryChainNote facts={entryChain} noEntryCore={entryNoCore} added={addedEntry} /> : undefined}
                 canUp={i > 1}
                 canDown={i > 0 && i < pools.length - 1}
                 canDelete={i > 0}
@@ -920,7 +950,7 @@ export function CascadeEditPage() {
                     политику сам не выбирает. */}
                 {i === 0 && (
                   <EntryPolicyRow
-                    place={entryPolicyPlace(pool.entryProtocol, draft.entryPolicyId !== undefined)}
+                    place={entryPolicyPlace(draftEntryList(pool), draft.entryPolicyId !== undefined)}
                     value={draft.entryPolicyId ?? null}
                     policies={policiesQuery.data?.policies ?? []}
                     loadFailed={loadFailure(policiesQuery, apiErrorMessage)}
@@ -935,7 +965,7 @@ export function CascadeEditPage() {
                   <EntryBystandersNote
                     items={bystanders.items}
                     failure={bystanders.failure}
-                    xrayEntry={draft?.pools[0]?.entryProtocol === 'xray'}
+                    xrayEntry={draftEntryList(draft?.pools[0]).includes('xray')}
                   />
                 )}
                 {i === 0 &&
@@ -1255,7 +1285,7 @@ export function CascadeEditPage() {
                               j > 0
                                 ? ''
                                 : role === 'entry'
-                                  ? `${t('cascades.role.entry')} · ${pool.entryProtocol}`
+                                  ? `${t('cascades.role.entry')} · ${draftEntryList(pool).join(' + ')}`
                                   : t('cascades.role.transit')
                             }
                             claimedBy={claimedBy.get(node.id) ?? null}
@@ -1378,7 +1408,7 @@ export function CascadeEditPage() {
             <Text style={{ fontFamily: DISPLAY, fontSize: 11, lineHeight: '15px', color: FAINT }}>
               {/* E58: у входа AmneziaWG записей по направлениям нет, и подпись
                   про них ввела бы в заблуждение. */}
-              {pools[0]?.entryProtocol === 'amneziawg'
+              {draftEntryList(pools[0]).every((p) => p === 'amneziawg')
                 ? t('cascadeEdit.subHintAwg')
                 : directions.length > 1
                   ? t('cascadeEdit.subHintMany')
@@ -1626,7 +1656,7 @@ function toDraft(c: Cascade, byId: Map<string, Node>, entryPolicyKnown: boolean)
           key: key(),
           // An empty row keeps the picker drawable; save filters it back out.
           nodeIds: p.nodeIds.length ? [...p.nodeIds] : [''],
-          entryProtocol: (p.entryProtocol ?? 'xray') as CascadeProtocol,
+          ...entryPatch(p.position === 0 && entryProtocolsOf(p).length > 0 ? entryProtocolsOf(p) : [p.entryProtocol ?? 'xray']),
           linkProtocol: (p.linkProtocol ?? 'xray') as CascadeProtocol,
           // Как и у направления, переносится В ТОМ ЖЕ ВИДЕ: `undefined` это
           // «сервер поля не отдаёт», `null` это «оператор ничего не выбрал».
@@ -1665,7 +1695,7 @@ function toDraft(c: Cascade, byId: Map<string, Node>, entryPolicyKnown: boolean)
     nodeIds: [h.nodeId],
     // A hop that carried no protocol still needs one in the draft: promoting a
     // position must not produce a payload the API rejects.
-    entryProtocol: (h.entryProtocol ?? 'xray') as CascadeProtocol,
+    ...entryPatch([h.entryProtocol ?? 'xray']),
     linkProtocol: (h.linkProtocol ?? 'xray') as CascadeProtocol,
   });
 
@@ -1675,7 +1705,7 @@ function toDraft(c: Cascade, byId: Map<string, Node>, entryPolicyKnown: boolean)
     hideHops: c.hideHopsFromSub ?? true,
     autoProfile: c.autoProfile ?? false,
     pools: [
-      ...(head ? [pool(head)] : [{ key: key(), nodeIds: [''], entryProtocol: 'xray' as CascadeProtocol, linkProtocol: 'xray' as CascadeProtocol }]),
+      ...(head ? [pool(head)] : [{ key: key(), nodeIds: [''], entryProtocol: 'xray' as CascadeProtocol, entryProtocols: ['xray'] as CascadeProtocol[], linkProtocol: 'xray' as CascadeProtocol }]),
       ...transits.map(pool),
     ],
     // Pre-v4 cascade: there are no direction ids to keep, and the tag is the
@@ -1769,7 +1799,8 @@ function subscriptionRows(
   // E58: вход AmneziaWG направлений в подписку не отдаёт: клиент ходит одним
   // туннелем через Авто и политику входа. Направления перечисляются только у
   // входа xray и hysteria.
-  if (d.pools[0]?.entryProtocol === 'amneziawg') {
+  const entry = draftEntryList(d.pools[0]);
+  if (entry.includes('amneziawg')) {
     // Без правой пометки: в узкой колонке она съедала бы саму строку. Кроме
     // случая, когда поколение не прочитано (A-172 п.4): тогда строка говорит
     // это, а не притворяется «не 3.1».
@@ -1778,8 +1809,11 @@ function subscriptionRows(
       note: awg31Unknown ? t('common.loadFailed') : '',
       tone: awg31Unknown ? AMBER : MOSS,
     });
-    if (!d.hideHops) pushDirect(d, byId, t, rows);
-    return rows;
+    // 21.1: with xray or hysteria beside it in the list, those entries still list the directions.
+    if (!entry.includes('xray') && !entry.includes('hysteria')) {
+      if (!d.hideHops) pushDirect(d, byId, t, rows);
+      return rows;
+    }
   }
   // Same two conditions the panel enforces when it builds the subscription: the
   // switch is on, and there are at least two directions to choose between.

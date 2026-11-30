@@ -4,7 +4,12 @@ import { isUniqueViolationOn } from '../../lib/util/unique-violation.js';
 import { config } from '../../config.js';
 import { ALL_SQUAD_ID, NO_ACCESS_SQUAD_ID } from './squads.constants.js';
 import { ensureNoAccessSquad } from './squads.system.js';
-import { ENTRIES_ONLY_THROUGH_CHAIN } from '../cascades/cascade.validation.js';
+import {
+  ENTRIES_ONLY_THROUGH_CHAIN,
+  entryHandsOverCores,
+  entryProtocolsOf,
+  entryReachesCascadeOnlyThroughChain,
+} from '../cascades/cascade.validation.js';
 import type { CreateSquadInput, UpdateSquadInput } from './squads.schemas.js';
 import { mapSquadToPublic, type PublicSquadDto } from './squads.mapper.js';
 import {
@@ -105,18 +110,22 @@ async function exitAclRows(groupId: string, exitAcl: ExitAclInput): Promise<Exit
    * the narrowing would be words on the squad screen and nothing on the node.
    * Switching such a cascade off for a squad (an empty list) stays allowed.
    */
-  const throughChain = await prisma.cascadePosition.findMany({
+  const throughChain = (await prisma.cascadePosition.findMany({
     where: {
       position: 0,
       cascadeId: { in: live.map((e) => e.cascadeId) },
-      entryProtocol: { in: [...ENTRIES_ONLY_THROUGH_CHAIN] },
+      // 21.1: any protocol of the list, or the primary; exact below (entryProtocolsOf).
+      OR: [
+        { entryProtocols: { hasSome: [...ENTRIES_ONLY_THROUGH_CHAIN] } },
+        { entryProtocol: { in: [...ENTRIES_ONLY_THROUGH_CHAIN] } },
+      ],
     },
-    select: { entryProtocol: true, cascade: { select: { name: true } } },
-  });
+    select: { entryProtocol: true, entryProtocols: true, cascade: { select: { name: true } } },
+  })).filter((p) => entryHandsOverCores(entryProtocolsOf(p)));
   if (throughChain.length > 0) {
     const c = throughChain[0]!;
     throw new SquadExitAclError(
-      `cascade "${c.cascade.name}" is entered through ${c.entryProtocol}, which hands every user to the chain ` +
+      `cascade "${c.cascade.name}" is entered through ${entryProtocolsOf(c).filter(entryReachesCascadeOnlyThroughChain).join(', ')}, which hands every user to the chain ` +
         `without telling them apart, so its ways out cannot be narrowed for a squad. Switch the cascade on or off ` +
         `for the squad instead.`,
     );

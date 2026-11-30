@@ -75,13 +75,32 @@ export interface PolicyCoverage {
   unknown: string[];
 }
 
-export function policyCoverage(cores: NodeCore[] | null | undefined): PolicyCoverage {
+/** Ядро обслуживает протокол из `policyViaChain` ноды: имя ядра в отчёте это протокол. */
+function viaChainCore(c: NodeCore, viaChain: readonly string[] | undefined): boolean {
+  return Boolean(viaChain?.includes(c.name)) && c.rendersPolicy !== true;
+}
+
+export function policyCoverage(cores: NodeCore[] | null | undefined, viaChain?: readonly string[]): PolicyCoverage {
   const busy = (cores ?? []).filter((c) => c.provisioned !== false);
+  // Ядро из policyViaChain охвачено, что бы ни сказал его адаптер: трафик ядра
+  // уходит в цепь, а политику рисует она. Ядро, которое политику и так рисует,
+  // сюда не попадает (нечего добавлять).
+  const chained = busy.filter((c) => viaChainCore(c, viaChain));
   return {
-    applied: busy.filter((c) => c.rendersPolicy === true).map(coreLabel),
-    missing: busy.filter((c) => c.rendersPolicy === false).map(coreLabel),
-    unknown: busy.filter((c) => c.rendersPolicy === undefined).map(coreLabel),
+    applied: busy.filter((c) => c.rendersPolicy === true || chained.includes(c)).map(coreLabel),
+    missing: busy.filter((c) => c.rendersPolicy === false && !chained.includes(c)).map(coreLabel),
+    unknown: busy.filter((c) => c.rendersPolicy === undefined && !chained.includes(c)).map(coreLabel),
   };
+}
+
+/**
+ * 21.1: из занятых ядер те, чьих пользователей политика достаёт ЧЕРЕЗ ЦЕПЬ входа
+ * (нода входит в каскад, цепь входа рисует политику для их передачи). Они уже
+ * в `applied` выше: свой адаптер политику у них не рисует, но охвачены они
+ * всё равно. Список нужен экрану, чтобы сказать, чем именно.
+ */
+export function policyViaChainCores(cores: NodeCore[] | null | undefined, viaChain?: readonly string[]): string[] {
+  return (cores ?? []).filter((c) => c.provisioned !== false && viaChainCore(c, viaChain)).map(coreLabel);
 }
 
 /**
@@ -99,14 +118,16 @@ export function policyCoverage(cores: NodeCore[] | null | undefined): PolicyCove
 export function policyBadgeFacts(node: {
   policyId: string | null;
   cores?: { cores: NodeCore[] } | null;
+  policyViaChain?: string[];
 }): PolicyReachFacts | null {
   if (!node.policyId) return null;
-  const facts = policyReachFacts(node.cores?.cores);
+  const facts = policyReachFacts(node.cores?.cores, node.policyViaChain);
   return facts.state === 'applies' ? null : facts;
 }
 
 export function policyReachFacts(
   cores: NodeCore[] | null | undefined,
+  viaChain?: readonly string[],
 ): PolicyReachFacts {
   // `cores` пустой это НЕ «ядер нет»: агент ни разу не отчитался. На этой
   // разнице уже горели, весь полевой флот показывал degraded вечно. Пустой
@@ -118,6 +139,12 @@ export function policyReachFacts(
   if (router) {
     return { state: 'applies', router: { name: router.name, version: router.version } };
   }
+
+  // 21.1: нет ядра, которое рисует политику само, но трафик установленного ядра
+  // идёт в цепь входа, а она рисует политику ноды: политика применяется там.
+  // Имя ядра называет, КТО из пользователей охвачен; версия цепи не известна.
+  const chained = cores.find((c) => c.installed !== false && c.provisioned !== false && viaChainCore(c, viaChain));
+  if (chained) return { state: 'applies', router: { name: chained.name } };
 
   // Дальше «не применима», и она в ОБЕИХ формах требует одного: чтобы ответили
   // ВСЕ. Отсутствие поля означает «агент старше поля», и это не `false`. Пока

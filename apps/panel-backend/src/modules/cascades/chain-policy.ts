@@ -160,7 +160,7 @@ export interface ChainNodePolicyRule {
     protocol?: string[];
     network?: 'tcp' | 'udp' | 'tcp,udp';
   };
-  action: { kind: 'direct' | 'block' | 'warp' | 'cascade' };
+  action: { kind: 'direct' | 'block' | 'warp' | 'cascade'; exit?: string };
 }
 
 /**
@@ -180,7 +180,16 @@ export interface ChainNodePolicyRule {
  * `usesWarp` says whether the rules route into WARP, so the caller can refuse
  * a node with no account rather than hand the engine a rule to a missing tag.
  */
-export function chainNodePolicyOf(rules: ChainNodePolicyRule[]): {
+export function chainNodePolicyOf(
+  rules: ChainNodePolicyRule[],
+  /**
+   * 21.1: at an ENTRY, the xray name of each way out of the cascade (the `exit`
+   * of a `cascade` rule) and the chain's own outbound it stands for. A cascade
+   * rule whose exit is in the map is routed there; one whose exit is not (and
+   * every cascade rule, when there is no map, as at an exit) is skipped.
+   */
+  cascadeOut?: ReadonlyMap<string, string>,
+): {
   rules: Record<string, unknown>[];
   ruleSets: ChainRuleSetRef[];
   usesWarp: boolean;
@@ -190,7 +199,8 @@ export function chainNodePolicyOf(rules: ChainNodePolicyRule[]): {
   let resolved = false;
   let usesWarp = false;
   for (const r of rules) {
-    if (r.action.kind === 'cascade') continue;
+    const cascadeTo = r.action.kind === 'cascade' ? cascadeOut?.get(r.action.exit ?? '') : undefined;
+    if (r.action.kind === 'cascade' && !cascadeTo) continue;
     const dom = matchOf(r.match.domain ?? [], sets);
     const ip = ipMatchOf(r.match.ip ?? [], sets);
     const rest: Record<string, unknown> = {
@@ -201,7 +211,10 @@ export function chainNodePolicyOf(rules: ChainNodePolicyRule[]): {
     const action =
       r.action.kind === 'block'
         ? { action: 'reject', method: 'drop' }
-        : { action: 'route', outbound: r.action.kind === 'warp' ? CHAIN_WARP_TAG : 'direct' };
+        : {
+            action: 'route',
+            outbound: cascadeTo ?? (r.action.kind === 'warp' ? CHAIN_WARP_TAG : 'direct'),
+          };
     if (r.action.kind === 'warp') usesWarp = true;
     const hasDom = !chainMatchIsEmpty(dom);
     const hasIp = Object.keys(ip).length > 0;

@@ -8,6 +8,7 @@ import { OMEGA_SCHEMA, runPrisma, schemaDiff } from './prisma-cli.js';
 import { checksums, rowCounts } from './snapshot.js';
 import { checkNodePolicies, checkStoredContent } from './stored-content.js';
 import { swapBack, swapIn } from './swap.js';
+import { S1, seedS1 } from './s1-seed.js';
 import { oldForkDbs, type OldForkDbs } from './testdb.js';
 
 /**
@@ -155,9 +156,9 @@ describe('the move of the filled installation', () => {
 
   const target = (): string => withDatabase(URL, state.target!);
 
-  it('applies 48 + 6 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
+  it('applies 48 + 7 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
     const steps = Object.fromEntries(state.report!.report.steps.map((s) => [s.step, s]));
-    expect(steps['migrate-deploy']!.summary).toBe('54 migrations applied (expected 54)');
+    expect(steps['migrate-deploy']!.summary).toBe('55 migrations applied (expected 55)');
     expect(steps['journal']!.details).toMatchObject({ analogs: Object.keys(ANALOGS), removed: OLD_ONLY_MIGRATIONS });
     const names = (await q<{ migration_name: string }>(target(), `SELECT migration_name FROM _prisma_migrations ORDER BY migration_name`)).map((r) => r.migration_name);
     expect(names).toEqual(omegaMigrationNames());
@@ -356,4 +357,47 @@ describe('an installation with nothing in it but the seeds', () => {
     expect(r.report.steps.find((s) => s.step === 'verify')!.status).toBe('done');
     expect((await schemaDiff(withDatabase(URL, r.target), OMEGA_SCHEMA())).equal).toBe(true);
   }, 120_000);
+});
+
+describe('the bridge flag of 21.1 (data as the customer s1)', () => {
+  const run = async (directions: number): Promise<{ report: Awaited<ReturnType<typeof runMigration>>; target: string; hardening: Record<string, unknown> | null }> => {
+    const db = await dbs.copy('empty');
+    await seedS1(db.url, directions);
+    const report = await runMigration({ databaseUrl: db.url, acceptLoss: false, env: ENV, log: () => {} });
+    const target = withDatabase(URL, report.target);
+    const [n] = await q<{ hardening: Record<string, unknown> | null }>(target, `SELECT hardening FROM nodes WHERE name = 's1'`);
+    return { report, target, hardening: n!.hardening };
+  };
+
+  it('turns the flag into the seven entry protocols of the cascade, keeps the primary in entry_protocol and takes the key out', async () => {
+    const { report, target, hardening } = await run(1);
+    const [p] = await q<{ entry_protocol: string; entry_protocols: string[] }>(target, `SELECT entry_protocol, entry_protocols FROM cascade_positions`);
+    expect([...p!.entry_protocols].sort()).toEqual(['amneziawg', 'anytls', 'hysteria', 'shadowtls', 'tuic', 'wireguard', 'xray']);
+    expect(p!.entry_protocols[0]).toBe('xray');
+    expect(p!.entry_protocol).toBe('xray');
+    expect(hardening).toEqual({});
+    const steps = report.report.steps.map((s) => s.step);
+    expect(steps.indexOf('bridge-entries')).toBe(steps.indexOf('egress-policies') + 1);
+    expect(steps.indexOf('hardening-strip')).toBe(steps.indexOf('bridge-entries') + 1);
+    expect(report.report.warnings.map((w) => w.code)).not.toContain('bridge-entries-not-carried');
+    expect(S1.length).toBe(8);
+  }, 180_000);
+
+  it('does not touch a cascade with two directions: none of the bridge protocols is added and the report says why', async () => {
+    const { report, target } = await run(2);
+    const [p] = await q<{ entry_protocol: string; entry_protocols: string[] }>(target, `SELECT entry_protocol, entry_protocols FROM cascade_positions`);
+    expect(p!.entry_protocol).toBe('xray');
+    expect(p!.entry_protocols).not.toContain('tuic'); // what the 21.1 migration gave it (the xray entry), nothing of the bridge
+    const w = report.report.warnings.find((x) => x.code === 'bridge-entries-not-carried');
+    expect(JSON.stringify(w?.details)).toContain('2 directions');
+  }, 180_000);
+
+  it('is announced by the pre-check per node', async () => {
+    const db = await dbs.copy('empty');
+    await seedS1(db.url, 1);
+    const r = await runPrecheck({ databaseUrl: db.url, acceptLoss: false, env: ENV });
+    const w = r.warnings.find((x) => x.code === 'bridge-non-xray')!;
+    expect(w.details).toEqual([expect.objectContaining({ node: 's1', becomes: expect.objectContaining({ cascade: 'setka-cascade' }), notCarried: [] })]);
+    expect(JSON.stringify(w.details)).toContain('wireguard');
+  }, 60_000);
 });

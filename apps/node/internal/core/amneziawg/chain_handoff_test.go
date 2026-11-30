@@ -691,3 +691,246 @@ func TestHandingAnIPv6InterfaceToAChainBouncesItAndWithdrawingBouncesBack(t *tes
 		t.Errorf("after withdrawal: %v", h.state)
 	}
 }
+
+// Milestone 21.1: plain WireGuard as a chain entry, and a closed entry for both.
+
+func newPlainHandoffAdapter(t *testing.T, in InboundConfig) (*Adapter, *awgHost) {
+	t.Helper()
+	cfgPath := filepath.Join(t.TempDir(), "wg0.conf")
+	h := &awgHost{t: t, cfgPath: cfgPath, iface: "wg0", state: host{}}
+	in.Plain = true
+	a := New(Config{
+		Protocol:    NameWireguard,
+		Inbound:     in,
+		ConfigPath:  cfgPath,
+		AwgBin:      "/usr/bin/wg",
+		AwgQuickBin: "/usr/bin/awg-quick",
+		runCmd:      h.run,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a.cfg.Inbound.Interface = "wg0"
+	prev := interfaceExists
+	interfaceExists = func(string) bool { return h.up }
+	t.Cleanup(func() { interfaceExists = prev })
+	return a, h
+}
+
+func plainOneUp(t *testing.T, in InboundConfig, tp *ChainTProxy, closed bool) host {
+	t.Helper()
+	in.Plain, in.Interface, in.Chain = true, "wg0", tp
+	lines := in.withDefaults().PostUp
+	if tp != nil {
+		up, _ := hooks(t, *tp)
+		lines = append(append([]string{}, lines...), up...)
+	}
+	if closed {
+		up, _ := chainClosedHooks(in.Address6 != "")
+		lines = append(append([]string{}, lines...), up...)
+	}
+	h := host{}
+	if err := runModel(h, "wg0", lines); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestPlainWireguardDrawsTheSameTProxyHooksAsAmneziawgUnderItsOwnMark(t *testing.T) {
+	tp := ChainTProxy{Port: 25000, Mark: 0x10000 + 51820}
+	a, h := newPlainHandoffAdapter(t, plainInbound())
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n := len(h.calls)
+	if err := a.ApplyCascade(handoffJSON(t, tp)); err != nil {
+		t.Fatalf("ApplyCascade: %v", err)
+	}
+	if b := h.bounced(n); len(b) != 0 {
+		t.Errorf("an interface was bounced for the hand-off: %v", b)
+	}
+	if !maps.Equal(h.state, plainOneUp(t, plainInbound(), &tp, false)) {
+		t.Errorf("host holds %v", h.state)
+	}
+	// The lines are the AWG ones, drawn by the same function, in the file too.
+	up, _ := hooks(t, tp)
+	blob, _ := os.ReadFile(h.cfgPath)
+	for _, l := range up {
+		if !strings.Contains(string(blob), "PostUp = "+l) {
+			t.Errorf("the file lacks %q", l)
+		}
+	}
+	if err := a.ApplyCascade(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(h.state, plainOneUp(t, plainInbound(), nil, false)) {
+		t.Errorf("after withdrawal the host holds %v", h.state)
+	}
+}
+
+func TestPlainWireguardSteersIPv6OnlyWhereTheHostCanAndTheHandOffAsks(t *testing.T) {
+	tp := ChainTProxy{Port: 25000, Mark: 0x10000 + 51820, IPv6: true}
+	in := plainInbound()
+	in.Address6 = "fd00:1::1/64"
+
+	a, h := newPlainHandoffAdapter(t, in)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ApplyCascade(handoffJSON6(t, tp)); err != nil {
+		t.Fatal(err)
+	}
+	if a.cfg.Inbound.Chain == nil || !a.cfg.Inbound.Chain.IPv6 {
+		t.Fatalf("the IPv6 half was not kept: %+v", a.cfg.Inbound.Chain)
+	}
+	blob, _ := os.ReadFile(h.cfgPath)
+	if !strings.Contains(string(blob), "ip6tables -t mangle -A PREROUTING -i %i -p tcp -j TPROXY --on-ip ::1 --on-port 25000") {
+		t.Errorf("no IPv6 TPROXY line in the file:\n%s", blob)
+	}
+
+	b, h2 := newPlainHandoffAdapter(t, in)
+	h2.noTproxy6 = true
+	if err := b.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ApplyCascade(handoffJSON6(t, tp)); err != nil {
+		t.Fatal(err)
+	}
+	if b.cfg.Inbound.Chain == nil || b.cfg.Inbound.Chain.IPv6 {
+		t.Errorf("a host that cannot steer IPv6 was handed it: %+v", b.cfg.Inbound.Chain)
+	}
+}
+
+func closedLines(h *awgHost, key string) []string {
+	var out []string
+	for _, l := range h.hooks(key) {
+		if strings.Contains(l, "FORWARD") && strings.HasSuffix(l, " -i %i -j DROP") || strings.Contains(l, "FORWARD -i %i -j DROP") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestACascadeCloserDropsTheForwardOfAnEntryWithNoHandOff(t *testing.T) {
+	tp := ChainTProxy{Port: 25000, Mark: 0x10000 + 51820}
+	cases := map[string]func(*testing.T) (*Adapter, *awgHost, func(*testing.T, *ChainTProxy, bool) host){
+		"amneziawg": func(t *testing.T) (*Adapter, *awgHost, func(*testing.T, *ChainTProxy, bool) host) {
+			a, h := newHandoffAdapter(t)
+			return a, h, func(t *testing.T, tp *ChainTProxy, closed bool) host {
+				h := oneUp(t, validInbound(), tp)
+				if closed {
+					up, _ := chainClosedHooks(false)
+					if err := runModel(h, "awg0", up); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return h
+			}
+		},
+		"wireguard": func(t *testing.T) (*Adapter, *awgHost, func(*testing.T, *ChainTProxy, bool) host) {
+			a, h := newPlainHandoffAdapter(t, plainInbound())
+			return a, h, func(t *testing.T, tp *ChainTProxy, closed bool) host {
+				return plainOneUp(t, plainInbound(), tp, closed)
+			}
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			a, h, want := mk(t)
+			if err := a.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if why := a.CascadeClosed(); why != "" {
+				t.Fatalf("closed from the start: %q", why)
+			}
+			n := len(h.calls)
+			if err := a.CloseCascade("no hand-off"); err == nil {
+				t.Error("CloseCascade returns the cause")
+			}
+			if b := h.bounced(n); len(b) != 0 {
+				t.Errorf("closing bounced the interface: %v", b)
+			}
+			if why := a.CascadeClosed(); !strings.Contains(why, "no hand-off") {
+				t.Errorf("reason %q", why)
+			}
+			if !maps.Equal(h.state, want(t, nil, true)) {
+				t.Errorf("host holds %v", h.state)
+			}
+			// In the file too, so the next bounce draws it: DROP last in PostUp
+			// (on top of the ACCEPT), first in PostDown.
+			up, down := closedLines(h, "PostUp"), closedLines(h, "PostDown")
+			if len(up) != 1 || !strings.HasPrefix(up[0], "iptables -I FORWARD 1 ") || len(down) != 1 {
+				t.Errorf("file hooks: up %v down %v", up, down)
+			}
+			if all := h.hooks("PostUp"); all[len(all)-1] != up[0] {
+				t.Errorf("the DROP is not the last PostUp line: %v", all)
+			}
+			if all := h.hooks("PostDown"); all[0] != down[0] {
+				t.Errorf("the DROP is not the first PostDown line: %v", all)
+			}
+			// A second close with the same reason changes nothing.
+			n = len(h.calls)
+			_ = a.CloseCascade("no hand-off")
+			if len(h.calls) != n {
+				t.Errorf("a repeat ran commands: %v", h.calls[n:])
+			}
+			// A hand-off lifts it.
+			if err := a.ApplyCascade(handoffJSON(t, tp)); err != nil {
+				t.Fatal(err)
+			}
+			if why := a.CascadeClosed(); why != "" {
+				t.Errorf("still closed: %q", why)
+			}
+			if !maps.Equal(h.state, want(t, &tp, false)) {
+				t.Errorf("after the hand-off the host holds %v", h.state)
+			}
+			if got := closedLines(h, "PostUp"); len(got) != 0 {
+				t.Errorf("the file still drops: %v", got)
+			}
+		})
+	}
+}
+
+func TestACascadeCloserKeepsAHandOffItHolds(t *testing.T) {
+	a, h := newHandoffAdapter(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tp := ChainTProxy{Port: 25000, Mark: 0x10000 + 51820}
+	if err := a.ApplyCascade(handoffJSON(t, tp)); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.CloseCascade("a later block is bad")
+	if a.CascadeClosed() != "" {
+		t.Error("an entry that holds a hand-off was closed")
+	}
+	if !maps.Equal(h.state, oneUp(t, validInbound(), &tp)) {
+		t.Errorf("host holds %v", h.state)
+	}
+}
+
+func TestAClosedIPv6EntryDropsBothFamiliesAndIsRememberedBeforeTheInterfaceExists(t *testing.T) {
+	a, _ := newPlainHandoffAdapter(t, InboundConfig{})
+	_ = a.CloseCascade("no hand-off")
+	if a.CascadeClosed() == "" {
+		t.Fatal("not remembered with no interface yet")
+	}
+	in := validInbound()
+	in.Address6 = "fd00:1::1/64"
+	in.ChainClosed = "x"
+	blob, err := renderConfig(in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"PostUp = iptables -I FORWARD 1 -i %i -j DROP",
+		"PostUp = ip6tables -I FORWARD 1 -i %i -j DROP",
+		"PostDown = iptables -D FORWARD -i %i -j DROP",
+		"PostDown = ip6tables -D FORWARD -i %i -j DROP",
+	} {
+		if !strings.Contains(blob, want) {
+			t.Errorf("missing %q in\n%s", want, blob)
+		}
+	}
+	in.ChainClosed = ""
+	if open, _ := renderConfig(in, nil); strings.Contains(open, "-j DROP\n") && strings.Contains(open, "FORWARD 1 -i %i -j DROP") {
+		t.Error("an open entry renders the closing")
+	}
+}

@@ -1,6 +1,10 @@
 import { prisma } from '../../prisma.js';
 import { deadCascadeIds } from '../cascades/cascade-exclusive.js';
-import { ENTRIES_ONLY_THROUGH_CHAIN } from '../cascades/cascade.validation.js';
+import {
+  ENTRIES_ONLY_THROUGH_CHAIN,
+  entryProtocolsOf,
+  entryReachesCascadeOnlyThroughChain,
+} from '../cascades/cascade.validation.js';
 
 /**
  * A-022: which inbounds of which nodes a user is served on, from their squads.
@@ -51,14 +55,26 @@ export async function entriesSwitchedOff(groupIds: string[]): Promise<Map<string
         // A-223: a dead cascade does not chain its entry, so switching it off
         // takes nothing away: its inbound is a plain one.
         id: { notIn: [...(await deadCascadeIds())] },
-        positions: { some: { position: 0, entryProtocol: { in: [...ENTRIES_ONLY_THROUGH_CHAIN] } } },
+        positions: {
+          some: {
+            position: 0,
+            // 21.1: any protocol of the entry's list, or the primary; exact below (entryProtocolsOf).
+            OR: [
+              { entryProtocols: { hasSome: [...ENTRIES_ONLY_THROUGH_CHAIN] } },
+              { entryProtocol: { in: [...ENTRIES_ONLY_THROUGH_CHAIN] } },
+            ],
+          },
+        },
       },
     },
     select: {
       groupId: true,
       cascade: {
         select: {
-          positions: { where: { position: 0 }, select: { entryProtocol: true, nodes: { select: { nodeId: true } } } },
+          positions: {
+            where: { position: 0 },
+            select: { entryProtocol: true, entryProtocols: true, nodes: { select: { nodeId: true } } },
+          },
         },
       },
     },
@@ -66,7 +82,10 @@ export async function entriesSwitchedOff(groupIds: string[]): Promise<Map<string
   for (const r of rows) {
     const keys = out.get(r.groupId) ?? out.set(r.groupId, new Set()).get(r.groupId)!;
     for (const p of r.cascade.positions) {
-      for (const n of p.nodes) keys.add(`${n.nodeId}|${p.entryProtocol}`);
+      // 21.1: one key per protocol of the list that reaches the cascade only through the chain.
+      for (const protocol of entryProtocolsOf(p).filter(entryReachesCascadeOnlyThroughChain)) {
+        for (const n of p.nodes) keys.add(`${n.nodeId}|${protocol}`);
+      }
     }
   }
   return out;

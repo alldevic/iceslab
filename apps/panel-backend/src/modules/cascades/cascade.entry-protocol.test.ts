@@ -140,6 +140,8 @@ describe('the protocol a cascade entry serves users with', () => {
       'anytls',
       'shadowtls',
       'shadowsocks',
+      // 21.1: plain WireGuard joined, handed over by TPROXY like AmneziaWG.
+      'wireguard',
     ]);
   });
 });

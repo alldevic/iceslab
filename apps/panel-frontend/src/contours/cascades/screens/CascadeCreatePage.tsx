@@ -80,7 +80,10 @@ import {
   ROLE_TONE,
   LEG_PORT_BASE,
   chainEntryList,
-  entryChainFacts,
+  draftEntryList,
+  entryChainFactsList,
+  entryPatch,
+  refusedEntryList,
   legCellNotes,
   legFacts,
   legPortNotes,
@@ -153,7 +156,7 @@ export function CascadeCreatePage() {
   // Pools are the entry and any transits after it. The exit is not a pool: it
   // is the directions list below, which is why the counter adds one.
   const [pools, setPools] = useState<PositionDraft[]>([
-    { key: 0, nodeIds: [''], entryProtocol: 'xray', linkProtocol: 'xray' },
+    { key: 0, nodeIds: [''], entryProtocol: 'xray', entryProtocols: ['xray'], linkProtocol: 'xray' },
   ]);
   // Nothing on this page exists server-side yet, so every direction carries a
   // null id and gets its tag from the panel on create.
@@ -187,7 +190,7 @@ export function CascadeCreatePage() {
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n] as const)), [nodes]);
   // Входная нода, взятая в новый каскад, может уже держать профили другого
   // протокола: они в каскад не войдут, и сказать это надо при выборе входа.
-  const bystanders = useEntryBystanders(pools[0]?.entryProtocol, pools[0]?.nodeIds ?? [], nodeById);
+  const bystanders = useEntryBystanders(draftEntryList(pools[0]), pools[0]?.nodeIds ?? [], nodeById);
 
   // Which cascade already claims a node, v4 positions and directions included
   // (cascadeClaims, A-139).
@@ -223,7 +226,9 @@ export function CascadeCreatePage() {
     const first = ids.find(Boolean);
     const node = first ? nodeById.get(first) : null;
     const def = idx === 0 && node ? entryProtocolDefault(node) : null;
-    setPool(idx, { nodeIds: ids, ...(def?.kind === 'protocol' ? { entryProtocol: def.protocol } : {}) });
+    // 21.1: a default only replaces a single choice; a list the operator built (two or more) stays.
+    const replace = def?.kind === 'protocol' && draftEntryList(pools[idx]).length <= 1;
+    setPool(idx, { nodeIds: ids, ...(replace ? entryPatch([def.protocol]) : {}) });
   }
 
   function addPosition() {
@@ -232,7 +237,7 @@ export function CascadeCreatePage() {
     // directions: a transit, which is the only position you can add.
     setPools((prev) => [
       ...prev,
-      { key: nextKey.current++, nodeIds: [''], entryProtocol: 'xray', linkProtocol: 'xray' },
+      { key: nextKey.current++, nodeIds: [''], entryProtocol: 'xray', entryProtocols: ['xray'], linkProtocol: 'xray' },
     ]);
   }
 
@@ -297,7 +302,7 @@ export function CascadeCreatePage() {
 
   // Та же первая стена, что на правке: цепь несёт только трафик xray, и
   // создавать каскад, который не повезёт ни одного клиента, незачем.
-  const entryChain = entryChainFacts(pools[0]?.entryProtocol);
+  const entryChain = entryChainFactsList(draftEntryList(pools[0]));
   // Первая нода входа без ядра для входа: говорится у селектора входа.
   const entryHead = nodeById.get(pools[0]?.nodeIds.find(Boolean) ?? '');
   const entryNoCore = entryHead ? entryProtocolDefault(entryHead).kind === 'none' : false;
@@ -308,7 +313,7 @@ export function CascadeCreatePage() {
     directionsFilled &&
     !duplicate &&
     !overLinks &&
-    (entryChain?.carried ?? true);
+    entryChain.every((f) => f.carried);
 
   // T7: below this the entry rejects the per-direction UUID at auth, so a
   // direction the client picks would fail silently. Any entry node can be the
@@ -332,7 +337,7 @@ export function CascadeCreatePage() {
         directions: toDirectionInputs(directions),
         // Только выбранная и только туда, где она действует: при xray-входе
         // селектора нет, и политика не уходит. Отсутствие у create = нет.
-        ...(entryPolicyKnown && entryPolicyId && entryPolicyPlace(pools[0]?.entryProtocol, true) === 'select'
+        ...(entryPolicyKnown && entryPolicyId && entryPolicyPlace(draftEntryList(pools[0]), true) === 'select'
           ? { entryPolicyId }
           : {}),
       }),
@@ -383,6 +388,20 @@ export function CascadeCreatePage() {
         qc.invalidateQueries({ queryKey: ['route-policies'] });
         return;
       }
+      // 21.1: the agent of an entry node cannot take several hand-offs, or the
+      // list and the primary disagree: said in the panel's words, on screen.
+      const listRefusal = refusedEntryList(err);
+      if (listRefusal) {
+        notifications.show({
+          color: 'red',
+          title: t('common.createError'),
+          message:
+            listRefusal.code === 'ENTRY_AGENT_NO_HANDOFF'
+              ? t('cascadeCreate.entryNoHandoff', { protocols: listRefusal.protocols.join(', '), nodes: listRefusal.nodeNames.join(', ') })
+              : t('cascadeCreate.entryConflict', { protocols: listRefusal.protocols.join(', ') }),
+        });
+        return;
+      }
       // The form blocks both unstorable shapes, so a 400 here means the API saw
       // something this page did not. Its sentence is the useful one, not ours.
       const shape = cascadeShapeError(err);
@@ -424,8 +443,8 @@ export function CascadeCreatePage() {
           ? t('cascadeCreate.needDirection')
           : overLinks
             ? t('cascadeCreate.tooManyLinks', { n: links, max: MAX_LINKS })
-            : entryChain && !entryChain.carried
-              ? t('cascadeCreate.entryNotCarried', { protocol: entryChain.protocol, supported: chainEntryList() })
+            : entryChain.some((f) => !f.carried)
+              ? t('cascadeCreate.entryNotCarried', { protocol: entryChain.find((f) => !f.carried)!.protocol, supported: chainEntryList() })
               : null;
 
   return (
@@ -593,8 +612,8 @@ export function CascadeCreatePage() {
                 usedElsewhere={othersThan(pool.nodeIds)}
                 addNodeLabel={t('cascadeCreate.addNode')}
                 onNodes={(ids) => setPoolNodes(i, ids)}
-                entryProtocol={i === 0 ? pool.entryProtocol : null}
-                onEntryProtocol={(v) => setPool(i, { entryProtocol: v })}
+                entryProtocols={i === 0 ? draftEntryList(pool) : null}
+                onEntryProtocols={(list) => setPool(i, entryPatch(list))}
                 entryNote={i === 0 ? <EntryChainNote facts={entryChain} noEntryCore={entryNoCore} /> : undefined}
                 canUp={i > 1}
                 canDown={i > 0 && i < pools.length - 1}
@@ -605,7 +624,7 @@ export function CascadeCreatePage() {
               >
                 {i === 0 && (
                   <EntryPolicyRow
-                    place={entryPolicyPlace(pool.entryProtocol, entryPolicyKnown)}
+                    place={entryPolicyPlace(draftEntryList(pool), entryPolicyKnown)}
                     value={entryPolicyId}
                     policies={policiesQuery.data?.policies ?? []}
                     loadFailed={loadFailure(policiesQuery, apiErrorMessage)}
@@ -620,7 +639,7 @@ export function CascadeCreatePage() {
                   <EntryBystandersNote
                     items={bystanders.items}
                     failure={bystanders.failure}
-                    xrayEntry={pools[0]?.entryProtocol === 'xray'}
+                    xrayEntry={draftEntryList(pools[0]).includes('xray')}
                   />
                 )}
                 {i === 0 &&
@@ -855,7 +874,7 @@ export function CascadeCreatePage() {
                               j > 0
                                 ? ''
                                 : role === 'entry'
-                                  ? `${t('cascades.role.entry')} · ${pool.entryProtocol}`
+                                  ? `${t('cascades.role.entry')} · ${draftEntryList(pool).join(' + ')}`
                                   : t('cascades.role.transit')
                             }
                             claimedBy={claimedBy.get(node.id) ?? null}

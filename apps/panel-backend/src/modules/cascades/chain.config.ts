@@ -147,6 +147,26 @@ export interface ChainRenderInput {
    */
   exitPolicy?: { rules: Json[]; warp?: ChainWarp };
   /**
+   * 21.1: the node policy of an ENTRY whose users arrive from cores other than
+   * xray (a hysteria, sing-box or WireGuard-family hand-off): the same rules as
+   * an exit's, drawn here because those cores draw no policy of their own and
+   * their users left the entry country directly, past the operator's split. A
+   * `cascade` rule is already an `out-d<tag>` of this chain (rendered only when
+   * that way out exists here).
+   *
+   * `bound`: xray is among the entry's protocols. Its users have been through
+   * the node's xray policy already, so the rules are gated on the non-xray
+   * hand-offs alone: the socks user `handoffUser` and the tproxy listener.
+   * Without it (no xray) the rules take every connection of the entry.
+   */
+  entryNodePolicy?: { rules: Json[]; warp?: ChainWarp; bound?: boolean };
+  /**
+   * 21.1: the socks user the non-xray hand-offs arrive as when the entry also
+   * serves xray (`h<ordinal>`, chainHandoffUser). Added to the socks listeners'
+   * users, and the entry policy `ordinal` it stands under gates on it as well.
+   */
+  handoffUser?: { name: string; ordinal: number };
+  /**
    * This node's own address in the panel, which the next hops' firewalls name
    * as the source of its legs (linkIngress.allowFrom). A leg to a hostname is
    * dialled over that address's family (dial-family.ts). Absent: no pin.
@@ -630,12 +650,24 @@ export const CHAIN_PROTECTION_RULES = 4;
  * After the protections (an operator's rule must not reopen port 25) and
  * before the ways out (a door placed first matches everything behind it).
  */
-function policyRules(policies: ChainPolicy[], tproxy?: { ordinal: number; ipv6?: boolean }): Json[] {
+function policyRules(
+  policies: ChainPolicy[],
+  tproxy?: { ordinal: number; ipv6?: boolean },
+  handoffUser?: { name: string; ordinal: number },
+): Json[] {
   const rules: Json[] = [];
   for (const p of policies) {
     // Who carries this policy: the socks user of its ordinal and, when the
     // entry takes users by TPROXY with this policy, that listener as a whole.
-    const gates: Json[] = [{ auth_user: [chainSocksUser(p.ordinal)] }];
+    // 21.1: and the non-xray hand-offs of a mixed entry, who arrive as `h<k>`.
+    const gates: Json[] = [
+      {
+        auth_user: [
+          chainSocksUser(p.ordinal),
+          ...(handoffUser && handoffUser.ordinal === p.ordinal ? [handoffUser.name] : []),
+        ],
+      },
+    ];
     if (tproxy?.ordinal === p.ordinal) gates.push({ inbound: tproxyTags(tproxy) });
     for (const gate of gates) {
       if (!chainMatchIsEmpty(p.block)) {
@@ -657,6 +689,34 @@ function policyRules(policies: ChainPolicy[], tproxy?: { ordinal: number; ipv6?:
 }
 
 /**
+ * A rule of the node policy bound to who may meet it. A logical rule takes its
+ * conditions inside, so the gate goes in as one more of them.
+ */
+function gatedRule(rule: Json, gate: Json): Json {
+  if (rule.type === 'logical' && Array.isArray(rule.rules)) {
+    return { ...rule, rules: [gate, ...(rule.rules as Json[])] };
+  }
+  return { ...gate, ...rule };
+}
+
+/**
+ * The entry's node policy rules, bound (xray among the protocols) to the
+ * non-xray hand-offs, one pass per gate, or as they are (no xray). Empty when
+ * bound and there is nobody to bind to.
+ */
+function entryNodePolicyRules(
+  policy: NonNullable<ChainRenderInput['entryNodePolicy']>,
+  handoffUser: ChainRenderInput['handoffUser'],
+  tproxy: ChainRenderInput['tproxy'],
+): Json[] {
+  if (!policy.bound) return policy.rules;
+  const gates: Json[] = [];
+  if (handoffUser) gates.push({ auth_user: [handoffUser.name] });
+  if (tproxy) gates.push({ inbound: tproxyTags(tproxy) });
+  return gates.flatMap((gate) => policy.rules.map((r) => gatedRule(r, gate)));
+}
+
+/**
  * One node's chain config.
  *
  * Pure: everything it needs arrives in the input, and the same input renders
@@ -671,8 +731,13 @@ export function renderChainConfig(input: ChainRenderInput): Json {
   const tproxy = isEntry ? input.tproxy : undefined;
   const rules: Json[] = [
     ...protectionRules(tproxy ? (input.directionTags ?? []).map(socksTag) : undefined),
-    ...policyRules(policies, tproxy),
   ];
+  // 21.1: the entry's node policy, after the protections (an operator's rule
+  // must not reopen port 25) and before the route policies. The geo split of
+  // the node came before the route policies in the old fork's entry as well.
+  const entryNodePolicy = isEntry ? input.entryNodePolicy : undefined;
+  if (entryNodePolicy) rules.push(...entryNodePolicyRules(entryNodePolicy, input.handoffUser, tproxy));
+  rules.push(...policyRules(policies, tproxy, isEntry ? input.handoffUser : undefined));
   // E53: the exit's node policy, after the protections (an operator's rule
   // must not reopen port 25 here either) and before the default way out.
   const exitPolicy = input.role === 'exit' ? input.exitPolicy : undefined;
@@ -683,7 +748,10 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     // route policy. One password for all: the user carries the policy, the
     // password only says the connection came from this node's own core.
     const ordinals = [0, ...policies.map((p) => p.ordinal)];
-    const users = [...new Set(ordinals)].map((o) => ({ username: chainSocksUser(o), password: input.socksPassword }));
+    const users = [
+      ...[...new Set(ordinals)].map((o) => ({ username: chainSocksUser(o), password: input.socksPassword })),
+      ...(input.handoffUser ? [{ username: input.handoffUser.name, password: input.socksPassword }] : []),
+    ];
     for (const tag of input.directionTags ?? []) {
       inbounds.push({
         type: 'socks',
@@ -832,6 +900,17 @@ export function renderChainConfig(input: ChainRenderInput): Json {
       : { type: 'direct', tag: 'direct' },
   );
 
+  // 21.1: a node policy rule into a way out this chain does not have is not
+  // drawn: a rule to a tag nothing defines is a config sing-box refuses.
+  if (entryNodePolicy) {
+    const defined = new Set(outbounds.map((o) => o.tag));
+    const known = (r: Json): boolean => {
+      const t = r.outbound;
+      return typeof t !== 'string' || !/^out-d\d+$/.test(t) || defined.has(t);
+    };
+    for (let i = rules.length - 1; i >= 0; i--) if (!known(rules[i]!)) rules.splice(i, 1);
+  }
+
   if (input.role === 'entry') {
     for (const tag of input.directionTags ?? []) {
       // Asked of the OUTBOUNDS, not of the legs: the Auto line has no leg of
@@ -883,7 +962,11 @@ export function renderChainConfig(input: ChainRenderInput): Json {
   // declared rule-set at start and refuses the config for a file it cannot
   // open, so a declaration nothing reads would be a way to fail for nothing.
   const ruleSets =
-    (isEntry && policies.length > 0) || (exitPolicy && exitPolicy.rules.length > 0) ? (input.ruleSets ?? []) : [];
+    (isEntry && policies.length > 0) ||
+    (exitPolicy && exitPolicy.rules.length > 0) ||
+    (entryNodePolicy && entryNodePolicy.rules.length > 0)
+      ? (input.ruleSets ?? [])
+      : [];
   return {
     log: { level: 'warn' },
     // The resolver a pinned leg names (dial-family.ts): the system's, as an
@@ -891,7 +974,9 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     ...(legDns || egressIpv6 ? { dns: { servers: [{ type: 'local', tag: LEG_DNS_TAG }] } } : {}),
     inbounds,
     outbounds,
-    ...(exitPolicy?.warp ? { endpoints: [warpEndpoint(exitPolicy.warp)] } : {}),
+    ...(exitPolicy?.warp || entryNodePolicy?.warp
+      ? { endpoints: [warpEndpoint((exitPolicy?.warp ?? entryNodePolicy?.warp)!)] }
+      : {}),
     route: {
       rules,
       // Named, not left to the engine, once the exit has a policy: with an

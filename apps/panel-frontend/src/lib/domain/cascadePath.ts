@@ -60,6 +60,8 @@ export interface HopView {
   /** Summed over the pool; null while no node of it has a number. */
   todayBytes: number | null;
   entryProtocol: string | null;
+  /** 21.1: all entry protocols of position 0 (absent on other positions and on a server older than the list). */
+  entryProtocols?: string[];
   outCell: string | null;
   outUnderlay?: string;
 }
@@ -149,6 +151,7 @@ ull: the outbound list has not arrived, so a missing name is unknown, not gone. 
         status: first?.status ?? 'unknown',
         todayBytes: sumBytes(nodes),
         entryProtocol: p.entryProtocol,
+        ...(p.entryProtocols && p.entryProtocols.length > 0 ? { entryProtocols: p.entryProtocols } : {}),
         outCell: p.linkProtocol,
         ...(p.linkParams?.underlay ? { outUnderlay: p.linkParams.underlay } : {}),
       };

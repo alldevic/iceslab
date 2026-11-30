@@ -189,3 +189,49 @@ func TestTheHandoffIsDrawnOnDeliveryRepeatsAreFreeAndNilBringsBackDirect(t *test
 		t.Fatalf("a repeated nil restarted the core (%d runs, %v)", runs(t, starts), err)
 	}
 }
+
+// Milestone 21.1: a hysteria2 instance of sing-box is a cascade entry like the
+// others. Before it, the panel addressed hysteria to the native core alone and
+// a sing-box instance (the profile of `setka-hysteria2-s1`) was told nothing,
+// so its users left directly.
+func TestAHysteriaInstanceTakesTheHandoffAndIsDrawnClosedWithout(t *testing.T) {
+	a, held, users := chainRenderFixture("hysteria")
+	blob, err := a.renderAllWith("c", "k", "", held, users, &ChainHandoff{Port: 26000, Username: "chain", Password: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := readRendered(t, blob)
+	if len(r.Outbounds) != 1 || r.Outbounds[0]["tag"] != "chain" || r.Outbounds[0]["server_port"] != float64(26000) {
+		t.Errorf("outbounds %v, want only the chain", r.Outbounds)
+	}
+	if r.Route["final"] != "chain" || strings.Contains(string(blob), `"direct"`) {
+		t.Errorf("route %v, direct drawn: %v", r.Route, strings.Contains(string(blob), `"direct"`))
+	}
+
+	// Told nothing and closed: no direct way out, every connection rejected.
+	closed, err := a.renderAllWith("c", "k", "", held, users, &ChainHandoff{Closed: true, Why: "no hand-off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr := readRendered(t, closed); cr.Route["final"] == "direct" || !strings.Contains(string(closed), `"reject"`) {
+		t.Errorf("a closed hysteria entry is not rejecting: %s", closed)
+	}
+
+	// Through the adapter: the delivery (as the server makes it, engine singbox
+	// and protocol hysteria) is stored, and a refusal closes the instance.
+	b, _, _ := chainStubAdapter(t, "hysteria")
+	if err := b.ApplyInbound(9443, []byte(startupWire)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ApplyCascade(json.RawMessage(handoffWire)); err != nil {
+		t.Fatal(err)
+	}
+	if b.chain == nil || b.chain.Port != 26000 || b.CascadeClosed() != "" {
+		t.Fatalf("hand-off %+v closed %q", b.chain, b.CascadeClosed())
+	}
+	b.chain = nil
+	_ = b.CloseCascade("no hand-off")
+	if b.CascadeClosed() == "" {
+		t.Error("a hysteria instance with no hand-off is not closed")
+	}
+}

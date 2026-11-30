@@ -359,6 +359,38 @@ describe('?protocols= on the subscription', () => {
     expect(hy.some((l) => l.includes('→'))).toBe(false);
   });
 
+  it('21.1: names every line of a multi-protocol entry after the cascade and tells them apart by protocol', async () => {
+    const s = await subscriber();
+    await bind('amneziawg', { subnet: '10.66.66.0/24', serverPrivateKey: WG_TEST_PRIVATE_KEY, serverPublicKey: WG_TEST_PUBLIC_KEY, obfuscation: {} }, s.node, 51821);
+    await bind('wireguard', { subnet: '10.77.77.0/24', serverPrivateKey: WG_TEST_PRIVATE_KEY, serverPublicKey: WG_TEST_PUBLIC_KEY }, s.node, 51830);
+    const nl = await post('/api/nodes', { name: 'nl-1', address: '10.0.0.2:8443' });
+    await prisma.node.update({ where: { id: nl }, data: { countryCode: 'NL' } });
+    const c = await app.inject({
+      method: 'POST',
+      url: '/api/cascades',
+      headers: auth(),
+      payload: {
+        name: 'Сетка 1',
+        enabled: true,
+        positions: [{ position: 0, nodeIds: [s.node], entryProtocols: ['xray', 'hysteria', 'amneziawg', 'wireguard'], linkProtocol: 'vless' }],
+        directions: [{ nodeIds: [nl] }],
+      },
+    });
+    expect(c.statusCode, c.body).toBe(201);
+    const names = async (q: string) =>
+      (JSON.parse((await get(`/sub/${s.subscriptionToken}?format=json&protocols=${q}`)).body).endpoints as { nodeName: string }[]).map(
+        (e) => e.nodeName,
+      );
+    // The cascade's label and the protocol, for each non-xray line.
+    expect(await names('hysteria')).toEqual(['🇳🇱 Сетка 1 → NL · Hysteria2']);
+    expect(await names('amneziawg')).toEqual(['🇳🇱 Сетка 1 → NL · AmneziaWG']);
+    expect(await names('wireguard')).toEqual(['🇳🇱 Сетка 1 → NL · WireGuard']);
+    // The xray rows are the ones they were: the route profiles of the entry, no protocol suffix.
+    const xray = (await names('xray')).filter((n) => n.includes('Сетка 1'));
+    expect(xray.length).toBeGreaterThan(0);
+    expect(xray.some((n) => n.includes('WireGuard') || n.includes('Hysteria2'))).toBe(false);
+  });
+
   it('the page offers the switcher, carries the narrowing in its link, and says when it leaves nothing', async () => {
     const s = await subscriber();
     const html = (q: string) => get(`/sub/${s.subscriptionToken}${q}`, { accept: 'text/html' });

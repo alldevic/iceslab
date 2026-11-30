@@ -30,6 +30,18 @@ export function chainSocksUser(ordinal: number): string {
   return `p${ordinal}`;
 }
 
+/**
+ * 21.1: the socks user the NON-xray hand-offs arrive as in a cascade whose entry
+ * ALSO serves xray, one per route-policy ordinal like `p<k>`. An xray user's
+ * traffic comes in as `p<k>` after xray's own entry policy has sorted it; a
+ * hysteria or sing-box user has had no policy applied by anyone, and the chain
+ * must tell the two apart to draw the node's policy for the second only. In a
+ * cascade with no xray the non-xray hand-offs keep `p<k>`, byte for byte.
+ */
+export function chainHandoffUser(ordinal: number): string {
+  return `h${ordinal}`;
+}
+
 /** The plain profile's user, the one every entry has, and the one a hysteria
  *  entry hands its users over as. Until phase 9.3 the only user, then named
  *  `chain`. */

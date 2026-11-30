@@ -188,6 +188,7 @@ func acceptedPush(prev, req dto.ApplyInboundsRequest, o pushOutcome) dto.ApplyIn
 		c := *req.Chain
 		if prev.Chain != nil && prev.Chain.UserCore != nil {
 			c.UserCore = prev.Chain.UserCore
+			c.UserCores = prev.Chain.UserCores
 		}
 		out.Chain = &c
 	}

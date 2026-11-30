@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Box, Stack, Text } from '@mantine/core';
 import type { NodeCore } from '@/lib/domain/nodes';
-import { policyCoverage } from '@/contours/nodes/lib/policyReach';
+import { policyCoverage, policyViaChainCores } from '@/contours/nodes/lib/policyReach';
 import { AMBER, MIST, MONO, RED, SNOW } from '@/contours/nodes/lib/colors';
 
 /**
@@ -36,9 +36,12 @@ import { AMBER, MIST, MONO, RED, SNOW } from '@/contours/nodes/lib/colors';
 export function PolicyReach({
   cores,
   hasPolicy,
+  viaChain,
 }: {
   cores: NodeCore[] | undefined;
   hasPolicy: boolean;
+  /** 21.1: Node.policyViaChain, protocols reached through the chain of the entry. */
+  viaChain?: string[];
 }) {
   const { t } = useTranslation();
   if (!cores || cores.length === 0) return null;
@@ -46,7 +49,8 @@ export function PolicyReach({
   // Охват считается по ЗАНЯТЫМ ядрам: пустое ядро никого не обслуживает, и
   // числить его обходящим правила значит придумать дыру, в которую некому
   // пролезть. Правило и причина в `policyCoverage`.
-  const { applied, missing, unknown } = policyCoverage(cores);
+  const { applied, missing, unknown } = policyCoverage(cores, viaChain);
+  const chained = policyViaChainCores(cores, viaChain);
   // Занятых ядер нет вовсе: охвата не существует, и говорить не о чем.
   if (applied.length === 0 && missing.length === 0 && unknown.length === 0) return null;
   const list = (names: string[]) => names.join(', ');
@@ -68,6 +72,11 @@ export function PolicyReach({
         <Text style={{ fontSize: 12, lineHeight: '17px', color: MIST }}>
           {t('nodeEdit.policyReachAll', { cores: list(applied) })}
         </Text>
+        {chained.length > 0 && (
+          <Text style={{ fontSize: 12, lineHeight: '17px', color: MIST }}>
+            {t('nodeEdit.policyReachViaChain', { cores: list(chained) })}
+          </Text>
+        )}
         {unknown.length > 0 && (
           <Text style={{ fontSize: 12, lineHeight: '17px', color: MIST }}>
             {t('nodeEdit.policyReachSomeUnknown', { cores: list(unknown) })}
@@ -106,6 +115,11 @@ export function PolicyReach({
             ? t('nodeEdit.policyReachNone', { cores: list(missing) })
             : t('nodeEdit.policyReachSome', { applied: list(applied), missing: list(missing) })}
         </Text>
+        {chained.length > 0 && (
+          <Text style={{ fontSize: 12, lineHeight: '17px', color: MIST }}>
+            {t('nodeEdit.policyReachViaChain', { cores: list(chained) })}
+          </Text>
+        )}
         {/* A core that never answered is listed apart from the ones that said
             no. Folding it into either side would invent an answer. */}
         {unknown.length > 0 && (

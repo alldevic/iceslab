@@ -22,8 +22,9 @@ import { interfaceSubnet64 } from './tunnel-prefix.js';
  *     directly, around the cascade, or lead nowhere, so the interface has none,
  *     and the client has IPv4 alone, as the IPv4 side of the cascade is.
  *
- * Plain WireGuard is never a cascade entry (CHAIN_ENTRY_PROTOCOLS), so its
- * interface is only held to the first three.
+ * 21.1: plain WireGuard can be a cascade entry (it is handed to the chain by
+ * TPROXY like AmneziaWG), so its interface is held to the fourth condition too
+ * when it is in a chain (`inChain.wg`).
  *
  * Milestone 18.11: WHERE the addresses come from. A node may carry a real prefix
  * the provider routes to it (`tunnelIpv6Prefix`). Then an interface that carries
@@ -96,11 +97,11 @@ export function nodeAgentCarriesTunnelIpv6({ cores, ipv6Mode }: TunnelIpv6Facts)
 export function interfaceCarriesIpv6(
   facts: TunnelIpv6Facts,
   iface: TunnelInterface,
-  inChain: { one: boolean; three: boolean },
+  inChain: { one: boolean; three: boolean; wg?: boolean },
   chainCarries = false,
 ): boolean {
   if (!nodeAgentCarriesTunnelIpv6(facts)) return false;
-  return iface === 'wg' ? true : !inChain[iface] || chainCarries;
+  return !inChain[iface] || chainCarries;
 }
 
 /**
@@ -174,7 +175,7 @@ export async function tunnelIpv6OfNodes(nodeIds: string[]): Promise<Map<string, 
       continue;
     }
     const inChain = await awgInterfacesInChain(n.id);
-    const chainCarries = (inChain.one || inChain.three) && (await chainCarriesIpv6(n.id, facts.cores));
+    const chainCarries = (inChain.one || inChain.three || inChain.wg) && (await chainCarriesIpv6(n.id, facts.cores));
     const carries = {
       one: interfaceCarriesIpv6(facts, 'one', inChain, chainCarries),
       three: interfaceCarriesIpv6(facts, 'three', inChain, chainCarries),

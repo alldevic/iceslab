@@ -167,3 +167,14 @@ describe('cascadeReach (spec frontend-nodes)', () => {
     expect(cascadeReach(['a'], [], [], [])).toEqual({ squads: [], policies: [], users: 0 });
   });
 });
+
+describe('21.1: протоколы входа в пути', () => {
+  it('список позиции 0 доезжает до плитки входа; без списка (старый сервер) ключа нет', () => {
+    const dirs = [{ id: 'd1', tag: 1, countryCode: 'NL', nodeIds: ['d'] }];
+    const withList = cascadePath(v4([{ position: 0, nodeIds: ['a'], entryProtocol: 'xray', entryProtocols: ['xray', 'tuic'], linkProtocol: 'vless' }], dirs), byId, overview);
+    expect(withList.entry?.entryProtocols).toEqual(['xray', 'tuic']);
+    const without = cascadePath(v4([{ position: 0, nodeIds: ['a'], entryProtocol: 'xray', linkProtocol: 'vless' }], dirs), byId, overview);
+    expect(without.entry).not.toHaveProperty('entryProtocols');
+  });
+});
+

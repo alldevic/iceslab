@@ -50,6 +50,8 @@ export const CascadeProtocol = z.enum([
   'tuic',
   'anytls',
   'shadowtls',
+  // 21.1: an entry only (CHAIN_ENTRY_PROTOCOLS), handed over by TPROXY.
+  'wireguard',
 ]);
 
 /**
@@ -129,7 +131,20 @@ export const CascadeMode = z.enum(['chain', 'balancer']);
 export const CascadePositionSchema = z.object({
   nodeIds: z.array(z.uuid()).min(1),
   position: z.number().int().min(0).max(MAX_CASCADE_HOPS - 1),
+  /** The primary entry protocol (the first of `entryProtocols` in the canonical
+   *  order). Kept for scripts and the 20.4 rollback; see `entryProtocols`. */
   entryProtocol: CascadeProtocol.optional(),
+  /**
+   * 21.1: every protocol the entry serves, one to eight, no repeats. Either
+   * this or `entryProtocol` is enough; both must agree (ENTRY_PROTOCOLS_CONFLICT,
+   * decided by the service, which owns the canonical order).
+   */
+  entryProtocols: z
+    .array(CascadeProtocol)
+    .min(1)
+    .max(8)
+    .refine((l) => new Set(l).size === l.length, { message: 'entryProtocols must not repeat a protocol' })
+    .optional(),
   linkProtocol: LinkCellValue.optional(),
   /**
    * What the operator chose about THIS position's leg beyond the cell.

@@ -45,7 +45,7 @@ export function NodeParamsForm({
   | 'nodePoliciesFailure'
 >) {
   const { t } = useTranslation();
-  const reach = policyReachFacts(node?.cores?.cores);
+  const reach = policyReachFacts(node?.cores?.cores, node?.policyViaChain);
   const applicability = reach.state;
 
   return (
@@ -230,6 +230,7 @@ export function NodeParamsForm({
                 {applicability === 'applies' && (
                   <PolicyReach
                     cores={node?.cores?.cores}
+                    viaChain={node?.policyViaChain}
                     hasPolicy={Boolean(form.values.policyId)}
                   />
                 )}

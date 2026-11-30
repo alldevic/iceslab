@@ -81,6 +81,52 @@ describe('cascade create page, the required choices only', () => {
     expect(body.directions).toEqual([{ countryCode: 'NL', nodeIds: [NODES[3]!.id] }]);
   });
 
+  it('21.1: the chip group takes several entry protocols, keeps at least one, and the request carries the list with its primary', { timeout: 20000 }, async () => {
+    const api = installEmptyApi({
+      routes: [{ re: /^\/api\/nodes$/, reply: { nodes: NODES, total: NODES.length, page: 1, limit: 100, fields: [] } }],
+      onWrite: (r) => (r.method === 'POST' && r.url === '/api/cascades' ? { data: { ...STORED_FOR_CREATE } } : undefined),
+    });
+    const view = renderWithProviders(
+      <Routes>
+        <Route path="/nodes/cascades/new" element={<CascadeCreatePage />} />
+        <Route path="/nodes" element={<div>nodes</div>} />
+      </Routes>,
+      { route: '/nodes/cascades/new' },
+    );
+    const FIRST = { timeout: 5000 };
+    const choose = async (box: HTMLElement, re: RegExp) => {
+      fireEvent.click(box);
+      const option = await waitFor(() => {
+        const list = document.getElementById(box.getAttribute('aria-controls') ?? '');
+        const hit = [...(list?.querySelectorAll<HTMLElement>('[role=option]') ?? [])].find((o) => re.test(o.textContent ?? ''));
+        expect(hit).toBeTruthy();
+        return hit!;
+      }, FIRST);
+      fireEvent.click(option);
+    };
+    fireEvent.change(await screen.findByPlaceholderText('ru-eu-1', {}, FIRST), { target: { value: 'DE-NL' } });
+    await choose((await screen.findAllByPlaceholderText(view.i18n.t('cascadeCreate.nodePlaceholder'), {}, FIRST))[0]!, /n1\d/);
+    await choose(await screen.findByPlaceholderText(view.i18n.t('cascadeCreate.countryPlaceholder'), {}, FIRST), /Netherlands/);
+    await choose((await screen.findAllByPlaceholderText(view.i18n.t('cascadeCreate.nodePlaceholder'), {}, FIRST))[1]!, /n4\d/);
+
+    const xray = (await screen.findByRole('checkbox', { name: 'Xray' }, FIRST)) as HTMLInputElement;
+    const tuic = screen.getByRole('checkbox', { name: 'TUIC' }) as HTMLInputElement;
+    expect(xray.checked).toBe(true);
+    // the only chosen protocol cannot be switched off
+    fireEvent.click(xray);
+    expect(xray.checked).toBe(true);
+    fireEvent.click(tuic);
+    await waitFor(() => expect(tuic.checked).toBe(true), FIRST);
+    expect(xray.checked).toBe(true);
+
+    const create = (await screen.findByRole('button', { name: view.i18n.t('cascadeCreate.create') })) as HTMLButtonElement;
+    await waitFor(() => expect(create.disabled).toBe(false), FIRST);
+    fireEvent.click(create);
+    await waitFor(() => theWrite(api.calls, 'POST', '/api/cascades'), FIRST);
+    const body = theWrite(api.calls, 'POST', '/api/cascades').body as { positions: Array<Record<string, unknown>> };
+    expect(body.positions[0]).toMatchObject({ entryProtocol: 'xray', entryProtocols: ['xray', 'tuic'] });
+  });
+
   // The create path reads two pure functions; the drafts below are the shapes the page builds with more positions.
   const pools: PositionDraft[] = [{ key: 0, nodeIds: [NODES[0]!.id], entryProtocol: 'xray', linkProtocol: 'xray' }];
   const directions: DirectionDraft[] = [{ key: 1, id: null, countryCode: 'NL', nodeIds: [NODES[3]!.id], tag: null }];

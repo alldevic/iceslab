@@ -140,6 +140,9 @@ export const CHAIN_ENTRY_PROTOCOLS = [
   'anytls',
   'shadowtls',
   'shadowsocks',
+  // 21.1: the plain WireGuard interface, handed to the chain by the same
+  // TPROXY as AmneziaWG (ChainUserCoreWireguard).
+  'wireguard',
 ] as const;
 
 /**
@@ -149,6 +152,14 @@ export const CHAIN_ENTRY_PROTOCOLS = [
  * read the same words.
  */
 export const SINGBOX_ENTRY_PROTOCOLS = ['tuic', 'anytls', 'shadowtls', 'shadowsocks'] as const;
+
+/**
+ * 21.1: the protocols a sing-box INSTANCE can hand to the chain: the four above
+ * and hysteria, which runs on sing-box as well as on its own core. The
+ * hysteria entry on its own core keeps `{engine:'hysteria'}`; the sing-box one
+ * gets `{engine:'singbox', protocol:'hysteria'}` beside it.
+ */
+export const SINGBOX_HANDOFF_PROTOCOLS = [...SINGBOX_ENTRY_PROTOCOLS, 'hysteria'] as const;
 
 /**
  * The formats a subscription can be served in.
@@ -1572,6 +1583,16 @@ export interface NodeChain {
    */
   userCore?: ChainUserCore;
   /**
+   * 21.1: every hand-off of an entry that serves SEVERAL protocols, one per
+   * (core, protocol) in the canonical order of CHAIN_ENTRY_PROTOCOLS. Present
+   * ONLY when there is more than one; `userCore` is then its first element, so
+   * an agent that does not know the key still hands the first protocol over
+   * and a one-protocol cascade carries the same block as before. An agent that
+   * knows the key reads this and ignores `userCore`. Two elements for one
+   * target (the same engine and, for sing-box, protocol) refuse the whole list.
+   */
+  userCores?: ChainUserCore[];
+  /**
    * The AWG tunnels this node's legs ride in, phase 8: one per leg whose
    * underlay is `awg`, on BOTH ends of it. The agent writes each as an
    * awg-quick config, raises it before the chain process starts and takes it
@@ -1638,6 +1659,7 @@ export type ChainUserCore =
   | ChainUserCoreXray
   | ChainUserCoreHysteria
   | ChainUserCoreAmneziawg
+  | ChainUserCoreWireguard
   | ChainUserCoreSingbox;
 
 export interface ChainUserCoreXray {
@@ -1673,8 +1695,8 @@ export interface ChainUserCoreHysteria {
  */
 export interface ChainUserCoreSingbox {
   engine: 'singbox';
-  /** One of SINGBOX_ENTRY_PROTOCOLS. */
-  protocol: (typeof SINGBOX_ENTRY_PROTOCOLS)[number];
+  /** One of SINGBOX_HANDOFF_PROTOCOLS (21.1: hysteria on sing-box included). */
+  protocol: (typeof SINGBOX_HANDOFF_PROTOCOLS)[number];
   socks: ChainUserCoreSocks;
 }
 
@@ -1705,6 +1727,17 @@ export interface ChainUserCoreAmneziawg {
    * the host's route.
    */
   tproxy3?: ChainUserCoreTProxy;
+}
+
+/**
+ * A plain WireGuard entry, 21.1: the same TPROXY hand-off as AmneziaWG, from
+ * the wg interface of the node (the 1.x form: one interface, one mark, from its
+ * listen port). The agent draws the rules, and a closed cascade is a DROP on
+ * the interface (CascadeCloser).
+ */
+export interface ChainUserCoreWireguard {
+  engine: 'wireguard';
+  tproxy: ChainUserCoreTProxy;
 }
 
 /**
@@ -2149,6 +2182,16 @@ export interface CoreStatus {
    * interface handed to a chain, as since 18.9.
    */
   awgTproxy6?: boolean;
+  /**
+   * 21.1: this agent hands an entry's users to the chain PER CORE (NodeChain.
+   * userCores): several protocols at once, hysteria on sing-box, plain
+   * WireGuard by TPROXY. Reported on the core rows of the entry's cores. ⚠
+   * Absent is "no": an older agent reads only `userCore`, the first hand-off,
+   * and the other protocols of such a list would leave the entry directly. The
+   * panel refuses a save that lists several protocols for such a node
+   * (ENTRY_AGENT_NO_HANDOFF), and only from a report, never from silence.
+   */
+  chainHandoff?: boolean;
   /** Whether this core is CONFIGURED, i.e. has an inbound and is expected to
    *  run. The installer registers an adapter for every protocol the operator
    *  might switch on later, and an unconfigured one sits idle by design.
@@ -2485,6 +2528,8 @@ export interface NodeCoreInfo {
   awgNoNat6?: boolean;
   /** See CoreStatus.awgTproxy6. Inventory: it changes with the agent. */
   awgTproxy6?: boolean;
+  /** See CoreStatus.chainHandoff. Inventory: it changes with the agent. */
+  chainHandoff?: boolean;
   provisioned?: boolean;
   /** See CoreStatus.reason. Inventory: it changes with a push, not a tick. */
   reason?: string;
