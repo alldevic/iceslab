@@ -12,6 +12,7 @@ import { cleanDatabase } from '../../../tests/helpers/db.js';
 import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { WG_TEST_PRIVATE_KEY, WG_TEST_PUBLIC_KEY } from '../../../tests/helpers/wg-keys.js';
 import { getChainForNode, awgInterfacesInChain } from './cascade.service.js';
+import { nodePolicyInChain } from '../geo-sets/geo-push.js';
 import { CHAIN_TPROXY_MARK_BASE, CHAIN_TPROXY_PORT } from './chain.ports.js';
 import { entryHandsOverCores, entryProtocolsOf, normalizeEntryProtocols } from './cascade.validation.js';
 
@@ -466,6 +467,21 @@ describe('the node policy in the entry chain', () => {
     const rules = rulesOf((await getChainForNode(entry))!);
     const direct = rules.filter((r) => r.outbound === 'direct');
     expect(direct.map((r) => r.auth_user ?? r.inbound)).toEqual([['h0'], ['in-tproxy']]);
+  });
+
+  it('lays the rule-sets of the policy out on such an entry, not only on an exit (m21.1 stand, D1)', async () => {
+    const entry = await makeNode('ru-entry');
+    const exit = await makeNode('nl-exit');
+    expect((await create(entry, exit, { entryProtocols: ['xray', 'tuic'] })).statusCode).toBe(201);
+    expect(await nodePolicyInChain(entry)).toBe(true);
+    expect(await nodePolicyInChain(exit)).toBe(true);
+  });
+
+  it('does not for an xray-only entry, whose xray carries the policy itself', async () => {
+    const entry = await makeNode('ru-entry');
+    const exit = await makeNode('nl-exit');
+    expect((await create(entry, exit, { entryProtocols: ['xray'] })).statusCode).toBe(201);
+    expect(await nodePolicyInChain(entry)).toBe(false);
   });
 
   it('is not drawn for an xray entry: xray draws it there', async () => {

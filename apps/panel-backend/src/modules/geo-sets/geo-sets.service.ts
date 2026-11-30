@@ -17,7 +17,7 @@ import { eventBus } from '../../lib/infra/event-bus.js';
 import { assertPublicHttpUrl } from '../../lib/util/guarded-fetch.js';
 import { reportedEngines } from '../nodes/node-engines.js';
 import { collectGeoUses, usesOf, type GeoUseSite } from './geo-refs.js';
-import { chainTagsFor, filesOfSet, isCascadeExit } from './geo-push.js';
+import { chainTagsFor, filesOfSet, nodePolicyInChain } from './geo-push.js';
 import { enqueueBuiltinFetch, enqueueDependentBuilds, enqueueUrlFetch } from './geo-sets.queue.js';
 import { buildCompositeSet, builtinNeedsFetch, compositesUsing, ensureBuiltinSets, ingestGeoFile } from './geo-sets.store.js';
 import { checkCompositeShape, GeoCompositeError } from './geo-composite.js';
@@ -176,10 +176,11 @@ async function nodesOf(s: SetRow, sites: GeoUseSite[]) {
 
 /** The files of this set a node is to hold at version `v`: the `.dat`, and
  *  the chain's rule-sets when the node is a cascade entry whose route
- *  policies name tags of the set, or an exit whose node policy does. The
+ *  policies name tags of the set, or one whose chain carries its node policy
+ *  (an exit, or an entry with non-xray protocols, 21.1) and that policy does. The
  *  same reading as nodeGeoFor, which is what the push lays out. */
 async function wantedOn(s: SetRow, v: { version: string; sha256: string; sizeBytes: number }, nodeId: string, sites: GeoUseSite[]) {
-  return filesOfSet(s, v, chainTagsFor(nodeId, sites, await isCascadeExit(nodeId)).get(s.name) ?? []);
+  return filesOfSet(s, v, chainTagsFor(nodeId, sites, await nodePolicyInChain(nodeId)).get(s.name) ?? []);
 }
 
 /** The names of `wanted` the node's own report does not show with that sha;

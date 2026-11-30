@@ -3,6 +3,7 @@ import type { NodeGeo, NodeGeoFile, NodeGeoIntended } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
 import { NodeRequestError, type NodeTransport } from '../nodes/nodes.transport.js';
 import { chainRuleSetFileName, collectGeoUses, nodeFileName, type GeoUseSite } from './geo-refs.js';
+import { policyViaChainByNode } from '../nodes/node-cascade-needs.js';
 import { GeoTagUnknownError, geoipRuleSet, geositeRuleSet, parseGeoDat, type GeoDatIndex } from './geo-dat.js';
 
 /**
@@ -98,18 +99,32 @@ export async function isCascadeExit(nodeId: string): Promise<boolean> {
 }
 
 /**
+ * Whether the chain of `nodeId` carries out its NODE policy, so the rule-sets
+ * that policy names have to be on the node: a cascade exit (E53), or, since
+ * 21.1, an entry whose non-xray protocols reach the cascade through the chain
+ * (`policyViaChain`, chain.config.ts entryNodePolicy). Asking only about the
+ * exit left an entry with a custom geo set in its policy without the rule-set
+ * file, and sing-box refused the whole chain (m21.1 stand, D1).
+ */
+export async function nodePolicyInChain(nodeId: string): Promise<boolean> {
+  if (await isCascadeExit(nodeId)) return true;
+  return ((await policyViaChainByNode([nodeId])).get(nodeId)?.length ?? 0) > 0;
+}
+
+/**
  * The tags the chain of `nodeId` reads, by set: those its route policies name
  * in their domain lists. Route policies reach exactly the entries of enabled
  * cascades (geo-refs.ts), which is where the chain carries them out.
  */
-export function chainTagsFor(nodeId: string, sites: GeoUseSite[], cascadeExit = false): Map<string, string[]> {
+export function chainTagsFor(nodeId: string, sites: GeoUseSite[], nodePolicy = false): Map<string, string[]> {
   const out = new Map<string, Set<string>>();
   for (const s of sites) {
     if (!s.nodeIds.includes(nodeId)) continue;
     // E53: the node policy of a cascade EXIT is carried out by its chain too,
-    // domain lists and ip lists both (chainNodePolicyOf).
+    // domain lists and ip lists both (chainNodePolicyOf); 21.1: so is the one
+    // of an entry with non-xray protocols (`nodePolicy`, nodePolicyInChain).
     // E55: a route policy's address entries too (geoip rule-sets).
-    const read = s.owner.kind === 'route-policy' || (cascadeExit && s.owner.kind === 'node-policy');
+    const read = s.owner.kind === 'route-policy' || (nodePolicy && s.owner.kind === 'node-policy');
     if (!read) continue;
     const tags = out.get(s.ref.set) ?? new Set<string>();
     tags.add(s.ref.tag.toLowerCase());
@@ -175,7 +190,7 @@ export async function nodeGeoFor(
   const sites = opts.sites ?? (await collectGeoUses());
   const names = [...new Set(sites.filter((s) => s.nodeIds.includes(nodeId)).map((s) => s.ref.set))];
   if (names.length === 0) return null;
-  const chainTags = chainTagsFor(nodeId, sites, await isCascadeExit(nodeId));
+  const chainTags = chainTagsFor(nodeId, sites, await nodePolicyInChain(nodeId));
 
   const sets = await prisma.geoSet.findMany({
     where: { name: { in: names } },
