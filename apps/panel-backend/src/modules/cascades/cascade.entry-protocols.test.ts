@@ -503,6 +503,68 @@ describe('the node policy in the entry chain', () => {
   });
 });
 
+describe('the node policy in the entry chain: WARP without an account (21.4)', () => {
+  /** What xray's side of the same entry does: the save refuses WARP on a node
+   *  with it switched off (POLICY_DOES_NOT_FIT_NODE); a push that finds no usable
+   *  account (switched off since, or a half account) still sends the rule, which
+   *  names a tag the node's xray does not define, and xray sends the connection
+   *  the default way. Never a refusal of the push. The chain does the same: the
+   *  rule is left out, the rest of the policy is drawn, the push goes through. */
+  async function withWarpPolicy(entry: string) {
+    const policy = await prisma.nodePolicy.create({
+      data: {
+        name: 'warp-split',
+        rules: {
+          create: [
+            { position: 0, matchDomain: ['domain:cloudflare.com'], matchIp: [], matchProtocol: [], actionKind: 'warp' },
+            { position: 1, matchDomain: ['ads.m214.test'], matchIp: [], matchProtocol: [], actionKind: 'block' },
+          ],
+        },
+      },
+    });
+    await prisma.node.update({ where: { id: entry }, data: { policyId: policy.id } });
+  }
+  const rulesOf = (chain: { config: Record<string, unknown> }) => (chain.config.route as { rules: Record<string, unknown>[] }).rules;
+
+  for (const [what, node] of [
+    ['switched off', { warpEnabled: false }],
+    ['on with no account', { warpEnabled: true }],
+    ['on with a half account', { warpEnabled: true, warpAccount: { address: ['172.16.0.2/32'] } }],
+  ] as const) {
+    it(`leaves the rule out and draws the rest, the push goes through: WARP ${what}`, async () => {
+      const entry = await makeNode('ru-entry');
+      const exit = await makeNode('nl-exit');
+      await withWarpPolicy(entry);
+      await prisma.node.update({ where: { id: entry }, data: node });
+      expect((await create(entry, exit, { entryProtocols: ['tuic'] })).statusCode).toBe(201);
+      const chain = (await getChainForNode(entry))!;
+      const rules = rulesOf(chain);
+      expect(JSON.stringify(chain.config)).not.toContain('cloudflare.com');
+      expect(rules.some((r) => r.outbound === 'warp')).toBe(false);
+      expect(rules.find((r) => r.action === 'reject' && Array.isArray(r.domain_suffix))).toMatchObject({ domain_suffix: ['ads.m214.test'] });
+      expect((chain.config.endpoints as unknown[] | undefined) ?? []).toEqual([]);
+      if (SINGBOX_BIN) {
+        const file = join(mkdtempSync(join(tmpdir(), 'iceslab-m214-')), 'config.json');
+        writeFileSync(file, JSON.stringify(chain.config, null, 2));
+        execFileSync(SINGBOX_BIN, ['check', '-c', file], { encoding: 'utf8' });
+      }
+    });
+  }
+
+  it('draws it with the account the node holds: nothing else changes', async () => {
+    const entry = await makeNode('ru-entry');
+    const exit = await makeNode('nl-exit');
+    await withWarpPolicy(entry);
+    await prisma.node.update({
+      where: { id: entry },
+      data: { warpEnabled: true, warpAccount: { secretKey: WG_TEST_PRIVATE_KEY, address: ['172.16.0.2/32'] } },
+    });
+    expect((await create(entry, exit, { entryProtocols: ['tuic'] })).statusCode).toBe(201);
+    const rules = rulesOf((await getChainForNode(entry))!);
+    expect(rules.find((r) => r.outbound === 'warp')).toMatchObject({ domain: ['cloudflare.com'] });
+  });
+});
+
 describe('the migration and the helpers', () => {
   it('writes entry_protocols from entry_protocol where it is set', async () => {
     const dir = dirname(fileURLToPath(import.meta.url));

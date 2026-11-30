@@ -24,7 +24,6 @@ func TestEveryCoreSpawnsUnderTheSharedRestartPolicy(t *testing.T) {
 		"../naive/adapter.go",
 		"../mtproto/adapter.go",
 		"../mtprotoproxy/adapter.go",
-		"../../chain/chain.go",
 	}
 	maxRe := regexp.MustCompile(`MaxRestarts:\s*(\S+?),`)
 	backRe := regexp.MustCompile(`RestartBackoff:\s*(\S+?),`)
@@ -43,6 +42,16 @@ func TestEveryCoreSpawnsUnderTheSharedRestartPolicy(t *testing.T) {
 		if m := backRe.FindAllStringSubmatch(text, -1); len(m) != 1 || m[0][1] != "subprocess.DefaultRestartBackoff" {
 			t.Errorf("%s does not take RestartBackoff from subprocess.DefaultRestartBackoff: %v", rel, m)
 		}
+	}
+	// The chain is the one explicit exception: it restarts without a cap
+	// (m21.4 A; the 21.1 stand left it down after five crashes although its
+	// binary was restored, and it carries every entry protocol's channels).
+	chainSrc, err := os.ReadFile(filepath.FromSlash("../../chain/chain.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(chainSrc), "RestartForever: true,") || strings.Contains(string(chainSrc), "MaxRestarts:") {
+		t.Errorf("the chain must restart without a cap and carry no MaxRestarts")
 	}
 	if DefaultMaxRestarts != 5 || DefaultRestartBackoff.Seconds() != 2 || restartResetWindow.Seconds() != 60 {
 		t.Errorf("the shared policy moved off v0.3.1 (5 restarts, 2 s, 60 s): %d, %v, %v",

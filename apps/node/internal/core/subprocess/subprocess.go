@@ -39,6 +39,27 @@ const (
 // still exhausts MaxRestarts within the window.
 const restartResetWindow = 60 * time.Second
 
+// MaxRestartBackoff is the ceiling of the growing pause of a RestartForever
+// process: base, 2x base, 4x base ... up to this.
+const MaxRestartBackoff = 60 * time.Second
+
+// restartBackoff is the pause before restart number attempt (1-based) of a
+// RestartForever process: base doubling per consecutive crash, never above
+// MaxRestartBackoff. The shift is bounded so a long outage cannot overflow it.
+func restartBackoff(base time.Duration, attempt int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	d := base
+	for i := 1; i < attempt && d < MaxRestartBackoff; i++ {
+		d *= 2
+	}
+	if d > MaxRestartBackoff {
+		d = MaxRestartBackoff
+	}
+	return d
+}
+
 // Memory watchdog (2026-08-04, operator request). Restart the core BEFORE it
 // eats the box, instead of waiting for the kernel OOM killer to do it at a
 // random moment. The honest trade: a restart drops every live connection, so
@@ -114,6 +135,13 @@ type Config struct {
 	// restartResetWindow, waiting RestartBackoff between attempts.
 	MaxRestarts    int
 	RestartBackoff time.Duration
+	// RestartForever lifts the cap for a process whose absence takes more down
+	// than itself (the cascade chain): it is respawned after every unexpected
+	// exit, and a respawn that fails to exec (binary gone, restored later) is
+	// retried too. The pause grows from RestartBackoff by doubling to
+	// MaxRestartBackoff; a run longer than restartResetWindow starts it over.
+	// MaxRestarts is ignored when this is set.
+	RestartForever bool
 
 	// MemoryLimitBytes arms the memory watchdog when > 0: the process is
 	// restarted once its RSS stays above this for memoryBreachesToRestart
@@ -241,7 +269,7 @@ func (s *Subprocess) spawnLocked(ctx context.Context) error {
 	s.cfg.Logger.Info(s.cfg.Name+" subprocess started", "pid", cmd.Process.Pid)
 	go s.watch(cmd, exited, ctx)
 	if s.cfg.MemoryLimitBytes > 0 {
-		if s.cfg.MaxRestarts <= 0 {
+		if !s.restarts() {
 			// Arming the watchdog without a restart policy would kill the core
 			// and leave it down, which is strictly worse than the OOM we're
 			// trying to pre-empt. Refuse, loudly.
@@ -264,6 +292,10 @@ func (s *Subprocess) spawnLocked(ctx context.Context) error {
 // nil out s.cmd (so a future Start works) and close `exited` (so Running()/Stop
 // observe it). When a restart policy is configured AND the exit was unexpected
 // (not a Stop, still the current cmd, budget left) we back off and respawn.
+func (s *Subprocess) restarts() bool {
+	return s.cfg.MaxRestarts > 0 || s.cfg.RestartForever
+}
+
 func (s *Subprocess) watch(cmd *exec.Cmd, exited chan struct{}, ctx context.Context) {
 	err := cmd.Wait()
 
@@ -287,7 +319,7 @@ func (s *Subprocess) watch(cmd *exec.Cmd, exited chan struct{}, ctx context.Cont
 	memKill := isCurrent && s.memKill
 	s.memKill = false
 	rss := s.memRSS
-	if isCurrent && !s.stopping && s.cfg.MaxRestarts > 0 {
+	if isCurrent && !s.stopping && s.restarts() {
 		switch {
 		case memKill:
 			// A memory restart is planned maintenance, so it does NOT spend the
@@ -298,6 +330,14 @@ func (s *Subprocess) watch(cmd *exec.Cmd, exited chan struct{}, ctx context.Cont
 			restart = true
 			backoff = s.cfg.RestartBackoff
 			maxR = s.cfg.MaxRestarts
+		case s.cfg.RestartForever:
+			if time.Since(s.lastSpawnAt) > restartResetWindow {
+				s.restartCount = 0 // stable run, the pause starts over
+			}
+			s.restartCount++
+			restart = true
+			attempt = s.restartCount
+			backoff = restartBackoff(s.cfg.RestartBackoff, attempt)
 		default:
 			if time.Since(s.lastSpawnAt) > restartResetWindow {
 				s.restartCount = 0 // stable run, fresh budget
@@ -348,23 +388,38 @@ func (s *Subprocess) watch(cmd *exec.Cmd, exited chan struct{}, ctx context.Cont
 	}
 
 	// Back off before respawning, but bail immediately if the lifetime ctx is
-	// cancelled (agent shutting down).
-	if backoff > 0 {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
+	// cancelled (agent shutting down). A RestartForever process whose respawn
+	// fails to exec goes round again with a longer pause.
+	for {
+		if backoff > 0 {
+			t := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
 		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// A Stop (or another Start) during the backoff window wins, don't respawn.
-	if s.stopping || s.cmd != nil {
-		return
-	}
-	s.cfg.Logger.Warn(s.cfg.Name+" restarting after crash", "attempt", attempt, "max", maxR)
-	if err := s.spawnLocked(ctx); err != nil {
-		s.cfg.Logger.Error(s.cfg.Name+" crash-restart failed", "err", err)
+		s.mu.Lock()
+		// A Stop (or another Start) during the backoff window wins, don't respawn.
+		if s.stopping || s.cmd != nil {
+			s.mu.Unlock()
+			return
+		}
+		s.cfg.Logger.Warn(s.cfg.Name+" restarting after crash", "attempt", attempt, "max", maxR)
+		err := s.spawnLocked(ctx)
+		if err != nil {
+			s.cfg.Logger.Error(s.cfg.Name+" crash-restart failed", "err", err)
+			if s.cfg.RestartForever {
+				s.restartCount++
+				attempt = s.restartCount
+				backoff = restartBackoff(s.cfg.RestartBackoff, attempt)
+			}
+		}
+		s.mu.Unlock()
+		if err == nil || !s.cfg.RestartForever {
+			return
+		}
 	}
 }
 

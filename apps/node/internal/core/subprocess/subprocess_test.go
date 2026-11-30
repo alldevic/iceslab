@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"testing"
 	"time"
 )
@@ -239,5 +240,83 @@ func TestStopRespectsContext(t *testing.T) {
 	}
 	if proc.Running() {
 		t.Errorf("Running: expected false after Stop with cancelled ctx")
+	}
+}
+
+// m21.4 A: a RestartForever process comes back after more than five crashes in
+// a row, where the capped one stops at its budget.
+func TestRestartForeverOutlivesTheCap(t *testing.T) {
+	proc := New(Config{
+		Name:           "forever",
+		Binary:         "/bin/false",
+		Logger:         newSilentLogger(),
+		RestartForever: true,
+		RestartBackoff: time.Millisecond,
+	})
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer proc.Stop(context.Background())
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		proc.mu.Lock()
+		n := proc.restartCount
+		proc.mu.Unlock()
+		if n > DefaultMaxRestarts+3 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("gave up before going past the cap of %d restarts", DefaultMaxRestarts)
+}
+
+// A respawn that cannot exec (binary removed, put back later) is retried and
+// the process comes back once the binary does.
+func TestRestartForeverRetriesAFailedExec(t *testing.T) {
+	dir := t.TempDir()
+	bin := dir + "/core"
+	script := "#!/bin/sh\nexec sleep 30\n"
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proc := New(Config{
+		Name: "gone", Binary: bin, Logger: newSilentLogger(),
+		RestartForever: true, RestartBackoff: 5 * time.Millisecond,
+	})
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Stop(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // many failed execs, more than the cap
+	if err := os.WriteFile(bin+".new", []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(bin+".new", bin); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if proc.Running() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the process did not come back after its binary was restored")
+}
+
+func TestRestartBackoffGrowsToAMinuteAndNoFurther(t *testing.T) {
+	base := 2 * time.Second
+	want := []time.Duration{2, 4, 8, 16, 32, 60, 60}
+	for i, w := range want {
+		if got := restartBackoff(base, i+1); got != w*time.Second {
+			t.Errorf("attempt %d: %v, want %v", i+1, got, w*time.Second)
+		}
+	}
+	if got := restartBackoff(base, 1<<30); got != MaxRestartBackoff || MaxRestartBackoff != 60*time.Second {
+		t.Errorf("long outage: %v", got)
 	}
 }

@@ -9,6 +9,7 @@ import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { explainPolicyForNode, usersForDirection } from './node-policies.service.js';
 import { autoRouteTag, routeTag } from '../cascades/cascade.config.js';
 import { applyInboundsRequestForNode } from '../inbounds/inbounds.queue.js';
+import { getChainForNode } from '../cascades/cascade.service.js';
 
 /**
  * A-277, the stand 26.10: a user of a squad the cascade was switched off for
@@ -175,5 +176,27 @@ describe('a node policy rule into a cascade direction', () => {
     expect(explained.ungated).toEqual([ruleId]);
     const action = cascadeAction(explained);
     if (action) expect(action.users).toBeUndefined();
+  });
+});
+
+describe('the chain of an entry beside xray, for a rule nobody on xray may take (21.4)', () => {
+  const rulesOf = (chain: { config: Record<string, unknown> }) => (chain.config.route as { rules: Record<string, unknown>[] }).rules;
+
+  it('xray leaves it out (nobody-may-take) and the chain still draws it for the hand-offs, bound to h<o>', async () => {
+    const { ru, cascadeId, profileId, ruleId, seDir } = await stand();
+    // xray AND tuic: the non-xray users arrive as one hand-off, which the
+    // squads cannot narrow (assertNarrowingFitsEntries), so they may take it.
+    await prisma.cascadePosition.updateMany({ where: { cascadeId, position: 0 }, data: { entryProtocols: ['xray', 'tuic'] } });
+    const off = await post('/api/squads', { name: 'off', profileIds: [profileId], exitAcl: [{ cascadeId, directionIds: [] }] });
+    await post('/api/users', { username: 'u_off', groupIds: [off.id] });
+
+    const explained = await explainPolicyForNode(ru);
+    expect(explained.notDrawn).toEqual([{ ruleId, reason: 'nobody-may-take' }]);
+    expect(cascadeAction(explained)).toBeUndefined();
+
+    const rules = rulesOf((await getChainForNode(ru))!);
+    const drawn = rules.filter((r) => r.outbound === `out-d${seDir.tag}` && r.domain_suffix);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]).toMatchObject({ auth_user: ['h0'], domain_suffix: ['ifconfig.me'] });
   });
 });

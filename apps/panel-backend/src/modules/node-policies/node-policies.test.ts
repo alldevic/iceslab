@@ -415,14 +415,15 @@ describe('what the node is actually sent', () => {
     // An xray entry under a chain: the hand-over, every rule goes out.
     expect(await read()).toEqual({ policyId: p.id, drawing: 'handover', notDrawn: [], ungated: [], agent: null });
 
-    // The same entry on hysteria: xray draws no way out, the cascade rule stays home.
+    // The same entry on hysteria: xray draws no way out, and the chain does
+    // (21.1, 21.4): not "left out" but drawn, for every user of the entry.
     await prisma.cascadePosition.updateMany({ where: { cascadeId, position: 0 }, data: { entryProtocol: 'hysteria' } });
     const cascadeRule = p.rules.find((r: PolicyRuleDto) => r.action.kind === 'cascade');
     expect(await read()).toEqual({
       policyId: p.id,
       drawing: 'none',
-      notDrawn: [{ ruleId: cascadeRule.id, reason: 'no-cascade-drawing' }],
-      ungated: [],
+      notDrawn: [],
+      ungated: [cascadeRule.id],
       agent: null,
     });
   });

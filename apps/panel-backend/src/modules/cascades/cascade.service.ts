@@ -3159,12 +3159,13 @@ async function nodePolicyForChain(
   as: 'exit' | 'entry',
   cascadeOut?: ReadonlyMap<string, string>,
 ): Promise<{ rules: Record<string, unknown>[]; ruleSets: { tag: string; path: string }[]; warp?: ChainWarp } | null> {
-  const policy = await resolvePolicyForNode(nodeId);
+  // 21.4: at an entry the xray users' gate does not decide (explainPolicyForNode).
+  const policy = await resolvePolicyForNode(nodeId, 'legacy', as === 'entry');
   if (!policy || policy.rules.length === 0) return null;
-  const { rules, ruleSets, usesWarp } = chainNodePolicyOf(policy.rules, cascadeOut);
-  if (rules.length === 0) return null;
+  let drawn = chainNodePolicyOf(policy.rules, cascadeOut);
+  if (drawn.rules.length === 0) return null;
   let warp: ChainWarp | undefined;
-  if (usesWarp) {
+  if (drawn.usesWarp) {
     const node = await prisma.node.findUnique({ where: { id: nodeId }, select: { warpEnabled: true, warpAccount: true } });
     const acct = (node?.warpEnabled ? node.warpAccount : null) as {
       secretKey?: string;
@@ -3173,23 +3174,39 @@ async function nodePolicyForChain(
       endpoint?: string;
       reserved?: number[];
     } | null;
-    if (!acct?.secretKey || !acct.address?.length) {
+    if (acct?.secretKey && acct.address?.length) {
+      warp = {
+        privateKey: acct.secretKey,
+        address: acct.address,
+        ...(acct.publicKey ? { publicKey: acct.publicKey } : {}),
+        ...(acct.endpoint ? { endpoint: acct.endpoint } : {}),
+        ...(acct.reserved ? { reserved: acct.reserved } : {}),
+      };
+    } else if (as === 'exit') {
       throw new CascadeTopologyBrokenError(
         nodeId,
         `the node policy routes into WARP and this ${as} has no usable WARP account (enable WARP on the node)`,
       );
+    } else {
+      // 21.4: an entry does what xray's side of the same entry does. The save
+      // refuses WARP on a node with it switched off; a push that finds no usable
+      // account (switched off since, a half account) still goes through, the WARP
+      // rules not carried out (xray: a tag nothing defines, the connection goes
+      // the default way). Left out here, and the rest of the policy is drawn.
+      getLogger().warn(
+        { nodeId },
+        '[cascade] the entry node policy routes into WARP and the node has no usable WARP account: those rules are not drawn in the chain',
+      );
+      drawn = chainNodePolicyOf(
+        policy.rules.filter((r) => r.action.kind !== 'warp'),
+        cascadeOut,
+      );
+      if (drawn.rules.length === 0) return null;
     }
-    warp = {
-      privateKey: acct.secretKey,
-      address: acct.address,
-      ...(acct.publicKey ? { publicKey: acct.publicKey } : {}),
-      ...(acct.endpoint ? { endpoint: acct.endpoint } : {}),
-      ...(acct.reserved ? { reserved: acct.reserved } : {}),
-    };
   }
   return {
-    rules,
-    ruleSets: ruleSets.map((r) => ({ tag: r.tag, path: r.path })),
+    rules: drawn.rules,
+    ruleSets: drawn.ruleSets.map((r) => ({ tag: r.tag, path: r.path })),
     ...(warp ? { warp } : {}),
   };
 }

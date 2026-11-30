@@ -277,8 +277,9 @@ export async function assertPolicyFitsNode(policyId: string, nodeId: string): Pr
 export async function resolvePolicyForNode(
   nodeId: string,
   drawing: CascadeXrayDrawing = 'legacy',
+  forChain = false,
 ): Promise<WireNodePolicy | undefined> {
-  return (await explainPolicyForNode(nodeId, drawing)).policy;
+  return (await explainPolicyForNode(nodeId, drawing, forChain)).policy;
 }
 
 /** A-232: the node's own report about the policy, as /policy-drawing shows it. */
@@ -383,10 +384,19 @@ export function usersForDirection(allowedTagsOf: Map<string, Set<number>>, direc
  * took a squad the cascade was switched off for into it (stand, 26.10).
  * `ungated` names the rules drawn for everybody because the entry cannot tell
  * its users apart (hysteria, AmneziaWG: they arrive through the chain).
+ *
+ * 21.4: `forChain` is the chain's own read (the entry's node policy for the
+ * hand-offs of cores other than xray). The gate of xray's users does not
+ * decide there: the hand-offs cannot be told apart and may take the rule even
+ * when no xray user may, so `nobody-may-take` is xray's alone. And an entry
+ * whose users all arrive through the chain is not "left out" for want of an
+ * xray drawing: the chain draws its policy (entryNodePolicyFor), so such a rule
+ * is not in `notDrawn` but in `ungated`, drawn for everybody.
  */
 export async function explainPolicyForNode(
   nodeId: string,
   drawing: CascadeXrayDrawing = 'legacy',
+  forChain = false,
 ): Promise<{ policy: WireNodePolicy | undefined; notDrawn: PolicyRuleNotDrawn[]; ungated: string[] }> {
   const notDrawn: PolicyRuleNotDrawn[] = [];
   const ungated: string[] = [];
@@ -470,13 +480,16 @@ export async function explainPolicyForNode(
         continue;
       }
       const exit = policyCascadeOutTag(r.direction.tag, drawing);
+      const gate = await gateOf(r.direction.cascadeId);
       if (!exit) {
-        notDrawn.push({ ruleId: r.id, reason: 'no-cascade-drawing' });
+        // 21.4: the chain of an entry on other cores draws it; only a rule the
+        // chain does not draw either is "no drawing".
+        if (gate.kind === 'ungated') ungated.push(r.id);
+        else notDrawn.push({ ruleId: r.id, reason: 'no-cascade-drawing' });
         continue;
       }
-      const gate = await gateOf(r.direction.cascadeId);
       if (gate.kind === 'ungated') ungated.push(r.id);
-      if (gate.kind !== 'gate') {
+      if (gate.kind !== 'gate' || forChain) {
         rules.push({ match, action: { kind: 'cascade', exit } });
         continue;
       }

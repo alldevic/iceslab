@@ -381,10 +381,13 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		Binary: m.cfg.BinaryPath,
 		Args:   []string{"run", "-c", m.cfg.ConfigPath},
 		Logger: m.cfg.Logger,
-		// The same restart budget the user cores get. A chain that crash-loops
-		// forever is a node that looks alive and carries nothing; five attempts
-		// and then the healthcheck says so.
-		MaxRestarts:    subprocess.DefaultMaxRestarts,
+		// Not under the five-restart policy of the user cores (the one
+		// exception, see TestEveryCoreSpawnsUnderTheSharedRestartPolicy): the
+		// chain carries the channels of every entry protocol, and on the 21.1
+		// stand it stayed down after the cap although its binary was back. It
+		// is respawned without a limit, the pause growing to a minute; the
+		// healthcheck says "not running" for as long as it is down.
+		RestartForever: true,
 		RestartBackoff: subprocess.DefaultRestartBackoff,
 	})
 	// The agent's lifetime, not ctx: ctx is the push request's and dies with
