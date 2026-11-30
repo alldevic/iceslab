@@ -10,7 +10,10 @@
 # that records every call:
 #   - --check changes nothing: no stop, no backup, no Redis flush, no swap;
 #   - a blocking finding of the pre-check stops --run BEFORE the panel is stopped;
-#   - the order of --run: image, pre-check, backup, stop, migrate, env, flush, swap, build, up;
+#   - the order of --run: images built (the stack's too), pre-check, backup, stop, migrate, env, flush, swap, up
+#     with --no-build: nothing is built while the panel is down (a checkout other than the one built from is the
+#     one honest exception, and says so);
+#   - a dirty checkout is named by --check and --run, and --run saves it as a patch that `git apply` restores;
 #   - a failed migration brings the old panel back and swaps nothing;
 #   - --accept-loss needs the typed sentence, --yes does not stand in for it;
 #   - TRUST_PROXY_HOPS is written out explicitly when the env file lacks it;
@@ -126,6 +129,13 @@ exit 0
 STUB
 chmod +x "${BIN}/backup-stub"
 
+# A copy of the new fork's checkout WITH the scripts: its HEAD is the commit the installation is switched to, so the
+# images built before the stop are the ones that start (the real repository's HEAD is some other commit).
+NEWROOT="${WORK}/newroot"
+git clone "$ORIGIN" "$NEWROOT" >/dev/null 2>&1
+mkdir -p "${NEWROOT}/scripts/ops"
+cp "${SCRIPT_DIR}/migrate-from-fork.sh" "${SCRIPT_DIR}/_lib.sh" "${NEWROOT}/scripts/ops/"
+
 LOG="${WORK}/docker.log"
 run_script() { # run_script [args...] -> exit code; stdin from $STDIN_TEXT
     : > "$LOG"; : > "${LOG}.out"
@@ -134,7 +144,7 @@ run_script() { # run_script [args...] -> exit code; stdin from $STDIN_TEXT
         PATH="${BIN}:${PATH}" FAKE_DOCKER_LOG="$LOG" ICESLAB_BACKUP_SCRIPT="${BIN}/backup-stub" \
         ICESLAB_MIGRATE_IMAGE="${IMAGE:-iceslab-backend:test}" \
         FAKE_REPORT="${REPORT:-{\}}" FAKE_EXIT_CHECK="${EXIT_CHECK:-0}" FAKE_EXIT_MIGRATE="${EXIT_MIGRATE:-0}" FAKE_HOPS="${HOPS:-1}" \
-        bash "${SCRIPT_DIR}/migrate-from-fork.sh" --panel-dir "$PANEL" --repo "$ORIGIN" --ref main "$@" \
+        bash "${SCRIPT_UNDER_TEST:-${SCRIPT_DIR}/migrate-from-fork.sh}" --panel-dir "$PANEL" --repo "$ORIGIN" --ref main "$@" \
         <<<"${STDIN_TEXT:-}" >"${LOG}.out" 2>&1
     )
     echo $?
@@ -175,18 +185,32 @@ expect "--check on a blocking finding exits 1 and says nothing was changed" "$(y
 
 note "--run: order"
 reset_panel
+SCRIPT_UNDER_TEST="${NEWROOT}/scripts/ops/migrate-from-fork.sh"
 rc="$(run_script --run --yes)"
+SCRIPT_UNDER_TEST=""
 expect "--run --yes goes through (exit 0)" "$(yn '[[ $rc == 0 ]]')"
 a="$(idx "run*check --out*")"; b="$(idx "BACKUP*before*")"; c="$(idx "compose*stop backend frontend*")"; d="$(idx "run*migrate --out*")"
-e="$(idx "BACKUP*migrated*")"; f="$(idx "exec*redis-cli FLUSHALL*")"; g="$(idx "run*swap*")"; h="$(idx "compose*build backend frontend*")"; i="$(idx "compose*up -d")"
-expect "the order is pre-check, backup, stop, migrate, backup of the copy, flush, swap, build, up" \
-    "$(yn '[[ -n "$a" && -n "$b" && -n "$c" && -n "$d" && -n "$e" && -n "$f" && -n "$g" && -n "$h" && -n "$i" && $a -lt $b && $b -lt $c && $c -lt $d && $d -lt $e && $e -lt $f && $f -lt $g && $g -lt $h && $h -lt $i ]]')"
+e="$(idx "BACKUP*migrated*")"; f="$(idx "exec*redis-cli FLUSHALL*")"; g="$(idx "run*swap*")"; h="$(idx "compose*build backend frontend*")"; i="$(idx "compose*up -d --no-build")"
+expect "the order is build of the stack, pre-check, backup, stop, migrate, backup of the copy, flush, swap, up" \
+    "$(yn '[[ -n "$a" && -n "$b" && -n "$c" && -n "$d" && -n "$e" && -n "$f" && -n "$g" && -n "$h" && -n "$i" && $h -lt $a && $a -lt $b && $b -lt $c && $c -lt $d && $d -lt $e && $e -lt $f && $f -lt $g && $g -lt $i ]]')"
+expect "the build is the new checkout's compose file, runs once, and nothing is built after the stop" \
+    "$(yn '[[ "$(grep -c " build backend frontend" "$LOG")" == 1 && -n "$(idx "compose -f ${NEWROOT}/docker-compose.prod.yml *build backend frontend")" && -z "$(grep -n "^compose.* up -d\$" "$LOG")" ]]')"
+expect "the old images are tagged :pre-fork before the build" "$(yn 't="$(idx "tag sha256:oldimage iceslab-backend:pre-fork")"; [[ -n "$t" && $t -lt $h ]]')"
+expect "the downtime is reported (stop to healthy)" "$(yn 'grep -q "the panel was down for" "${LOG}.out"')"
+expect "a clean checkout saves no patch" "$(yn '! ls "$PANEL"/backups/fork-migration/fork-local-changes-* >/dev/null 2>&1')"
 expect "the old images are tagged before the stack is touched" "$(yn '[[ -n "$(idx "tag sha256:oldimage iceslab-backend:pre-fork")" ]]')"
 expect "the checkout is switched to the new fork" "$(yn '[[ "$(git -C "$PANEL" remote get-url origin)" == "$ORIGIN" && "$(cat "$PANEL/file.txt")" == new ]]')"
 expect "the old state is kept for the way back" "$(yn 'grep -q "^OLD_ORIGIN=${OLD_ORIGIN}\$" "$PANEL/.migrate-from-fork.state" && grep -q "^OLD_SHA=" "$PANEL/.migrate-from-fork.state"')"
 expect "TRUST_PROXY_HOPS is written out explicitly with the old value" "$(yn 'grep -qx "TRUST_PROXY_HOPS=1" "$PANEL/.env.production"')"
+expect "SUBSCRIPTION_XRAY_GEO_INLINE=true is written out (the old fork always inlined)" "$(yn 'grep -qx "SUBSCRIPTION_XRAY_GEO_INLINE=true" "$PANEL/.env.production"')"
 rc="$(run_script --run --yes)"
 expect "a second --run on the moved installation is refused" "$(yn '[[ $rc == 1 ]] && grep -q "was moved already" "${LOG}.out"')"
+
+note "--run: a checkout other than the one built from"
+reset_panel
+rc="$(run_script --run --yes)"
+expect "images built from this checkout are not trusted for another commit: built again after the switch, said so, still started with --no-build" \
+    "$(yn '[[ $rc == 0 && "$(grep -c " build backend frontend" "$LOG")" == 2 ]] && grep -q "not the commit the images of step 2" "${LOG}.out" && [[ -n "$(grep -n "^compose.* up -d --no-build\$" "$LOG")" ]]')"
 
 note "--run: what stops it"
 reset_panel
@@ -196,13 +220,32 @@ expect "... before the panel is stopped, backed up, flushed or swapped" "$(yn '[
 reset_panel
 EXIT_MIGRATE=1; rc="$(run_script --run --yes)"; EXIT_MIGRATE=0
 expect "a failed migration exits 1" "$(yn '[[ $rc == 1 ]]')"
-expect "... brings the old backend and frontend back up, flushes nothing, swaps nothing, leaves no state" \
-    "$(yn '[[ -n "$(idx "compose*up -d backend frontend")" && -z "$(idx "exec*FLUSHALL*")" && -z "$(idx "run*swap*")" && ! -e "$PANEL/.migrate-from-fork.state" ]]')"
+expect "... puts the old images back on :latest, brings the old backend and frontend up without building, flushes nothing, swaps nothing, leaves no state" \
+    "$(yn '[[ -n "$(idx "tag sha256:oldimage iceslab-backend:latest")" && -n "$(idx "compose*up -d --no-build backend frontend")" && -z "$(idx "exec*FLUSHALL*")" && -z "$(idx "run*swap*")" && ! -e "$PANEL/.migrate-from-fork.state" ]]')"
 reset_panel
-EXTRA_ENV="TRUST_PROXY_HOPS=3"; write_env
+EXTRA_ENV="TRUST_PROXY_HOPS=3
+SUBSCRIPTION_XRAY_GEO_INLINE=false"; write_env
 rc="$(run_script --run --yes)"
 EXTRA_ENV=""
 expect "a TRUST_PROXY_HOPS the env file has is left alone" "$(yn '[[ "$(grep -c "^TRUST_PROXY_HOPS=" "$PANEL/.env.production")" == 1 ]] && grep -qx "TRUST_PROXY_HOPS=3" "$PANEL/.env.production"')"
+expect "a SUBSCRIPTION_XRAY_GEO_INLINE the env file has is left alone" "$(yn '[[ "$(grep -c "^SUBSCRIPTION_XRAY_GEO_INLINE=" "$PANEL/.env.production")" == 1 ]] && grep -qx "SUBSCRIPTION_XRAY_GEO_INLINE=false" "$PANEL/.env.production"')"
+
+note "a dirty checkout"
+reset_panel
+echo "local edit" >> "$PANEL/file.txt"; echo scratch > "$PANEL/scratch.txt"; echo "ignored" > "$PANEL/.env.local-note"; mkdir -p "$PANEL/backups"; echo x > "$PANEL/backups/not-counted"
+rc="$(run_script --check)"
+expect "--check names the local changes, refuses nothing and touches nothing" "$(yn '[[ $rc == 0 ]] && grep -q "local change" "${LOG}.out" && grep -q "M file.txt" "${LOG}.out" && grep -q "scratch.txt" "${LOG}.out" && ! grep -q "backups/not-counted" "${LOG}.out" && grep -q "local edit" "$PANEL/file.txt" && ! ls "$PANEL"/backups/fork-migration/fork-local-changes-* >/dev/null 2>&1')"
+rc="$(run_script --run --yes)"
+PATCH="$(ls "$PANEL"/backups/fork-migration/fork-local-changes-*.patch 2>/dev/null | head -n 1)"
+LIST="$(ls "$PANEL"/backups/fork-migration/fork-local-changes-*.untracked.txt 2>/dev/null | head -n 1)"
+expect "--run warns, saves the patch and the list of untracked files, and goes on" "$(yn '[[ $rc == 0 && -n "$PATCH" && -n "$LIST" ]] && grep -q "+local edit" "$PATCH" && grep -qx "scratch.txt" "$LIST" && grep -q "local change" "${LOG}.out" && grep -q "^LOCAL_CHANGES_PATCH=$PATCH\$" "$PANEL/.migrate-from-fork.state"')"
+expect "... the patch is saved before the reset, the reset happens, the untracked file stays, the file is named at the end" "$(yn '[[ "$(cat "$PANEL/file.txt")" == new && -f "$PANEL/scratch.txt" ]] && grep -q "local edits of the old checkout: $PATCH" "${LOG}.out"')"
+cp "$PATCH" "${WORK}/saved.patch"; rm -f "$PANEL/scratch.txt" "$PANEL/.env.local-note"; rm -rf "$PANEL/backups"
+reset_panel
+( cd "$PANEL" && git apply "${WORK}/saved.patch" ) 2>/dev/null
+expect "the patch restores the edit with git apply on the old checkout" "$(yn 'grep -q "local edit" "$PANEL/file.txt"')"
+reset_panel
+rm -f "$PANEL/scratch.txt"; rm -rf "$PANEL/backups"
 
 note "--accept-loss"
 reset_panel

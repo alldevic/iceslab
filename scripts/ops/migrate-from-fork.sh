@@ -27,13 +27,20 @@
 # ICESLAB_BACKEND_CONTAINER, ICESLAB_FRONTEND_CONTAINER, ICESLAB_COMPOSE_PROJECT (compose -p),
 # ICESLAB_COMPOSE_OVERRIDE (a second -f), and the hooks ICESLAB_AFTER_SWAP / ICESLAB_AFTER_UNSWAP, a command
 # that REPLACES the switch of the checkout, the build and the start (step 9) / the return of the old code and
-# images and the start (--rollback).
+# images and the start (--rollback). With the hook set, the images of the stack are not built in step 2 either:
+# the hook owns them.
+#
+# ICESLAB_MIGRATE_IMAGE=<tag>: a ready image of this fork (built elsewhere, `docker save | ssh host docker load`)
+# in place of the build of the migration image in step 2; the stack's images (backend, frontend) are still built
+# there for --run (docs/migrate-from-fork.md, "Checking away from the production host").
 #
 # What --run does, in order (all but 9 on a COPY of the database; the old one is kept as <db>_pre_fork):
-#   1 checks   2 image of this fork   3 pre-check (stops here on a blocking finding, nothing changed)
-#   4 backup   5 stop backend+frontend   6 copy, journal, prisma migrate deploy, transforms, verification
-#   7 TRUST_PROXY_HOPS written out, a backup of the copy   8 Redis flushed
-#   9 swap of the databases, origin and ref switched, images built, stack up, /health waited for
+#   1 checks (names local edits of the checkout)   2 images of this fork: the migration image AND the backend and
+#   frontend of the stack, built while the old panel still runs   3 pre-check (stops here on a blocking finding)
+#   4 backup (database, and the local edits of the checkout as fork-local-changes-<time>.patch)
+#   5 stop backend+frontend (the downtime starts)   6 copy, journal, prisma migrate deploy, transforms, verification
+#   7 TRUST_PROXY_HOPS and SUBSCRIPTION_XRAY_GEO_INLINE written out, a backup of the copy   8 Redis flushed
+#   9 swap of the databases, origin and ref switched, stack up WITHOUT building, /health waited for (the downtime ends)
 #   10 report and the rollback command
 # Needs: docker with compose, git, the old installation's compose file and .env.production.
 set -euo pipefail
@@ -173,6 +180,70 @@ wait_backend() {
     wait_container_healthy "$(DC ps -q backend 2>/dev/null || true)"
 }
 
+# What the old checkout holds that git would lose to the reset of step 9: edits of tracked files and files
+# git does not ignore. The move's own files are not counted.
+tree_changes() {
+    local out_rel="" line path
+    case "$OUT_DIR" in "$PANEL_DIR"/*) out_rel="${OUT_DIR#"$PANEL_DIR"/}/" ;; esac
+    git -C "$PANEL_DIR" status --porcelain --untracked-files=all 2>/dev/null | while IFS= read -r line; do
+        path="${line:3}"
+        case "$path" in .migrate-from-fork.state*) continue ;; esac
+        [[ -n "$out_rel" && "$path" == "$out_rel"* ]] && continue
+        printf '%s\n' "$line"
+    done
+}
+
+warn_tree_changes() { # warn_tree_changes: names the local edits; --run keeps them, --check only says so
+    local changes n
+    changes="$(tree_changes)"
+    [[ -n "$changes" ]] || return 0
+    n="$(wc -l <<<"$changes")"
+    log_warn "  the checkout $PANEL_DIR has ${n} local change(s) (edits of tracked files, files git does not ignore):"
+    head -n 20 <<<"$changes" | sed 's/^/      /' >&2
+    [[ $n -le 20 ]] || log_warn "      ... and $((n - 20)) more"
+    if [[ "$MODE" == run ]]; then
+        log_warn "  the reset to this fork in step 9 discards the edits of tracked files; step 4 saves them as a patch first"
+    else
+        log_warn "  --run saves them (git diff --binary) in $OUT_DIR before the checkout is reset to this fork"
+    fi
+}
+
+save_tree_changes() { # save_tree_changes: the patch and the list of untracked files, in the backup directory
+    LOCAL_PATCH=""
+    [[ -n "$(tree_changes)" ]] || return 0
+    local patch="$OUT_DIR/fork-local-changes-${TS}.patch" list="$OUT_DIR/fork-local-changes-${TS}.untracked.txt"
+    (umask 077; git -C "$PANEL_DIR" diff --binary HEAD >"$patch")
+    (umask 077; git -C "$PANEL_DIR" ls-files --others --exclude-standard >"$list")
+    [[ -s "$patch" ]] || rm -f "$patch"
+    [[ -s "$list" ]] || rm -f "$list"
+    LOCAL_PATCH="$patch"
+    [[ -f "$patch" ]] && log_info "  local edits saved: $patch (put them back with: git -C $PANEL_DIR apply $patch)"
+    [[ -f "$list" ]] && log_info "  files git does not track (left where they are, but a file this fork also has is overwritten): $list"
+    return 0
+}
+
+tag_old_images() { # the images the old stack runs, under :pre-fork, BEFORE the build can move :latest
+    OLD_BACKEND_IMAGE="$(docker inspect -f '{{.Image}}' "$BACKEND_CONTAINER" 2>/dev/null || true)"
+    OLD_FRONTEND_IMAGE="$(docker inspect -f '{{.Image}}' "$FRONTEND_CONTAINER" 2>/dev/null || true)"
+    [[ -n "$OLD_BACKEND_IMAGE" ]] && docker tag "$OLD_BACKEND_IMAGE" iceslab-backend:pre-fork
+    [[ -n "$OLD_FRONTEND_IMAGE" ]] && docker tag "$OLD_FRONTEND_IMAGE" iceslab-frontend:pre-fork
+    return 0
+}
+
+# The images the stack starts from, built from the checkout this script runs in while the old panel still
+# serves. BUILT_SHA is the commit they were built from, empty when the tree is not a clean commit: step 9 builds
+# again (and says so) when the checkout it switches to is another one.
+build_stack_images() {
+    BUILT_SHA=""
+    if [[ -n "${ICESLAB_AFTER_SWAP:-}" ]]; then
+        log_info "  ICESLAB_AFTER_SWAP is set: the hook builds the stack, nothing is built here"
+        return 0
+    fi
+    [[ -z "$(git -C "$NEW_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]] && BUILT_SHA="$(git -C "$NEW_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    log_info "  building backend and frontend of the stack from $NEW_ROOT (${BUILT_SHA:0:8}${BUILT_SHA:+, }the old panel keeps serving meanwhile)"
+    retry 3 docker compose -f "$NEW_ROOT/docker-compose.prod.yml" --env-file "$ENV_FILE" build backend frontend
+}
+
 # ───── --check ─────
 do_check() {
     STEP_TOTAL=3
@@ -184,6 +255,7 @@ do_check() {
     if [[ "$sha" != "$OLD_COMMIT"* ]]; then
         log_warn "  the checkout is at ${sha}, not ${OLD_COMMIT}: the pre-check below decides by what the database holds"
     fi
+    warn_tree_changes
     step_done
 
     step 2 "image of this fork ($(git -C "$NEW_ROOT" rev-parse --short HEAD 2>/dev/null || echo no-git))"
@@ -242,10 +314,13 @@ do_run() {
     OLD_BRANCH="$(git -C "$PANEL_DIR" symbolic-ref --short -q HEAD || true)"
     OLD_ORIGIN="$(git -C "$PANEL_DIR" remote get-url origin 2>/dev/null || echo unknown)"
     log_info "  old checkout ${OLD_SHA:0:8} (${OLD_BRANCH:-detached}), origin ${OLD_ORIGIN}; effective TRUST_PROXY_HOPS=${HOPS}"
+    warn_tree_changes
     step_done
 
-    step 2 "image of this fork"
+    step 2 "images of this fork (the migration image; backend and frontend of the stack)"
     build_image
+    tag_old_images
+    build_stack_images
     step_done
 
     step 3 "pre-check"
@@ -262,17 +337,15 @@ do_run() {
         [[ "$typed" == "$LOSS_SENTENCE" ]] || { log_err "not confirmed; nothing was changed"; exit 1; }
     fi
     step_done
-    confirm "The panel will be stopped for the length of the move (copy, ~54 migrations, transforms). Go on?" || { log_err "stopped; nothing was changed"; exit 1; }
+    confirm "The panel will be stopped for the length of the move (copy, ~54 migrations, transforms; the images are built already). Go on?" || { log_err "stopped; nothing was changed"; exit 1; }
 
     step 4 "backup of the old database"
     backup_with_db "$(env_value POSTGRES_DB)" "before"
+    save_tree_changes
     step_done
 
-    step 5 "stop backend and frontend"
-    OLD_BACKEND_IMAGE="$(docker inspect -f '{{.Image}}' "$BACKEND_CONTAINER" 2>/dev/null || true)"
-    OLD_FRONTEND_IMAGE="$(docker inspect -f '{{.Image}}' "$FRONTEND_CONTAINER" 2>/dev/null || true)"
-    [[ -n "$OLD_BACKEND_IMAGE" ]] && docker tag "$OLD_BACKEND_IMAGE" iceslab-backend:pre-fork
-    [[ -n "$OLD_FRONTEND_IMAGE" ]] && docker tag "$OLD_FRONTEND_IMAGE" iceslab-frontend:pre-fork
+    step 5 "stop backend and frontend (the downtime starts here; nothing is built from now on)"
+    STOPPED_AT=$SECONDS
     DC stop backend frontend
     step_done
 
@@ -281,7 +354,10 @@ do_run() {
     cli migrate --out "/out/migrate-from-fork-${TS}.json" ${loss_flag[@]+"${loss_flag[@]}"} || rc=$?
     if [[ $rc -ne 0 ]]; then
         log_err "the move failed on the copy (exit $rc, report $OUT_DIR/migrate-from-fork-${TS}.json). The old database is untouched; bringing the old panel back up."
-        DC up -d backend frontend || true
+        # the build of step 2 moved :latest to this fork's images; the old panel starts from its own
+        [[ -n "$OLD_BACKEND_IMAGE" ]] && docker tag "$OLD_BACKEND_IMAGE" iceslab-backend:latest
+        [[ -n "$OLD_FRONTEND_IMAGE" ]] && docker tag "$OLD_FRONTEND_IMAGE" iceslab-frontend:latest
+        DC up -d --no-build backend frontend || true
         exit 1
     fi
     step_done
@@ -292,6 +368,16 @@ do_run() {
         printf '\n# written by migrate-from-fork.sh: the value the old panel ran with (the new default is 2)\nTRUST_PROXY_HOPS=%s\n' "$HOPS" >>"$ENV_FILE"
         log_info "  TRUST_PROXY_HOPS=${HOPS} written to $(basename "$ENV_FILE")"
     fi
+    # The old fork inlined the geo lists into xray-json whenever a geo build was
+    # cached; here that is SUBSCRIPTION_XRAY_GEO_INLINE, off by default. Happ and
+    # INCY trim their geo files to the tags of their own profile, so a geosite:
+    # the document names and the client lacks stops the core: the moved panel
+    # keeps inlining. A value the env file has is the operator's (m21.3).
+    if ! grep -qE '^SUBSCRIPTION_XRAY_GEO_INLINE=' "$ENV_FILE"; then
+        [[ -e "${ENV_FILE}.bak.${TS}" ]] || cp -p "$ENV_FILE" "${ENV_FILE}.bak.${TS}"
+        printf '\n# written by migrate-from-fork.sh: the old fork inlined the geo lists into xray-json (Happ and INCY trim their geo files)\nSUBSCRIPTION_XRAY_GEO_INLINE=true\n' >>"$ENV_FILE"
+        log_info "  SUBSCRIPTION_XRAY_GEO_INLINE=true written to $(basename "$ENV_FILE")"
+    fi
     backup_with_db "$(env_value POSTGRES_DB)_migrating" "migrated"
     step_done
 
@@ -299,11 +385,11 @@ do_run() {
     docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL >/dev/null
     step_done
 
-    step 9 "swap, switch the checkout to this fork, build, start"
+    step 9 "swap, switch the checkout to this fork, start"
     cli swap
     {
-        printf 'OLD_SHA=%s\nOLD_BRANCH=%s\nOLD_ORIGIN=%s\nOLD_BACKEND_IMAGE=%s\nOLD_FRONTEND_IMAGE=%s\nMOVED_AT=%s\nREPORT=%s\n' \
-            "$OLD_SHA" "$OLD_BRANCH" "$OLD_ORIGIN" "$OLD_BACKEND_IMAGE" "$OLD_FRONTEND_IMAGE" "$TS" "$OUT_DIR/migrate-from-fork-${TS}.json"
+        printf 'OLD_SHA=%s\nOLD_BRANCH=%s\nOLD_ORIGIN=%s\nOLD_BACKEND_IMAGE=%s\nOLD_FRONTEND_IMAGE=%s\nMOVED_AT=%s\nREPORT=%s\nLOCAL_CHANGES_PATCH=%s\n' \
+            "$OLD_SHA" "$OLD_BRANCH" "$OLD_ORIGIN" "$OLD_BACKEND_IMAGE" "$OLD_FRONTEND_IMAGE" "$TS" "$OUT_DIR/migrate-from-fork-${TS}.json" "$LOCAL_PATCH"
     } >"$STATE_FILE"
     if [[ -n "${ICESLAB_AFTER_SWAP:-}" ]]; then
         log_info "  ICESLAB_AFTER_SWAP: $ICESLAB_AFTER_SWAP"
@@ -314,8 +400,13 @@ do_run() {
             git remote set-url origin "$NEW_REPO"
             ICESLAB_REF="$NEW_REF" FORCE_RESET=1 git_sync_to_ref
             log_info "  checkout now ${SYNC_TARGET} ${SHA_AFTER}"
-            retry 3 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build backend frontend
-            docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d
+            if [[ -n "$BUILT_SHA" && "$(git rev-parse HEAD)" == "$BUILT_SHA" ]]; then
+                log_info "  the images built in step 2 are of this commit; starting them"
+            else
+                log_warn "  the checkout is not the commit the images of step 2 were built from (--ref ${NEW_REF}?): building now, the panel stays down meanwhile"
+                retry 3 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build backend frontend
+            fi
+            docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-build
         )
     fi
     if ! wait_backend; then
@@ -326,7 +417,8 @@ do_run() {
     step_done
 
     step 10 "done"
-    log_ok "moved in $(elapsed_total). Report: $OUT_DIR/migrate-from-fork-${TS}.json"
+    log_ok "moved in $(elapsed_total); the panel was down for $(fmt_duration $((SECONDS - STOPPED_AT))) (stop to healthy). Report: $OUT_DIR/migrate-from-fork-${TS}.json"
+    [[ -z "$LOCAL_PATCH" ]] || log_info "  local edits of the old checkout: $LOCAL_PATCH (git -C $PANEL_DIR apply <file> puts them back)"
     log_info "  not converted egress policies (if any): $OUT_DIR/egress-policies-not-converted.json"
     log_info "  the old database is kept as <db>_pre_fork; images iceslab-backend:pre-fork and iceslab-frontend:pre-fork too"
     log_info "  next: reinstall the agent of every node with the command from the panel (Refresh bootstrap), see docs/migrate-from-fork.md"

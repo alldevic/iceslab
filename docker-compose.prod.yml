@@ -99,12 +99,18 @@ services:
     image: iceslab-backend:latest
     container_name: iceslab-prod-backend
     logging: *default-logging
-    # Heap is already capped at 512m via NODE_OPTIONS below; this leaves headroom
+    # Heap is capped via BACKEND_NODE_OPTIONS below; this leaves headroom
     # for non-heap RSS (native modules, buffers). If the backend is OOM-killed
     # under normal load, raise this (and consider the heap cap together).
-    mem_limit: 768m
+    # Both are .env.production values (defaults 768m / 512 MB heap): a panel with
+    # GEO_SELF_HOST=true parses the whole geosite/geoip source and needs a bigger
+    # pair, e.g. BACKEND_MEM_LIMIT=1536m with --max-old-space-size=1024.
+    mem_limit: ${BACKEND_MEM_LIMIT:-768m}
     environment:
       NODE_ENV: production
+      # Overrides the image's own ENV (--max-old-space-size=512), which is
+      # otherwise unreachable from compose. Keep it below mem_limit.
+      NODE_OPTIONS: ${BACKEND_NODE_OPTIONS:---max-old-space-size=512}
       APP_HOST: 0.0.0.0
       APP_PORT: "3000"
       DATABASE_URL: ${DATABASE_URL}

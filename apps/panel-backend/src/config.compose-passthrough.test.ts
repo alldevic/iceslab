@@ -109,3 +109,19 @@ describe('the fork switches are passed through by both compose files', () => {
     for (const k of keys) expect(src, k).toMatch(new RegExp(`^\\s+${k}: \\$\\{${k}:-`, 'm'));
   });
 });
+
+// 21.2 A: the backend's memory limit and heap cap are .env.production values in
+// both compose files, with the base's former fixed numbers as the defaults.
+describe('the backend memory limit comes from the env', () => {
+  it.each(['docker-compose.prod.yml', 'docker-compose.ghcr.yml'])('%s', (file) => {
+    const src = readFileSync(resolve(repoRoot, file), 'utf8');
+    expect(src).toMatch(/^\s+mem_limit: \$\{BACKEND_MEM_LIMIT:-768m\}\s*$/m);
+    expect(src).toMatch(/^\s+NODE_OPTIONS: \$\{BACKEND_NODE_OPTIONS:---max-old-space-size=512\}\s*$/m);
+  });
+
+  it('.env.production.example documents both keys', () => {
+    const src = readFileSync(resolve(repoRoot, '.env.production.example'), 'utf8');
+    expect(src).toMatch(/^# BACKEND_MEM_LIMIT=768m$/m);
+    expect(src).toMatch(/^# BACKEND_NODE_OPTIONS=--max-old-space-size=512$/m);
+  });
+});

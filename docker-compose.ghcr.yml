@@ -91,9 +91,13 @@ services:
     image: ghcr.io/alldevic/iceslab-backend:${ICESLAB_IMAGE_TAG:-main}
     container_name: iceslab-prod-backend
     logging: *default-logging
-    mem_limit: 768m
+    # Heap is capped via BACKEND_NODE_OPTIONS; mem_limit leaves headroom for
+    # non-heap RSS. Both are .env.production values (see docker-compose.prod.yml).
+    mem_limit: ${BACKEND_MEM_LIMIT:-768m}
     environment:
       NODE_ENV: production
+      # Overrides the image's own ENV (--max-old-space-size=512). Keep it below mem_limit.
+      NODE_OPTIONS: ${BACKEND_NODE_OPTIONS:---max-old-space-size=512}
       APP_HOST: 0.0.0.0
       APP_PORT: "3000"
       DATABASE_URL: ${DATABASE_URL}

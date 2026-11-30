@@ -13,6 +13,7 @@ import { lossStep } from './transforms/loss.js';
 import {
   dropOldColumnsStep,
   hwidTrimStep,
+  nodeEnginesStep,
   profileEngineStep,
   relabelWireguardForDeploy,
   relabelWireguardRestore,
@@ -140,6 +141,7 @@ export async function runMigration(opts: MigrateOptions): Promise<{ report: Repo
     try {
       await inTx(t, report, 'wireguard-label-after', () => relabelWireguardRestore(t, report));
       await inTx(t, report, 'profile-engine', () => profileEngineStep(t, report));
+      await inTx(t, report, 'node-engines', () => nodeEnginesStep(t, report));
       await inTx(t, report, 'egress-policies', async () => {
         notConverted = await convertEgressPolicies(t, report);
       });

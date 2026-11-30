@@ -139,6 +139,12 @@ describe('the move of the filled installation', () => {
     const db = await dbs.copy('filled');
     state.source = db.name;
     state.url = db.url;
+    // An s1-like node (20.3 stand): xray by its label, with an AmneziaWG, a plain WireGuard, an mtg and an mtproxy profile bound to it.
+    await q(db.url, `INSERT INTO nodes (id, name, address, country_code, status, heartbeat_secret, protocol, singbox_engine, updated_at) VALUES ('c0000000-0000-4000-8000-0000000000a1', 's1-like', '198.51.100.9', 'RU', 'online', '\\x5102030405060708090a0b0c0d0e0f10', 'xray', false, now())`);
+    await q(
+      db.url,
+      `INSERT INTO profile_node_bindings (id, profile_id, node_id, port, enabled) SELECT gen_random_uuid(), p.id, 'c0000000-0000-4000-8000-0000000000a1', 9000 + row_number() OVER (ORDER BY p.name), true FROM profiles p WHERE p.name IN ('reality', 'awg', 'wg', 'mtg', 'mtproxy')`,
+    );
     sums = await withClient(db.url, (c) => checksums(c));
     counts = await withClient(db.url, (c) => rowCounts(c));
     numericIds = await q(db.url, `SELECT username, numeric_id, subscription_token, short_id, xray_uuid FROM users ORDER BY username`);
@@ -249,6 +255,43 @@ describe('the move of the filled installation', () => {
     expect((await q(target(), `SELECT 1 FROM information_schema.tables WHERE table_name = 'fork_migration_wg_profiles'`)).length).toBe(0);
   });
 
+  it('adds the engines of the bindings to the intended engines of each node, in the order the API writes them', async () => {
+    const r = await q<{ name: string; intended_engines: string[]; singbox_engine: boolean; protocol: string }>(
+      target(),
+      `SELECT name, intended_engines, singbox_engine, protocol FROM nodes WHERE deleted_at IS NULL ORDER BY name`,
+    );
+    const by = Object.fromEntries(r.map((n) => [n.name, n]));
+    expect(by['s1-like']!.intended_engines).toEqual(['xray', 'amneziawg', 'mtproto', 'mtprotoproxy', 'wireguard']);
+    expect(by['entry-ru']!.intended_engines).toEqual(['xray', 'amneziawg']);
+    expect(by['exit-de']!.intended_engines).toEqual(['xray', 'mieru', 'mtproto', 'wireguard']);
+    expect(by['mid-fi']!.intended_engines).toEqual(['xray', 'mtprotoproxy']);
+    // a hysteria node with a tuic binding: the migration's own backfill (hysteria + sing-box) stays, nothing is added twice
+    expect(by['exit-nl']!.intended_engines).toEqual(['hysteria', 'singbox']);
+    expect(by['exit-nl']!.singbox_engine).toBe(true);
+    // the label is not touched (the verification hashes it)
+    expect(by['s1-like']!.protocol).toBe('xray');
+    const step = state.report!.report.steps.find((x) => x.step === 'node-engines')!;
+    expect(step.status).toBe('done');
+    expect(state.report!.report.info.map((i) => i.code)).toContain('node-engines');
+  });
+
+  it('gives the Install command of a moved node all its engines', async () => {
+    const [node] = await q<{ intended_engines: string[]; protocol: string; singbox_engine: boolean }>(
+      target(),
+      `SELECT intended_engines, protocol, singbox_engine FROM nodes WHERE name = 's1-like'`,
+    );
+    const { intendedEngines } = await import('../../src/modules/nodes/node-engines.js');
+    const { panelInstallCommand } = await import('../../src/modules/nodes/nodes.service.js');
+    const cmd = panelInstallCommand({
+      panelUrl: 'https://p',
+      token: 't',
+      engines: intendedEngines({ intendedEngines: node!.intended_engines, protocol: node!.protocol, singboxEngine: node!.singbox_engine }),
+      panelIp: '198.51.100.7',
+      acmeEmail: '',
+    });
+    expect(cmd).toContain('--engines xray,amneziawg,mtproto,mtprotoproxy,wireguard');
+  });
+
   it('cuts the user agent to 512 and keeps the unique WireGuard key', async () => {
     const lens = await q<{ m: number }>(target(), `SELECT max(length(user_agent)) AS m FROM hwid_user_devices`);
     expect(lens[0]!.m).toBe(512);
@@ -260,7 +303,7 @@ describe('the move of the filled installation', () => {
   it('is read by the schemas of the new panel: profiles, bindings, hosts, settings, rules, hardening', async () => {
     const r = await withClient(target(), (c) => checkStoredContent(c));
     expect(r.problems).toEqual([]);
-    expect(r.checked).toMatchObject({ profiles: 10, bindings: 11, hosts: 2 });
+    expect(r.checked).toMatchObject({ profiles: 10, bindings: 16, hosts: 2 });
     // what the schema drops silently is still listed: the Hysteria pin
     expect(r.strippedKeys).toEqual([{ profile: 'hy2', protocol: 'hysteria', keys: ['pinnedPeerCertSha256'] }]);
   });

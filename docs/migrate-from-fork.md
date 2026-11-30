@@ -20,9 +20,19 @@ traffic history, the admin account and its 2FA, API tokens, the node trust
   refuses anything else with a sentence saying so.
 - Free space on the Postgres volume of at least twice the database (the copy),
   plus room for the backups in `<panel>/backups`.
-- A window of downtime for the panel (copy, 54 migrations, transforms:
-  seconds to a few minutes for a normal panel). Nodes keep their config and
-  users stay connected meanwhile.
+- A window of downtime for the panel: from the stop of backend and frontend
+  (step 5 below) to the moment `/health` answers. The images are built BEFORE
+  the stop (step 2), so the window holds no build: the copy of the database,
+  54 migrations, the transforms and the verification (they grow with the size of
+  the database; the 20.3 stand, a small synthetic one, took seconds), the swap
+  and the start of the containers. The script prints the measured window at the
+  end ("the panel was down for ..."). Measure it on a copy first if it matters
+  (below). The build itself runs while the old panel still serves, and needs
+  memory and disk of its own (a few GB free, a minute or several on a small
+  host). Nodes keep their config and users stay connected meanwhile.
+- Local edits in the old checkout are named by `--check` and `--run` (below):
+  the move resets the checkout to this fork, so edits of tracked files would be
+  gone. `--run` saves them first and goes on; it does not refuse.
 - `JWT_SECRET` in `.env.production` is **not changed**: it signs sessions and
   seeds the entry nodes subscribers were given.
 - Read "What is lost", especially for profiles that use post-quantum REALITY or
@@ -43,28 +53,64 @@ scripts/ops/migrate-from-fork.sh --run   --panel-dir /opt/iceslab    # the move
 the defaults are this fork's repository and `omega`. The menu entry is
 `scripts/iceslab.sh migrate-from-fork --check`.)
 
-`--check` builds the image of this fork, runs the pre-check inside it and writes
+`--check` builds the migration image of this fork (or takes a ready one,
+`ICESLAB_MIGRATE_IMAGE`, below), runs the pre-check inside it and writes
 `<panel>/backups/fork-migration/pre-check-<time>.json` with `blocking`,
 `warnings` and `info`. `--run` does the same first and stops on any `blocking`.
 Then:
 
-1. backup of the old database (`iceslab-backup.sh`), old images tagged `:pre-fork`;
-2. backend and frontend stopped (Postgres and Redis stay);
-3. **on a copy of the database** (`<db>_migrating`): the 7 migrations of this
+1. checks, and the local edits of the old checkout named (see "Local edits in the old checkout");
+2. images built: the migration image, and the backend and frontend images of
+   the stack from the checkout you run the script in; the old images are tagged
+   `:pre-fork` first. The old panel serves meanwhile;
+3. the pre-check, which stops on any `blocking`;
+4. backup of the old database (`iceslab-backup.sh`) and of the local edits of the checkout;
+5. backend and frontend stopped (Postgres and Redis stay): **the downtime starts**;
+6. **on a copy of the database** (`<db>_migrating`): the 7 migrations of this
    fork whose effect the old database already has are marked applied, the 15
    names only the old fork has leave the journal, `prisma migrate deploy` applies
    the other 48 + 6, then the transforms below, then the verification (the
    schema equals this fork's, the journal is exactly this fork's, no row of a
    common table is lost, the checksums of secrets are equal);
-4. `TRUST_PROXY_HOPS` is written into `.env.production` with the value the old
+7. `TRUST_PROXY_HOPS` is written into `.env.production` with the value the old
    panel ran with (the default here is 2, the old one was 1, and a wrong value
-   is a security problem), a backup of the copy;
-5. Redis is flushed (queues and counters only; nothing of yours is in it);
-6. the databases are renamed: the old one stays as `<db>_pre_fork`; the
-   checkout's `origin` and branch are switched, images built, stack up, `/health` awaited.
+   is a security problem), and `SUBSCRIPTION_XRAY_GEO_INLINE=true` (the old fork
+   always inlined the geo lists into xray-json; Happ and INCY trim their geo
+   files, and without it their core does not start), unless the file has them;
+   a backup of the copy;
+8. Redis is flushed (queues and counters only; nothing of yours is in it);
+9. the databases are renamed: the old one stays as `<db>_pre_fork`; the
+   checkout's `origin` and branch are switched, the stack is started from the
+   images of step 2 with `up --no-build`, `/health` awaited: **the downtime ends**.
+   If the checkout lands on another commit than the one the images were built
+   from (`--ref` names something else than the checkout you run in, or that
+   checkout has uncommitted changes), the script says so and builds again at
+   this point: the downtime then holds that build;
+10. the report and the rollback command.
 
 The report is `migrate-from-fork-<time>.json`. Then reinstall the agent of
 **every node** right away (below).
+
+## Local edits in the old checkout
+
+Step 9 resets the installation's checkout to this fork (`FORCE_RESET`), which
+discards edits of tracked files. If `git status` of the old checkout shows any
+edits or files git does not ignore, `--check` and `--run` list them in step 1
+as a warning (they do not refuse). `--run` saves them in step 4, before the
+reset, in the backup directory (`<panel>/backups/fork-migration`, or `--out`):
+
+- `fork-local-changes-<time>.patch`: `git diff --binary HEAD` of the old
+  checkout. Put the edits back on the old tree with `git -C <panel> apply <file>`
+  (after `--rollback`), or look them over and apply what still makes sense on
+  this fork's tree;
+- `fork-local-changes-<time>.untracked.txt`: the files git does not track (and
+  does not ignore). They stay where they are; a file this fork also has is
+  overwritten by the switch of the checkout, so copy such a file away first.
+
+The patch's name is also in the last lines of the run's output and in
+`.migrate-from-fork.state` (`LOCAL_CHANGES_PATCH`). No patch file means the
+checkout was clean. Files in `.gitignore` (`.env.production`, `backups/`) are
+not counted and not touched.
 
 ## What the transforms do
 
@@ -74,6 +120,7 @@ The report is `migrate-from-fork-<time>.json`. Then reinstall the agent of
 | egress-policies | the egress policy of a **node** becomes a node policy `fork-<node>`; the policy of a **cascade member** only when the node is in exactly one position and has no policy of its own; rules the old compiler dropped anyway (zapret2, link-out on a node, WARP without WARP) are dropped with a reason. Everything else is written in full to `egress-policies-not-converted.json`: move it by hand |
 | geo | geo sources with their own URLs become url sets (`<name>-site`, `<name>-ip`); the default runetfreedom source is not carried (the built-in sets are its place); categories become the composite sets `geo-custom` (domains) and `geo-custom-ip` (addresses) with the same names, lower-cased; `ext:geo-custom.dat:X` in stored rules becomes `ext:geo-custom:x`. **Nothing is rolled out to nodes**: do it from the geo screen when the sets are built |
 | profile-engine | `engine = 'mtproto'` (an explicit mtg) becomes the native core: the same behaviour |
+| node-engines | the engines a node is installed with (`intended_engines`, which its "Install command" passes as `--engines`) become the union of what the migration of this fork derives from the node's old label and the engine of every profile bound to the node (the profile's own `engine`, else the core of its protocol: AmneziaWG, plain WireGuard, MTProto, mtprotoproxy, Hysteria, sing-box protocols, Mieru, Naive). Without it a node that carried AmneziaWG, WireGuard and MTProto beside xray would get a command with `--engines xray` only. The node's label is not touched; the new agent's first report rewrites the set from what is on the machine. The nodes changed are in the report (`node-engines`) |
 | hwid-trim | device user agents longer than 512 characters are cut (count in the report) |
 | wg-unique | `wg_devices.public_key` becomes unique (a repeated key is a blocking finding) |
 | drop-old-columns | `nodes.egress_tune`, `port_hopping_start/_end`, `cascade_position_nodes.egress_policy` go, their values first into the report |
@@ -106,6 +153,14 @@ panel: node, "Refresh bootstrap", run the command it shows on the node **with
 terminal). Then check the version in `/healthz`, a push of the config, and that
 port hopping is back in the subscription.
 
+`--reset` runs the installer over the node afresh and writes the agent's
+environment file (`/etc/iceslab-node/env`) from the panel's payload. What you
+once put into that file by hand is **not kept**: settings such as `MTG_*` and
+`MTPROTOPROXY_*` (their own config paths, versions, secrets) have to be read
+off the node before the reinstall and entered again after it. The command the
+panel shows carries every engine of the node (`--engines`, see node-engines
+above); a node you reinstall without that flag would get the agent alone.
+
 Panel logins: the new panel does not accept the old administrator sessions (the
 token has no `jti`): log in again with the same password and 2FA code. API
 tokens keep working.
@@ -121,6 +176,55 @@ rm -f /etc/systemd/system/iceslab-node.service.d/zapret2-rw.conf /var/lib/icesla
 sed -i '/^ZAPRET2_/d' /etc/iceslab-node/env     # if the installer of this fork left it
 systemctl daemon-reload
 ```
+
+## After the move: what you do by hand
+
+The script does not do these, in this order:
+
+1. **Reinstall every node's agent**: "Refresh bootstrap", the command with
+   `--reset` (and its `--engines`, which already lists all the node's cores).
+2. **Geo sets to the nodes**: the geo screen, once the sets are built (the
+   transforms roll nothing out).
+3. **Look at what was not converted**: `egress-policies-not-converted.json`, the
+   response rules that differ from a fresh install, and the warnings of the
+   report.
+4. **Memory of the backend**: `BACKEND_MEM_LIMIT` / `BACKEND_NODE_OPTIONS` in
+   `.env.production` (the names the old fork used, so an existing file works as
+   it is); the defaults are 768m and a 512 MB heap.
+5. **The reverse proxy in front of the panel**: if a rule of your Caddy handles
+   `/rw/api/sub/...` for the shop gateway, keep it until milestone 21.3 of
+   this port is in your build.
+6. Delete the old database and images only when you are sure (below).
+
+## Checking away from the production host
+
+`--check` builds an image and reads the production database, which loads the
+host. Two ways around it, neither changes what `--run` does.
+
+**a) A ready image.** Build the image of this fork on another machine, move it
+to the panel host and tell the script to use it. `--check` then builds nothing
+(`--run` still builds the stack's backend and frontend images itself, before
+the stop):
+
+```bash
+# on the build machine, in a checkout of this fork
+docker build -f apps/panel-backend/Dockerfile -t iceslab-backend:fork-migration .
+docker save iceslab-backend:fork-migration | ssh a2 docker load
+# on the panel host
+ICESLAB_MIGRATE_IMAGE=iceslab-backend:fork-migration scripts/ops/migrate-from-fork.sh --check --panel-dir /opt/iceslab
+```
+
+`ICESLAB_MIGRATE_IMAGE` is the one switch of this kind in the script's
+environment: a ready image of this fork for the migration step, in place of the
+build (the local stand and the self-test use it too). Use an image of the same
+commit you will `--run` from.
+
+**b) A copy.** Take a backup of the production panel (`iceslab-backup.sh`), set
+the old fork (`040410ac`) up on a laptop or a VM, restore the backup there
+(`iceslab-restore.sh`), clone this fork beside it, and run
+`scripts/ops/migrate-from-fork.sh --check --panel-dir <the copy>` there. Even
+`--run` can be rehearsed on the copy, which also measures the downtime without
+touching production (the copy's hardware sets the figure, not production's).
 
 ## Rollback
 
