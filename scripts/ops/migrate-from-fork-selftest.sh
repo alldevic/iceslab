@@ -238,7 +238,7 @@ expect "--check names the local changes, refuses nothing and touches nothing" "$
 rc="$(run_script --run --yes)"
 PATCH="$(ls "$PANEL"/backups/fork-migration/fork-local-changes-*.patch 2>/dev/null | head -n 1)"
 LIST="$(ls "$PANEL"/backups/fork-migration/fork-local-changes-*.untracked.txt 2>/dev/null | head -n 1)"
-expect "--run warns, saves the patch and the list of untracked files, and goes on" "$(yn '[[ $rc == 0 && -n "$PATCH" && -n "$LIST" ]] && grep -q "+local edit" "$PATCH" && grep -qx "scratch.txt" "$LIST" && grep -q "local change" "${LOG}.out" && grep -q "^LOCAL_CHANGES_PATCH=$PATCH\$" "$PANEL/.migrate-from-fork.state"')"
+expect "--run warns, saves the patch and the list of untracked files, and goes on" "$(yn '[[ $rc == 0 && -n "$PATCH" && -n "$LIST" ]] && grep -q "+local edit" "$PATCH" && grep -qx "scratch.txt" "$LIST" && ! grep -q "fork-migration/\|pre-check" "$LIST" && grep -q "local change" "${LOG}.out" && grep -q "^LOCAL_CHANGES_PATCH=$PATCH\$" "$PANEL/.migrate-from-fork.state"')"
 expect "... the patch is saved before the reset, the reset happens, the untracked file stays, the file is named at the end" "$(yn '[[ "$(cat "$PANEL/file.txt")" == new && -f "$PANEL/scratch.txt" ]] && grep -q "local edits of the old checkout: $PATCH" "${LOG}.out"')"
 cp "$PATCH" "${WORK}/saved.patch"; rm -f "$PANEL/scratch.txt" "$PANEL/.env.local-note"; rm -rf "$PANEL/backups"
 reset_panel
@@ -246,6 +246,15 @@ reset_panel
 expect "the patch restores the edit with git apply on the old checkout" "$(yn 'grep -q "local edit" "$PANEL/file.txt"')"
 reset_panel
 rm -f "$PANEL/scratch.txt"; rm -rf "$PANEL/backups"
+# An output directory git does not ignore (the old fork's .gitignore has no backups/; m21.2 stand): the
+# move's own files in it (reports, backups, the list itself) are not "local changes" of the operator.
+echo scratch > "$PANEL/scratch.txt"
+rc="$(run_script --run --yes --out "$PANEL/mig-out")"
+LIST="$(ls "$PANEL"/mig-out/fork-local-changes-*.untracked.txt 2>/dev/null | head -n 1)"
+expect "the list of untracked files names the operator's files, not the move's own in a non-ignored output directory" \
+    "$(yn '[[ $rc == 0 && -n "$LIST" ]] && grep -qx "scratch.txt" "$LIST" && ! grep -q "^mig-out/" "$LIST"')"
+reset_panel
+rm -rf "$PANEL/scratch.txt" "$PANEL/mig-out"
 
 note "--accept-loss"
 reset_panel
@@ -274,7 +283,16 @@ export ICESLAB_COMPOSE_PROJECT=omega-stand ICESLAB_COMPOSE_OVERRIDE="${WORK}/ove
 rc="$(run_script --run --yes --env-file "${WORK}/stand.env")"
 unset ICESLAB_PG_CONTAINER ICESLAB_REDIS_CONTAINER ICESLAB_BACKEND_CONTAINER ICESLAB_FRONTEND_CONTAINER ICESLAB_COMPOSE_PROJECT ICESLAB_COMPOSE_OVERRIDE ICESLAB_AFTER_SWAP
 expect "--run works under other container names, another env file and a compose project with an override" "$(yn '[[ $rc == 0 ]] && grep -q "^compose -p omega-stand -f .*docker-compose.prod.yml -f ${WORK}/override.yml --env-file ${WORK}/stand.env stop backend frontend" "$LOG"')"
+
 expect "ICESLAB_AFTER_SWAP replaces the switch of the checkout, the build and the start" "$(yn '[[ -f "$HOOK_OUT" && -z "$(idx "compose*build*")" && "$(cat "$PANEL/file.txt")" == old ]]')"
+
+note "the same names without the hook: steps 2 and 9 build and start under them too"
+reset_panel
+export ICESLAB_COMPOSE_PROJECT=omega-stand ICESLAB_COMPOSE_OVERRIDE="${WORK}/override.yml"
+rc="$(run_script --run --yes)"
+unset ICESLAB_COMPOSE_PROJECT ICESLAB_COMPOSE_OVERRIDE
+expect "without ICESLAB_AFTER_SWAP the build and the start of the new stack carry the project and the override" \
+    "$(yn '[[ $rc == 0 ]] && grep -q "^compose -p omega-stand -f .*docker-compose.prod.yml -f ${WORK}/override.yml --env-file .* build backend frontend" "$LOG" && grep -q "^compose -p omega-stand -f .*docker-compose.prod.yml -f ${WORK}/override.yml --env-file .* up -d --no-build\$" "$LOG"')"
 rm -f "$PANEL"/.migrate-from-fork.state
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

@@ -113,10 +113,14 @@ env_value() { # env_value KEY: the value in .env.production, empty if absent
     printf '%s' "$line"
 }
 
-DC() {
-    local extra=()
+DC() { # DC args...: compose of the installation, with the project and the override of the host
+    DC_FILE "$COMPOSE_FILE" "$@"
+}
+
+DC_FILE() { # DC_FILE <compose file> args...: the same for another compose file (the new fork's, built in step 2)
+    local extra=() file="$1"; shift
     [[ -n "${ICESLAB_COMPOSE_PROJECT:-}" ]] && extra+=(-p "$ICESLAB_COMPOSE_PROJECT")
-    extra+=(-f "$COMPOSE_FILE")
+    extra+=(-f "$file")
     [[ -n "${ICESLAB_COMPOSE_OVERRIDE:-}" ]] && extra+=(-f "$ICESLAB_COMPOSE_OVERRIDE")
     docker compose "${extra[@]}" --env-file "$ENV_FILE" "$@"
 }
@@ -213,7 +217,8 @@ save_tree_changes() { # save_tree_changes: the patch and the list of untracked f
     [[ -n "$(tree_changes)" ]] || return 0
     local patch="$OUT_DIR/fork-local-changes-${TS}.patch" list="$OUT_DIR/fork-local-changes-${TS}.untracked.txt"
     (umask 077; git -C "$PANEL_DIR" diff --binary HEAD >"$patch")
-    (umask 077; git -C "$PANEL_DIR" ls-files --others --exclude-standard >"$list")
+    # The same files tree_changes names, not the move's own (the backups and reports of --check, the state).
+    (umask 077; tree_changes | sed -n 's/^?? //p' >"$list")
     [[ -s "$patch" ]] || rm -f "$patch"
     [[ -s "$list" ]] || rm -f "$list"
     LOCAL_PATCH="$patch"
@@ -241,7 +246,7 @@ build_stack_images() {
     fi
     [[ -z "$(git -C "$NEW_ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]] && BUILT_SHA="$(git -C "$NEW_ROOT" rev-parse HEAD 2>/dev/null || true)"
     log_info "  building backend and frontend of the stack from $NEW_ROOT (${BUILT_SHA:0:8}${BUILT_SHA:+, }the old panel keeps serving meanwhile)"
-    retry 3 docker compose -f "$NEW_ROOT/docker-compose.prod.yml" --env-file "$ENV_FILE" build backend frontend
+    retry 3 DC_FILE "$NEW_ROOT/docker-compose.prod.yml" build backend frontend
 }
 
 # ───── --check ─────
@@ -404,9 +409,11 @@ do_run() {
                 log_info "  the images built in step 2 are of this commit; starting them"
             else
                 log_warn "  the checkout is not the commit the images of step 2 were built from (--ref ${NEW_REF}?): building now, the panel stays down meanwhile"
-                retry 3 docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" build backend frontend
+                retry 3 DC build backend frontend
             fi
-            docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-build
+            # Through DC, as every other compose call here: the project and the override of the host
+            # (ICESLAB_COMPOSE_PROJECT / _OVERRIDE) name the stack the steps before it stopped (m21.2 stand).
+            DC up -d --no-build
         )
     fi
     if ! wait_backend; then
