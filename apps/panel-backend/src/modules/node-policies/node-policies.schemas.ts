@@ -88,7 +88,9 @@ export const PolicyRuleSchema = z
           code: 'custom',
           message:
             classifyPolicyEntry(e) === 'domain'
-              ? `"${e}" is a domain, it goes in the domain list, not the addresses`
+              ? e.trim().startsWith('ext:')
+                ? `"${e}" is a domain set, for a set of addresses write ${e.trim().replace(/^ext:/, 'ext-ip:')}`
+                : `"${e}" is a domain, it goes in the domain list, not the addresses`
               : `"${e}" is not an address matcher (geoip:, ext-ip:, an IP address or a CIDR)`,
           path: ['match', 'ip', i],
         });

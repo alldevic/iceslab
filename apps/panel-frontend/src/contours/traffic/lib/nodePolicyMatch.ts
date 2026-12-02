@@ -22,7 +22,9 @@ const IP_PREFIXES = ['geoip:', 'ext-ip:'];
  *  Everything else is a domain matcher, including bare hostnames.
  *
  *  `ext:<name>:<tag>` (a panel geo set, phase 9) goes by the set's kind when
- *  the set is known: a geoip set among the domains is a 400 GEO_REF_KIND. */
+ *  the set is known: a geoip set is an address list, written `ext-ip:<name>:<tag>`
+ *  (the server refuses a bare `ext:` among the addresses, it means a domain set),
+ *  so `parseTokens` rewrites the prefix on the way into `ip`. */
 export function isAddressToken(token: string, extKinds?: ReadonlyMap<string, GeoSetKind>): boolean {
   if (extKinds && extTokenKind(token, extKinds) === 'geoip') return true;
   const t = token.trim().toLowerCase();
@@ -58,7 +60,7 @@ export function parseTokens(
   return {
     ...base,
     domain: tokens.filter((t) => !isAddressToken(t, extKinds)),
-    ip: tokens.filter((t) => isAddressToken(t, extKinds)),
+    ip: tokens.filter((t) => isAddressToken(t, extKinds)).map((t) => t.replace(/^ext:/, 'ext-ip:')),
   };
 }
 

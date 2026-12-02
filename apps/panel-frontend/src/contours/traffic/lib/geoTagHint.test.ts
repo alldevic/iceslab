@@ -42,7 +42,7 @@ describe('ext-набор по виду при разборе строки пра
     expect(extTokenKind('ext:corp-ip:office', kinds)).toBe('geoip');
     expect(extTokenKind('ext:nope:x', kinds)).toBeNull();
     const m = parseTokens('ext:corp-ip:office · ext:ru-blocked:gov · ext:nope:x · geoip:ru', base, kinds);
-    expect(m.ip).toEqual(['ext:corp-ip:office', 'geoip:ru']);
+    expect(m.ip).toEqual(['ext-ip:corp-ip:office', 'geoip:ru']);
     expect(m.domain).toEqual(['ext:ru-blocked:gov', 'ext:nope:x']);
   });
 
