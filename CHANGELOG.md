@@ -92,6 +92,16 @@ All notable changes to Iceslab are documented here. Format loosely follows
 
 ### Fixed
 
+- **A node policy no longer slows every connection by name** (milestone 22.7).
+  The core's own DNS lookups (the servers of the `dns` section, 1.1.1.1 and
+  8.8.8.8) went through routing and into the node policy: a catch-all `block`
+  rule held each server for 4 s, twice a name, so every connection by name took
+  about 16 s. On a node with a policy and outside a cascade the core now
+  resolves directly. On a cascade entry or exit the lookups still follow the
+  node's routing (an entry resolves through the cascade, as before); there, if
+  a policy rule catches those addresses (`block`, WARP), put
+  `ip [1.1.1.1, 8.8.8.8] -> direct` as its first rule.
+
 - **Restore brings the panel up from the current build** (`iceslab-restore.sh`).
   Step 5 ran `docker compose start backend frontend`, which started whatever
   containers were left, of any build (a newer build over the restored older
