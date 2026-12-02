@@ -9,7 +9,7 @@ import type { RuleSetJson } from './geo-dat.js';
  * A sing-box rule-set source as the `.srs` a client loads (milestone 10.5):
  * `sing-box rule-set compile` run on the panel, in a directory of its own that
  * is removed afterwards, with a time limit and a kill at the limit. The input is
- * what geositeRuleSet / geoipRuleSet already build from a set's category.
+ * what geositeRuleSet / geoipRuleSet (or their JSON bytes) already build from a set's category.
  */
 export const SRS_COMPILE_TIMEOUT_MS = 60_000;
 
@@ -37,7 +37,7 @@ export interface CompileOpts {
   timeoutMs?: number;
 }
 
-export async function compileSrs(rules: RuleSetJson, opts: CompileOpts = {}): Promise<Buffer> {
+export async function compileSrs(rules: RuleSetJson | Buffer, opts: CompileOpts = {}): Promise<Buffer> {
   const bin = opts.bin ?? singboxBinary();
   if (!singboxAvailable(bin)) throw new SingboxMissingError(bin);
   const timeout = opts.timeoutMs ?? SRS_COMPILE_TIMEOUT_MS;
@@ -45,7 +45,8 @@ export async function compileSrs(rules: RuleSetJson, opts: CompileOpts = {}): Pr
   try {
     const src = join(dir, 'rules.json');
     const out = join(dir, 'rules.srs');
-    await writeFile(src, JSON.stringify(rules));
+    // Already JSON bytes for a big tag (geositeRuleSetBytes), written as they are.
+    await writeFile(src, Buffer.isBuffer(rules) ? rules : JSON.stringify(rules));
     await new Promise<void>((resolve, reject) => {
       // killSignal SIGKILL: at the limit the process is gone, not asked to leave.
       execFile(bin, ['rule-set', 'compile', '-o', out, src], { timeout, killSignal: 'SIGKILL', cwd: dir }, (err, _stdout, stderr) => {

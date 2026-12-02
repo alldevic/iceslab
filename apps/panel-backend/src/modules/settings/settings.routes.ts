@@ -116,6 +116,9 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *   - `wgShowUnusedTunnels` (boolean)             - list never-used wg tunnels among the
  *                                                   devices of the Remnawave-compatible
  *                                                   API. Default false.
+ *   - `panelTimezone` (IANA name)                 - the clock a time window is read by
+ *                                                   (the automatic geo rollout, 22.4).
+ *                                                   Default UTC.
  *
  * Future keys land in the same table; flip `isPublic` per key.
  */

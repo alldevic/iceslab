@@ -14,6 +14,8 @@ import { pollNodeStats } from '../stats/stats.cron.js';
 import { ADMIN_AUDIT_RETENTION_DAYS } from '@iceslab/shared';
 import { DELETED_USER_RETENTION_DAYS, HWID_DEVICE_RETENTION_DAYS, pruneHistory } from '../maintenance/retention.cron.js';
 import { queueDueUrlFetches } from '../geo-sets/geo-sets.queue.js';
+import { runGeoAutoRollout } from '../geo-sets/geo-auto-rollout.js';
+import { pruneGeoVersions } from '../geo-sets/geo-retention.js';
 import { checkNodeDrawings } from '../inbounds/inbounds.queue.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import { config } from '../../config.js';
@@ -53,6 +55,8 @@ const CRON_JOBS: CronJobSpec[] = [
   { name: 'prune-history',                  pattern: '30 3 * * *' },     // 03:30 каждый день - B2 retention для append-only history-таблиц
   { name: 'alert-near-expiry',              pattern: '0 9 * * *'  },     // 09:00 каждый день - K3 near-expiry/near-cap дайджест в Telegram
   { name: 'geo-url-refresh',                pattern: '*/10 * * * *' },   // каждые 10 минут - Ф9.4: гео-наборы по URL, у которых вышел refreshHours
+  { name: 'geo-auto-rollout',              pattern: '*/10 * * * *' },   // каждые 10 минут - 22.4: автораскатка наборов с флагом внутри их окна (пояс панели считается в коде, не в cron)
+  { name: 'geo-prune-versions',            pattern: '50 3 * * *' },     // 03:50 каждый день - 22.4: старые версии гео-наборов и ничьи blob
   { name: 'node-cert-renew',                pattern: '20 * * * *' },     // каждый час в :20 - A-124: сертификат ноды за 30 дней до конца
   { name: 'node-drawing-check',             pattern: '40 * * * *' },     // каждый час в :40 - нода, чей рисунок сменился без события (новая панель, правка базы), получает пуш
   // Фасад Remnawave: user.expires_in_{72,48,24}_hours витрине. Событие 24 ч - её
@@ -167,6 +171,20 @@ export function startCronTasksWorker(): Worker {
         case 'geo-url-refresh': {
           const n = await queueDueUrlFetches();
           if (n > 0) getLogger().info(`[cron] geo-url-refresh - queued ${n} geo set fetch(es)`);
+          break;
+        }
+        case 'geo-auto-rollout': {
+          const r = await runGeoAutoRollout();
+          if (r.rolledOut.length + r.blocked.length > 0) {
+            getLogger().info(`[cron] geo-auto-rollout - rolled out ${r.rolledOut.length}, blocked by the plan ${r.blocked.length}`);
+          }
+          break;
+        }
+        case 'geo-prune-versions': {
+          const r = await pruneGeoVersions();
+          if (r.versions > 0) {
+            getLogger().info(`[cron] geo-prune-versions - deleted ${r.versions} version(s), ${r.blobs} file(s), ${r.bytes} bytes`);
+          }
           break;
         }
         case 'node-cert-renew': {

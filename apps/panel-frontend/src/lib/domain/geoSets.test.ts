@@ -126,7 +126,22 @@ describe('nodeGeoFacts: строка гео на карточке ноды', () 
         { geo: { version: null, files: [{ name: 'geosite.dat', sha256: 'OLD' }], observedAt: at }, geoIntended: intended },
         true,
       ),
-    ).toEqual({ state: 'behind', sets: ['geosite', 'ru'] });
+    ).toEqual({ state: 'behind', sets: ['geosite', 'ru'], oldAgentLarge: [] });
+  });
+
+  it('отстаёт файл крупнее 64 МиБ, которого на ноде нет: он назван (агент до 22.1 ответил 413)', () => {
+    const big: NodeGeoIntended = {
+      version: 'v',
+      files: [
+        { name: 'geosite.dat', sha256: 's1', size: 91 * 1024 * 1024, setId: 'g1', setName: 'rf-geosite', setVersion: 'x' },
+        { name: 'iceslab-ru.dat', sha256: 's2', size: 5000, setId: 'g2', setName: 'ru', setVersion: 'a1b2' },
+      ],
+    };
+    expect(nodeGeoFacts({ geo: { version: null, files: [], observedAt: at }, geoIntended: big }, true)).toEqual({
+      state: 'behind',
+      sets: ['rf-geosite', 'ru'],
+      oldAgentLarge: ['geosite.dat'],
+    });
   });
 
   it('четвёрка: geo null/есть × geoIntended null/есть', () => {

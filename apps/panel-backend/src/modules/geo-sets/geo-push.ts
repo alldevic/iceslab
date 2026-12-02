@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { NodeGeo, NodeGeoFile, NodeGeoIntended } from '@iceslab/shared';
+import { GEO_AGENT_OLD_FILE_MAX_BYTES, type NodeGeo, type NodeGeoFile, type NodeGeoIntended } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
 import { NodeRequestError, type NodeTransport } from '../nodes/nodes.transport.js';
 import { chainRuleSetFileName, collectGeoUses, nodeFileName, type GeoUseSite } from './geo-refs.js';
 import { policyViaChainByNode } from '../nodes/node-cascade-needs.js';
-import { GeoTagUnknownError, geoipRuleSet, geositeRuleSet, parseGeoDat, type GeoDatIndex } from './geo-dat.js';
+import { GeoRuleSetTooLargeError, GeoTagUnknownError, ruleSetBytes, type GeoDatIndex } from './geo-dat.js';
+import { geoFileBySha, geoRuleSetMaxBytes } from './geo-public-cache.js';
 
 /**
  * The `geo` of a push (phase 9.2, geo-contract.md sections 1, 2 and 7): which
@@ -23,6 +24,12 @@ import { GeoTagUnknownError, geoipRuleSet, geositeRuleSet, parseGeoDat, type Geo
 
 /** A label for a set of files: the first 12 hex of the sha256 of their
  *  sorted "name sha256" lines. Only a label; comparison is by file. */
+/** A file the push did not lay out, and why: the push goes on without it. */
+export interface GeoLayOutNote {
+  name: string;
+  reason: string;
+}
+
 export function geoVersionOf(files: { name: string; sha256: string }[]): string {
   const lines = files.map((f) => `${f.name} ${f.sha256}\n`).sort();
   return createHash('sha256').update(lines.join('')).digest('hex').slice(0, 12);
@@ -35,27 +42,57 @@ interface Built {
   sha256: string;
 }
 
-/** Parsed files by sha, a few at a time: the built-in geosite is 2.2 MB and
- *  every tag of one version is built from the same parse. */
-const parsed = new Map<string, { buf: Uint8Array; index: GeoDatIndex }>();
-/** Built rule-sets by (version sha, tag). Content-addressed, so never stale. */
-const built = new Map<string, Built | null>();
-const PARSED_KEEP = 4;
-const BUILT_KEEP = 512;
+/** What a rule-set is without its bytes: the sha256 and size are all the node
+ *  card and the plan need, and the bytes of a big tag are tens of megabytes. */
+type BuiltMeta = { sha256: string; size: number } | { refused: string } | null;
 
+/** The file with its index, from the one cache of geo files (geo-public-cache.ts). */
 export async function parsedVersion(
   sha256: string,
   kind: 'geosite' | 'geoip' = 'geosite',
 ): Promise<{ buf: Uint8Array; index: GeoDatIndex }> {
-  const key = `${kind}|${sha256}`;
-  const hit = parsed.get(key);
-  if (hit) return hit;
-  const blob = await prisma.geoBlob.findUniqueOrThrow({ where: { sha256 }, select: { data: true } });
-  const buf = new Uint8Array(blob.data);
-  const entry = { buf, index: parseGeoDat(buf, kind) };
-  if (parsed.size >= PARSED_KEEP) parsed.delete(parsed.keys().next().value!);
-  parsed.set(key, entry);
-  return entry;
+  const file = await geoFileBySha(sha256);
+  if (!file) throw new Error(`geo blob ${sha256} is gone`);
+  return { buf: file.buf, index: file.index(kind) };
+}
+
+/** Built rule-sets by (version sha, tag), without bytes. Content-addressed, so never stale. */
+const built = new Map<string, BuiltMeta>();
+const BUILT_KEEP = 4096;
+/** Their bytes, least recently used out first, a bounded total: a push builds
+ *  them for the node it lays out, and the next node of the same version has them. */
+const builtBytes = new Map<string, Buffer>();
+let builtBytesTotal = 0;
+const BUILT_BYTES_MAX = 64 * 1024 * 1024;
+
+function keepBytes(key: string, bytes: Buffer): void {
+  if (bytes.length > BUILT_BYTES_MAX) return;
+  builtBytes.set(key, bytes);
+  builtBytesTotal += bytes.length;
+  for (const [k, v] of builtBytes) {
+    if (builtBytesTotal <= BUILT_BYTES_MAX) break;
+    if (k === key) continue;
+    builtBytes.delete(k);
+    builtBytesTotal -= v.length;
+  }
+}
+
+/** For tests. */
+export function resetChainRuleSetCache(): void {
+  built.clear();
+  builtBytes.clear();
+  builtBytesTotal = 0;
+}
+
+async function buildRuleSet(versionSha: string, tag: string, kind: 'geosite' | 'geoip'): Promise<Built | null> {
+  const { buf, index } = await parsedVersion(versionSha, kind);
+  try {
+    const bytes = ruleSetBytes(buf, index, tag, geoRuleSetMaxBytes());
+    return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+  } catch (err) {
+    if (!(err instanceof GeoTagUnknownError)) throw err;
+    return null;
+  }
 }
 
 /**
@@ -63,27 +100,48 @@ export async function parsedVersion(
  * when the version has no such tag: the file is then not laid out, and the
  * chain config that names it fails `sing-box check` on the node in the
  * engine's words, the same as xray fails an `ext:` whose tag is gone.
+ * A tag too big for the panel's budget is refused (GeoRuleSetTooLargeError).
  */
+export async function chainRuleSetMeta(
+  versionSha: string,
+  tag: string,
+  kind: 'geosite' | 'geoip' = 'geosite',
+): Promise<BuiltMeta> {
+  const key = `${kind}|${versionSha}|${tag}`;
+  if (built.has(key)) return built.get(key)!;
+  let meta: BuiltMeta;
+  try {
+    const rs = await buildRuleSet(versionSha, tag, kind);
+    if (rs) keepBytes(key, rs.bytes);
+    meta = rs && { sha256: rs.sha256, size: rs.bytes.length };
+  } catch (err) {
+    if (!(err instanceof GeoRuleSetTooLargeError)) throw err;
+    meta = { refused: err.message };
+  }
+  if (built.size >= BUILT_KEEP) built.delete(built.keys().next().value!);
+  built.set(key, meta);
+  return meta;
+}
+
+/** The rule-set with its bytes, or null (no such tag, or refused). */
 export async function chainRuleSet(
   versionSha: string,
   tag: string,
   kind: 'geosite' | 'geoip' = 'geosite',
 ): Promise<Built | null> {
+  const meta = await chainRuleSetMeta(versionSha, tag, kind);
+  if (!meta || 'refused' in meta) return null;
   const key = `${kind}|${versionSha}|${tag}`;
-  if (built.has(key)) return built.get(key)!;
-  const { buf, index } = await parsedVersion(versionSha, kind);
-  let out: Built | null;
-  try {
-    const rs = kind === 'geoip' ? geoipRuleSet(buf, index, tag) : geositeRuleSet(buf, index, tag);
-    const bytes = Buffer.from(JSON.stringify(rs));
-    out = { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
-  } catch (err) {
-    if (!(err instanceof GeoTagUnknownError)) throw err;
-    out = null;
+  const hit = builtBytes.get(key);
+  if (hit) {
+    builtBytes.delete(key);
+    builtBytes.set(key, hit);
+    return { bytes: hit, sha256: meta.sha256 };
   }
-  if (built.size >= BUILT_KEEP) built.delete(built.keys().next().value!);
-  built.set(key, out);
-  return out;
+  const rs = await buildRuleSet(versionSha, tag, kind);
+  if (!rs) return null;
+  keepBytes(key, rs.bytes);
+  return rs;
 }
 
 /**
@@ -152,6 +210,8 @@ export async function filesOfSet(
   set: { id: string; name: string; sourceType: string; kind: string },
   v: { version: string; sha256: string; sizeBytes: number },
   chainTags: string[],
+  /** Collects the files left out because their rule-set is over the budget, in words. */
+  refusals?: GeoLayOutNote[],
 ): Promise<IntendedFile[]> {
   const base = { setId: set.id, setName: set.name, setVersion: v.version, versionSha: v.sha256 };
   const files: IntendedFile[] = [
@@ -159,12 +219,16 @@ export async function filesOfSet(
   ];
   if (set.kind !== 'geosite' && set.kind !== 'geoip') return files;
   for (const tag of chainTags) {
-    const rs = await chainRuleSet(v.sha256, tag, set.kind);
+    const rs = await chainRuleSetMeta(v.sha256, tag, set.kind);
     if (!rs) continue;
+    if ('refused' in rs) {
+      refusals?.push({ name: chainRuleSetFileName(set.name, tag), reason: rs.refused });
+      continue;
+    }
     files.push({
       name: chainRuleSetFileName(set.name, tag),
       sha256: rs.sha256,
-      size: rs.bytes.length,
+      size: rs.size,
       reader: 'chain',
       chainTag: tag,
       chainKind: set.kind,
@@ -185,7 +249,7 @@ export async function filesOfSet(
  */
 export async function nodeGeoFor(
   nodeId: string,
-  opts: { pinMissing: boolean; sites?: GeoUseSite[] },
+  opts: { pinMissing: boolean; sites?: GeoUseSite[]; refusals?: GeoLayOutNote[] },
 ): Promise<(NodeGeoIntended & { files: IntendedFile[] }) | null> {
   const sites = opts.sites ?? (await collectGeoUses());
   const names = [...new Set(sites.filter((s) => s.nodeIds.includes(nodeId)).map((s) => s.ref.set))];
@@ -221,7 +285,7 @@ export async function nodeGeoFor(
       }
     }
     if (!v) continue;
-    files.push(...(await filesOfSet(set, v, chainTags.get(set.name) ?? [])));
+    files.push(...(await filesOfSet(set, v, chainTags.get(set.name) ?? [], opts.refusals)));
   }
   files.sort((a, b) => a.name.localeCompare(b.name));
   return { version: geoVersionOf(files), files };
@@ -236,7 +300,12 @@ export async function nodeGeoFor(
  * still gets an empty `geo` when its agent knows the field: that is what
  * clears the lists it no longer needs.
  */
-export async function layOutGeo(transport: NodeTransport, nodeId: string): Promise<NodeGeo | undefined> {
+export async function layOutGeo(
+  transport: NodeTransport,
+  nodeId: string,
+  /** Collects the files that were not laid out, with the cause (the caller logs them). */
+  notes: GeoLayOutNote[] = [],
+): Promise<NodeGeo | undefined> {
   let onNode: Map<string, string>;
   try {
     const { files } = await transport.listAssets();
@@ -246,19 +315,45 @@ export async function layOutGeo(transport: NodeTransport, nodeId: string): Promi
     throw err;
   }
 
-  const intended = await nodeGeoFor(nodeId, { pinMissing: true });
+  const intended = await nodeGeoFor(nodeId, { pinMissing: true, refusals: notes });
   const files: NodeGeoFile[] = [];
   for (const f of intended?.files ?? []) {
     if (onNode.get(f.name) !== f.sha256) {
-      const bytes =
-        f.reader === 'chain'
-          ? (await chainRuleSet(f.versionSha, f.chainTag!, f.chainKind))!.bytes
-          : (await prisma.geoBlob.findUniqueOrThrow({ where: { sha256: f.sha256 }, select: { data: true } })).data;
-      await transport.putAsset(f.name, bytes, f.sha256);
+      let bytes: Uint8Array;
+      if (f.reader === 'chain') {
+        const rs = await chainRuleSet(f.versionSha, f.chainTag!, f.chainKind);
+        if (!rs) throw new Error(`rule-set ${f.name} could not be built`);
+        bytes = rs.bytes;
+      } else {
+        const file = await geoFileBySha(f.sha256);
+        if (!file) throw new Error(`geo blob ${f.sha256} is gone`);
+        bytes = file.buf;
+      }
+      try {
+        await transport.putAsset(f.name, bytes, f.sha256);
+      } catch (err) {
+        // An agent from before 22.1 takes 64 MiB a file and answers 413 above
+        // it. Only this file stays off the node, with the cause; the rest of
+        // the push goes on (the rule that names it fails on the node in the
+        // core's words, which the card now explains).
+        if (err instanceof NodeRequestError && err.status === 413) {
+          notes.push({ name: f.name, reason: agentRefusedSize(bytes.byteLength) });
+          continue;
+        }
+        throw err;
+      }
     }
     files.push({ name: f.name, sha256: f.sha256, size: f.size, reader: f.reader });
   }
   return { version: geoVersionOf(files), files };
+}
+
+/** The cause of a 413 on a geo file, in words an operator can act on. */
+export function agentRefusedSize(bytes: number): string {
+  const mb = (n: number) => `${Math.round(n / 1048576)}`;
+  return bytes > GEO_AGENT_OLD_FILE_MAX_BYTES
+    ? `the node agent is older than this panel: it takes a geo file up to ${mb(GEO_AGENT_OLD_FILE_MAX_BYTES)} MiB and this one is ${mb(bytes)} MiB; update the agent`
+    : `the node agent refused the file as too large (${mb(bytes)} MiB)`;
 }
 
 /** The node DTO's `geoIntended`: the files, without the panel's working
@@ -267,9 +362,10 @@ export function publicIntended(i: { version: string; files: IntendedFile[] } | n
   if (!i) return null;
   return {
     version: i.version,
-    files: i.files.map(({ name, sha256, reader, setId, setName, setVersion }) => ({
+    files: i.files.map(({ name, sha256, reader, setId, setName, setVersion, size }) => ({
       name,
       sha256,
+      size,
       reader,
       setId,
       setName,

@@ -32,6 +32,8 @@ function set(p: Partial<GeoSet> = {}): GeoSet {
     current,
     usedByRules: 2,
     nodes: { total: 4, behind: 1 },
+    autoRollout: false,
+    autoRolloutWindow: null,
     createdAt: '2026-09-24T09:00:00.000Z',
     updatedAt: '2026-09-24T10:00:00.000Z',
     ...p,
@@ -168,10 +170,12 @@ describe('geoRolloutFacts: окно «Разослать»', () => {
 });
 
 describe('проверки ввода до отправки', () => {
-  it('файл больше 64 МБ не уходит', () => {
+  it('файл больше потолка не уходит: умолчание 128 МиБ, иначе значение с сервера', () => {
     expect(uploadProblem(null)).toBe('none');
-    expect(uploadProblem({ size: 64 * 1024 * 1024 })).toBeNull();
-    expect(uploadProblem({ size: 64 * 1024 * 1024 + 1 })).toBe('too-large');
+    expect(uploadProblem({ size: 128 * 1024 * 1024 })).toBeNull();
+    expect(uploadProblem({ size: 128 * 1024 * 1024 + 1 })).toBe('too-large');
+    expect(uploadProblem({ size: 100 * 1024 * 1024 }, 64 * 1024 * 1024)).toBe('too-large');
+    expect(uploadProblem({ size: 150 * 1024 * 1024 }, 192 * 1024 * 1024)).toBeNull();
   });
 
   it('имя как у сервера: строчные, цифры, дефис, до 32; geosite и geoip заняты', () => {

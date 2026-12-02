@@ -42,7 +42,13 @@ export function GeoRolloutModal({ set, onClose }: { set: GeoSet | null; onClose:
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['geo-sets'] });
       qc.invalidateQueries({ queryKey: ['nodes'] });
-      notifications.show({ color: 'green', message: t('geoSets.rollout.sent', { count: r.nodes }) });
+      // Nothing to send is not a failure: a push after a policy save had already
+      // moved the pins and laid the files out (22.4).
+      notifications.show(
+        r.upToDate
+          ? { color: 'blue', message: t('geoSets.rollout.upToDate') }
+          : { color: 'green', message: t('geoSets.rollout.sent', { count: r.nodes }) },
+      );
       onClose();
     },
     onError: (err) => {

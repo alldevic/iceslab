@@ -40,6 +40,15 @@ model GeoSet {
   /// In words, when broken.
   error     String?
 
+  /// 22.4: the panel rolls a new verified version out by itself, inside the
+  /// window (HH:MM-HH:MM in the panel's time zone, may cross midnight; null =
+  /// any time), when the plan breaks nothing.
+  autoRollout       Boolean @default(false) @map("auto_rollout")
+  autoRolloutWindow String? @map("auto_rollout_window") @db.VarChar(11)
+  /// The version an automatic rollout was last blocked on and the operator was
+  /// told about: one notice per version.
+  autoRolloutNotified String? @map("auto_rollout_notified") @db.VarChar(64)
+
   /// The last verified version, what a rollout sends. A broken refresh leaves
   /// it where it was.
   currentVersionId String?         @unique @map("current_version_id") @db.Uuid

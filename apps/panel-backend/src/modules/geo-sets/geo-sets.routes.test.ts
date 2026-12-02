@@ -96,6 +96,11 @@ async function policy(name: string, domains: string[], ips: string[] = []) {
 }
 
 describe('the list', () => {
+  it('carries the ceiling of a file in force, for the screen (GEO_FILE_MAX_BYTES, 128 MiB by default)', async () => {
+    const { body } = await call('GET', '/api/geo-sets');
+    expect(body.maxFileBytes).toBe(128 * 1024 * 1024);
+  });
+
   it('has the two built-in sets on a fresh panel, waiting for their pinned release', async () => {
     const { status, body } = await call('GET', '/api/geo-sets');
     expect(status).toBe(200);
@@ -302,7 +307,7 @@ describe('rollout: the plan, then the pins', () => {
       error: 'GEO_ROLLOUT_STALE',
       current: version,
     });
-    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 1 });
+    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 1, pinsMoved: 1, upToDate: false });
     expect(await prisma.nodeGeoPin.count()).toBe(1);
     // Phase 9.2: the moved node gets its push, which lays the file out.
     expect(emitted).toHaveBeenCalledWith('geo.rolledOut', { geoSetId: id, nodeIds: [ru] });
@@ -313,7 +318,7 @@ describe('rollout: the plan, then the pins', () => {
     // pushes it again without moving anything.
     const unreported = (await call('GET', `/api/geo-sets/${id}/rollout-plan`)).body;
     expect(unreported.nodes[0]).toMatchObject({ from: version, filesToSend: ['iceslab-mylist.dat'], restartsXray: true });
-    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 1 });
+    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 1, pinsMoved: 0, upToDate: false });
     expect(emitted).toHaveBeenCalledWith('geo.rolledOut', { geoSetId: id, nodeIds: [ru] });
     emitted.mockClear();
 
@@ -332,7 +337,7 @@ describe('rollout: the plan, then the pins', () => {
     const again = (await call('GET', `/api/geo-sets/${id}/rollout-plan`)).body;
     expect(again.nodes[0]).toMatchObject({ from: version, filesToSend: [], restartsXray: false });
     expect((await call('GET', `/api/geo-sets/${id}`)).body.nodes).toEqual({ total: 1, behind: 0 });
-    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 0 });
+    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version })).body).toEqual({ nodes: 0, pinsMoved: 0, upToDate: true });
     expect(emitted).not.toHaveBeenCalledWith('geo.rolledOut', expect.anything());
   });
 
@@ -422,7 +427,7 @@ describe('rollout: the plan, then the pins', () => {
     expect((await call('GET', `/api/geo-sets/${id}`)).body.nodes).toEqual({ total: 1, behind: 1 });
 
     const before = (await prisma.node.findUniqueOrThrow({ where: { id: exit } })).desiredRevision;
-    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version: plan.version })).body).toEqual({ nodes: 1 });
+    expect((await call('POST', `/api/geo-sets/${id}/rollout`, { version: plan.version })).body).toEqual({ nodes: 1, pinsMoved: 0, upToDate: false });
     await vi.waitFor(async () =>
       expect((await prisma.node.findUniqueOrThrow({ where: { id: exit } })).desiredRevision).toBe(before + 1n),
     );

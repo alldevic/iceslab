@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import { z } from 'zod';
-import { GEO_COMPOSITE_LIMITS, GEO_FILE_MAX_BYTES, GEO_SET_KINDS } from '@iceslab/shared';
+import { GEO_COMPOSITE_LIMITS, GEO_SET_KINDS } from '@iceslab/shared';
+import { geoFileMaxBytes } from './geo-blob.js';
 import { requireAuth } from '../auth/auth.hook.js';
 import * as svc from './geo-sets.service.js';
 
@@ -51,6 +52,9 @@ const PatchSchema = z.object({
   sha256: z.string().max(64).optional(),
   refreshHours: z.number().int().min(1).max(720).optional(),
   categories: CompositeCategories.optional(),
+  autoRollout: z.boolean().optional(),
+  // Shape checked in the service, which says why in words.
+  autoRolloutWindow: z.string().max(11).nullable().optional(),
 });
 
 const TagsQuery = z.object({
@@ -128,9 +132,9 @@ export async function geoSetsRoutes(app: FastifyInstance): Promise<void> {
 
   // Phase 9.1g. Registered in THIS plugin's scope only, so no other route of
   // the panel starts accepting multipart bodies. One file of at most
-  // GEO_FILE_MAX_BYTES and a few short fields; nothing else is read.
+  // the ceiling (GEO_FILE_MAX_BYTES) and a few short fields; nothing else is read.
   await app.register(fastifyMultipart, {
-    limits: { fileSize: GEO_FILE_MAX_BYTES, files: 1, fields: 5, fieldSize: 256 },
+    limits: { fileSize: geoFileMaxBytes(), files: 1, fields: 5, fieldSize: 256 },
   });
 
   const uploadFailed = (err: unknown, reply: FastifyReply) =>
@@ -138,7 +142,7 @@ export async function geoSetsRoutes(app: FastifyInstance): Promise<void> {
       ? reply.code(400).send({
           error: 'GEO_SET_INVALID',
           reason: 'too-large',
-          message: `the file is larger than ${GEO_FILE_MAX_BYTES / (1024 * 1024)} MB`,
+          message: `the file is larger than ${geoFileMaxBytes() / (1024 * 1024)} MB`,
         })
       : fail(err, reply);
 
@@ -178,7 +182,7 @@ export async function geoSetsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get('/api/geo-sets', auth, async (_req, reply) => {
-    return reply.send({ geoSets: await svc.listGeoSets() });
+    return reply.send({ geoSets: await svc.listGeoSets(), maxFileBytes: geoFileMaxBytes() });
   });
 
   app.get('/api/geo-sets/:id', auth, async (req, reply) => {

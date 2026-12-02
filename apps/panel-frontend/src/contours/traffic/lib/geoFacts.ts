@@ -158,10 +158,14 @@ export function geoRolloutFacts(plan: GeoRolloutPlan, silent: ReadonlySet<string
   };
 }
 
-/** Проверка файла до отправки: потолок из контракта (GEO_FILE_MAX_BYTES, 64 МБ). */
-export function uploadProblem(file: { size: number } | null): 'none' | 'too-large' | null {
+/**
+ * Проверка файла до отправки: потолок, действующий на панели (его отдаёт
+ * GET /api/geo-sets как `maxFileBytes`; GEO_FILE_MAX_BYTES из контракта лишь
+ * умолчание, 128 МиБ).
+ */
+export function uploadProblem(file: { size: number } | null, maxBytes: number = GEO_FILE_MAX_BYTES): 'none' | 'too-large' | null {
   if (!file) return 'none';
-  return file.size > GEO_FILE_MAX_BYTES ? 'too-large' : null;
+  return file.size > maxBytes ? 'too-large' : null;
 }
 
 /** Имя набора, как его примет сервер: GEO_SET_NAME, имена встроенных заняты. */

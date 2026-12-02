@@ -69,6 +69,10 @@ export type GeoSetSource =
  */
 export const GEO_SET_NAME = /^[a-z0-9-]{1,32}$/;
 
+/** 22.4: the automatic-rollout window, `HH:MM-HH:MM` in the panel's time zone;
+ *  it may cross midnight (`22:00-06:00`). The two ends differ. */
+export const GEO_AUTO_ROLLOUT_WINDOW = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+
 /**
  * A file name in the agent's geo directory: the built-in `geosite.dat` and
  * `geoip.dat` under the names xray looks up, an operator's set as
@@ -140,8 +144,19 @@ export function geoBuiltinUrl(r: GeoBuiltinRelease): string {
   return `https://github.com/${r.repo}/releases/download/${r.tag}/${r.file}`;
 }
 
-/** Ceiling for a set's file, upload or download. */
-export const GEO_FILE_MAX_BYTES = 64 * 1024 * 1024;
+/**
+ * Ceiling for a set's file, upload or download: the DEFAULT of the panel's
+ * `GEO_FILE_MAX_BYTES` (the screen takes the value in force from the API).
+ * runetfreedom's geosite.dat is 90.9 MB, past the 64 MiB the first phases held.
+ */
+export const GEO_FILE_MAX_BYTES = 128 * 1024 * 1024;
+
+/** The most `GEO_FILE_MAX_BYTES` may be set to: the longest string V8 reads
+ *  a `bytea` into, and the agent's `MaxFileBytes` (apps/node/internal/geo). */
+export const GEO_FILE_MAX_BYTES_LIMIT = 192 * 1024 * 1024;
+
+/** What an agent older than 22.1 takes in one file (it answers 413 above). */
+export const GEO_AGENT_OLD_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
 export interface GeoSetVersionDto {
   /** builtin: the release tag; url and upload: the first 12 hex of sha256. */
@@ -177,6 +192,11 @@ export interface GeoSetDto {
   usedByRules: number;
   /** Nodes whose rules name the set, and how many are pinned behind current. */
   nodes: { total: number; behind: number };
+  /** 22.4: the panel rolls a new verified version out by itself (when the plan
+   *  breaks nothing), inside `autoRolloutWindow`. */
+  autoRollout: boolean;
+  /** `HH:MM-HH:MM` in the panel's time zone; null = any time. */
+  autoRolloutWindow: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -207,6 +227,8 @@ export interface NodeGeoIntended {
   files: {
     name: string;
     sha256: string;
+    /** Bytes: the card says why a file over what an older agent takes is not there. */
+    size?: number;
     /** Who reads the file on the node: xray a `.dat`, the chain process at a
      *  cascade entry a rule-set JSON (phase 9.3). */
     reader: 'xray' | 'chain';
@@ -220,6 +242,17 @@ export interface GeoSetUse {
   kind: 'node-policy' | 'route-policy' | 'node-dns';
   id: string;
   name: string;
+}
+
+/** The answer of `POST /api/geo-sets/:id/rollout`. */
+export interface GeoRolloutResult {
+  /** Nodes a push was queued for. */
+  nodes: number;
+  /** Pins this call moved to the version. */
+  pinsMoved: number;
+  /** Nothing to send: the nodes are already on this version (a push after a
+   *  policy save had moved the pins, and the files are on their disks). */
+  upToDate: boolean;
 }
 
 export interface GeoRolloutPlan {

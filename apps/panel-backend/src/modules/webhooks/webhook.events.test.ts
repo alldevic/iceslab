@@ -59,6 +59,7 @@ const FORWARDED = [
   'node.anomaly-cleared',
   'node.deleted',
   'cascade.exits-changed',
+  'geo.autoRolloutBlocked',
   'profile.created',
   'profile.updated',
   'profile.deleted',

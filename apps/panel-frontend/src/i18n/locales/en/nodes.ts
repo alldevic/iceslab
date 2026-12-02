@@ -724,6 +724,7 @@ export const nodes = {
     // server sends the field; "not reported" is already a fact about the node.
     geoSame: 'geo {{version}}, matches',
     geoBehind: 'geo behind: {{sets}}',
+    geoOldAgent: 'The agent is older than this panel: it takes a geo file up to 64 MiB ({{files}}); update the agent.',
     geoUnreported: 'geo: the node has not reported',
     coreNoDataTip:
       'This node has never reported its core: an older agent, or it has not checked in. That is not the same as "no restarts" - the panel simply does not know how many there were.',

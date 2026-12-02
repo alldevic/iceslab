@@ -22,7 +22,7 @@ import { reachOfUsers } from '../users/user-reach.js';
 import { getCascadeFragmentsForNode, getChainForNode, giveCascadeLegsReality } from '../cascades/cascade.service.js';
 import { resolvePolicyForNode } from '../node-policies/node-policies.service.js';
 import { cascadeXrayDrawingOf, type CascadeXrayDrawing } from '../cascades/cascade.config.js';
-import { layOutGeo } from '../geo-sets/geo-push.js';
+import { layOutGeo, type GeoLayOutNote } from '../geo-sets/geo-push.js';
 import { deriveTuicPassword, deriveAnytlsPassword, deriveShadowtlsPassword, deriveMtprotoSecret } from '../../lib/auth/credentials.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import { acmeHostnameFor } from './acme-hostname.js';
@@ -660,8 +660,15 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
     // Phase 9.2: the geo files go out before the push that names them, since
     // the agent refuses a push whose files it does not hold (GEO_MISSING). An
     // agent older than geo gets no `geo` and the push it always got.
-    const geo = await layOutGeo(transport, node.id);
+    const geoNotes: GeoLayOutNote[] = [];
+    const geo = await layOutGeo(transport, node.id, geoNotes);
     if (geo) req = { ...req, geo };
+    // A geo file that could not be laid out (too large for an older agent, a
+    // rule-set over the panel's budget) is left out and the push goes on; the
+    // journal names the file and why.
+    for (const n of geoNotes) {
+      getLogger().warn(`[worker:inbound-sync] applyInbounds ${node.name}: geo file ${n.name} not laid out: ${n.reason}`);
+    }
 
     getLogger().info(
       `[worker:inbound-sync] applyInbounds ${node.name}: pushing ${inbounds.length} inbound(s)`,

@@ -1,6 +1,8 @@
+import { GEO_AGENT_OLD_FILE_MAX_BYTES } from '@iceslab/shared';
 import type {
   GeoCompositeCategory,
   GeoRolloutPlan,
+  GeoRolloutResult,
   GeoSetDto,
   GeoSetKind,
   GeoSetSource,
@@ -37,8 +39,9 @@ export interface GeoTags {
   tags: GeoSetTag[];
 }
 
-export async function listGeoSets(): Promise<{ geoSets: GeoSet[] }> {
-  const { data } = await api.get<{ geoSets: GeoSet[] }>('/api/geo-sets');
+/** `maxFileBytes`: потолок файла, действующий на панели (GEO_FILE_MAX_BYTES). */
+export async function listGeoSets(): Promise<{ geoSets: GeoSet[]; maxFileBytes?: number }> {
+  const { data } = await api.get<{ geoSets: GeoSet[]; maxFileBytes?: number }>('/api/geo-sets');
   return data;
 }
 
@@ -109,6 +112,15 @@ export async function updateCompositeGeoSet(id: string, categories: GeoComposite
   return data;
 }
 
+/** Автораскатка набора (22.4): флаг и окно `HH:MM-HH:MM` по часам панели; окно null = в любое время. */
+export async function patchGeoSetAutoRollout(
+  id: string,
+  body: { autoRollout?: boolean; autoRolloutWindow?: string | null },
+): Promise<GeoSet> {
+  const { data } = await api.patch<GeoSet>(`/api/geo-sets/${id}`, body);
+  return data;
+}
+
 export async function deleteGeoSet(id: string): Promise<void> {
   await api.delete(`/api/geo-sets/${id}`);
 }
@@ -124,8 +136,8 @@ export async function getGeoRolloutPlan(id: string): Promise<GeoRolloutPlan> {
 }
 
 /** «Разослать на ноды»: двигает пины набора на `version` (= current плана). */
-export async function rolloutGeoSet(id: string, version: string): Promise<{ nodes: number }> {
-  const { data } = await api.post<{ nodes: number }>(`/api/geo-sets/${id}/rollout`, { version });
+export async function rolloutGeoSet(id: string, version: string): Promise<GeoRolloutResult> {
+  const { data } = await api.post<GeoRolloutResult>(`/api/geo-sets/${id}/rollout`, { version });
   return data;
 }
 
@@ -230,7 +242,7 @@ export interface NodeGeoFact {
 /** Намерение из пинов ноды и её правил. `null` = правила не ссылаются ни на один набор. */
 export interface NodeGeoIntended {
   version: string;
-  files: { name: string; sha256: string; setId: string; setName: string; setVersion: string }[];
+  files: { name: string; sha256: string; size?: number; setId: string; setName: string; setVersion: string }[];
 }
 
 /**
@@ -253,7 +265,7 @@ export type NodeGeoFacts =
   | { state: 'unreported' }
   | { state: 'unused'; version: string | null }
   | { state: 'same'; version: string }
-  | { state: 'behind'; sets: string[] }
+  | { state: 'behind'; sets: string[]; oldAgentLarge: string[] }
   | null;
 
 export function nodeGeoFacts(
@@ -268,6 +280,13 @@ export function nodeGeoFacts(
   const behind = [
     ...new Set(intended.files.filter((f) => onDisk.get(f.name) !== f.sha256).map((f) => f.setName)),
   ];
-  if (behind.length > 0) return { state: 'behind', sets: behind };
+  if (behind.length > 0) {
+    // Файл крупнее того, что берёт агент до 22.1 (64 МиБ), и его на ноде нет:
+    // агент ответил 413, и причина названа в журнале пуша.
+    const oldAgentLarge = intended.files
+      .filter((f) => onDisk.get(f.name) !== f.sha256 && (f.size ?? 0) > GEO_AGENT_OLD_FILE_MAX_BYTES)
+      .map((f) => f.name);
+    return { state: 'behind', sets: behind, oldAgentLarge };
+  }
   return { state: 'same', version: intended.version };
 }

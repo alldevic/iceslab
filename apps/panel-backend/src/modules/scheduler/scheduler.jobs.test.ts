@@ -141,6 +141,7 @@ describe('the cadences that carry a reason', () => {
   it('runs the catch-up and refresh jobs every ten minutes, and the node checks hourly', () => {
     expect(patternOf('reconcile-orphan-users')).toBe('*/10 * * * *');
     expect(patternOf('geo-url-refresh')).toBe('*/10 * * * *');
+    expect(patternOf('geo-auto-rollout')).toBe('*/10 * * * *');
     expect(patternOf('node-cert-renew')).toBe('20 * * * *');
     expect(patternOf('node-drawing-check')).toBe('40 * * * *');
   });

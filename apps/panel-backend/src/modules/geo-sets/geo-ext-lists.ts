@@ -1,7 +1,7 @@
 import { GEO_SET_NAME, GEO_SRS_NAME, type GeoSetKind } from '@iceslab/shared';
 import { getLogger } from '../../lib/infra/logger.js';
-import { geoPublicBytes } from './geo-public-cache.js';
-import { geositeEntries, parseGeoDat } from './geo-dat.js';
+import { geoFileBySha, type GeoFile } from './geo-public-cache.js';
+import { geositeEntries } from './geo-dat.js';
 import { srsFileName } from './geo-names.js';
 import { servedSet, type SelfHostedGeo } from './geo-self-host.js';
 
@@ -64,6 +64,18 @@ export function resetExtListMemo(): void {
 
 const PREFIX = { plain: 'keyword:', regex: 'regexp:', domain: 'domain:', full: 'full:' } as const;
 
+/** The category's entries with xray's prefixes, or how many it has when that is over the limit (decided from the index, before any list is built). */
+export function categoryOf(file: GeoFile, tag: string): string[] | number {
+  const index = file.index('geosite');
+  // The index already says how many entries the category has: one over the
+  // limit is refused before a single domain is read into a list (22.1; the
+  // limit was checked after the whole category had been built).
+  const listed = index.tags.find((t) => t.name === tag)?.entries ?? 0;
+  if (listed > EXT_LIST_MAX_ENTRIES) return listed;
+  const out = new Set(geositeEntries(file.buf, index, tag).map((d) => `${PREFIX[d.type]}${d.value}`));
+  return out.size > EXT_LIST_MAX_ENTRIES ? out.size : [...out];
+}
+
 async function categoryEntries(sha256: string, tag: string): Promise<string[] | number | null> {
   const key = `${sha256}\0${tag}`;
   const hit = memo.get(key);
@@ -72,11 +84,9 @@ async function categoryEntries(sha256: string, tag: string): Promise<string[] | 
     memo.set(key, hit);
     return hit;
   }
-  const dat = await geoPublicBytes(sha256);
-  if (!dat) return null;
-  const all = geositeEntries(dat, parseGeoDat(dat, 'geosite'), tag);
-  const out = new Set(all.map((d) => `${PREFIX[d.type]}${d.value}`));
-  const value = out.size > EXT_LIST_MAX_ENTRIES ? out.size : [...out];
+  const file = await geoFileBySha(sha256);
+  if (!file) return null;
+  const value = categoryOf(file, tag);
   memo.set(key, value);
   for (const k of memo.keys()) {
     if (memo.size <= MEMO_MAX) break;

@@ -9,7 +9,7 @@ import { geoPublicBytes } from './geo-public-cache.js';
 import { nodeFileName, srsFileName } from './geo-names.js';
 import { servedSet } from './geo-self-host.js';
 import { geoSrsBytes } from './geo-srs-cache.js';
-import { GeoTagUnknownError } from './geo-dat.js';
+import { GeoRuleSetTooLargeError, GeoTagUnknownError } from './geo-dat.js';
 import { SingboxMissingError, SrsCompileError } from './geo-srs.js';
 import { singboxAvailable } from '../../lib/util/singbox-bin.js';
 
@@ -120,7 +120,7 @@ async function serveSrs(ifNoneMatch: string | undefined, file: string, reply: Fa
     return reply.header('Content-Type', 'application/octet-stream').header('Content-Length', data.length).send(data);
   } catch (err) {
     if (err instanceof GeoTagUnknownError || err instanceof SingboxMissingError) return notServed(reply);
-    reply.log.warn({ err: err instanceof SrsCompileError ? err.message : err, file }, 'geo: .srs not compiled');
+    reply.log.warn({ err: err instanceof SrsCompileError || err instanceof GeoRuleSetTooLargeError ? err.message : err, file }, 'geo: .srs not compiled');
     return reply.removeHeader('ETag').removeHeader('Cache-Control').code(503).send({ error: 'GEO_SRS_UNAVAILABLE' });
   }
 }

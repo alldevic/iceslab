@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { GEO_SET_KINDS } from '@iceslab/shared';
+import { GEO_FILE_MAX_BYTES, GEO_SET_KINDS } from '@iceslab/shared';
 import { useTranslation } from 'react-i18next';
 import { Box, NumberInput, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core';
 import { modals } from '@mantine/modals';
@@ -34,6 +34,7 @@ import {
   uploadProblem,
   usesWords,
 } from '@/contours/traffic/lib/geoFacts';
+import { GeoAutoRollout } from '@/contours/traffic/components/GeoAutoRollout';
 import { GeoRolloutModal } from '@/contours/traffic/components/GeoRolloutModal';
 import { AddCompositePanel, EditCompositePanel } from '@/contours/traffic/components/CompositeEditor';
 import { GhostButton, Label } from '@/contours/traffic/components/GeoFields';
@@ -79,6 +80,7 @@ export function GeoSetsPage() {
     // проверке, список переспрашивается, иначе «проверяется» висело бы вечно.
     refetchInterval: (q) => (q.state.data?.geoSets.some((s) => s.status === 'checking') ? 3000 : false),
   });
+  const maxFileBytes = setsQuery.data?.maxFileBytes ?? GEO_FILE_MAX_BYTES;
   const facts = geoScreenFacts({
     sets: setsQuery.data?.geoSets,
     notImplemented: isNotImplemented(setsQuery.error),
@@ -232,6 +234,7 @@ export function GeoSetsPage() {
       )}
       {adding === 'upload' && (
         <UploadPanel
+          maxFileBytes={maxFileBytes}
           onDone={() => {
             setAdding(null);
             invalidate();
@@ -257,6 +260,7 @@ export function GeoSetsPage() {
           <GeoSetRow
             key={s.id}
             set={s}
+            maxFileBytes={maxFileBytes}
             onEdit={() => setEditingId(editingId === s.id ? null : s.id)}
             refreshing={refresh.isPending && refresh.variables === s.id}
             onRefresh={() => refresh.mutate(s.id)}
@@ -300,6 +304,7 @@ function Placeholder({ title, body }: { title: string; body: string }) {
 
 function GeoSetRow({
   set,
+  maxFileBytes,
   refreshing,
   onRefresh,
   onReplace,
@@ -308,6 +313,7 @@ function GeoSetRow({
   onDelete,
 }: {
   set: GeoSet;
+  maxFileBytes: number;
   onEdit: () => void;
   refreshing: boolean;
   onRefresh: () => void;
@@ -398,8 +404,12 @@ function GeoSetRow({
               hidden
               onChange={(e) => {
                 const file = e.currentTarget.files?.[0];
-                if (file && uploadProblem(file) === 'too-large') {
-                  notifications.show({ color: 'red', title: t('geoSets.uploadFailed'), message: t('geoSets.tooLarge') });
+                if (file && uploadProblem(file, maxFileBytes) === 'too-large') {
+                  notifications.show({
+                    color: 'red',
+                    title: t('geoSets.uploadFailed'),
+                    message: t('geoSets.tooLarge', { mb: megabytes(maxFileBytes) }),
+                  });
                 } else if (file) {
                   onReplace(file);
                 }
@@ -419,6 +429,8 @@ function GeoSetRow({
           {t('common.delete')}
         </GhostButton>
       </Box>
+
+      <GeoAutoRollout set={set} />
 
       {/* Битый это два разных текста: нечего слать вовсе, или обновление не
           прошло, а на нодах по-прежнему проверенная версия. */}
@@ -444,6 +456,9 @@ function GeoSetRow({
 const KIND_OPTIONS: GeoSetKind[] = [...GEO_SET_KINDS];
 
 /** sha256 файла в браузере, hex. Для сверки оператором с тем, что он скачал. */
+/** Потолок файла в мебибайтах, для слов на экране. */
+const megabytes = (bytes: number): number => Math.round(bytes / (1024 * 1024));
+
 async function fileSha256(file: File): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -549,10 +564,12 @@ function AddUrlPanel({
  * имени файла как догадка, её видно и её можно поправить.
  */
 function UploadPanel({
+  maxFileBytes,
   onDone,
   onCancel,
   onRefusal,
 }: {
+  maxFileBytes: number;
   onDone: () => void;
   onCancel: () => void;
   onRefusal: (err: unknown) => void;
@@ -571,7 +588,7 @@ function UploadPanel({
   const expectedHex = expected.trim().toLowerCase();
   const expectedBad = expectedHex !== '' && !/^[0-9a-f]{64}$/.test(expectedHex);
   const nameProblem = geoNameProblem(name.trim());
-  const fileProblem = uploadProblem(file);
+  const fileProblem = uploadProblem(file, maxFileBytes);
 
   const upload = useMutation({
     mutationFn: () =>
@@ -612,7 +629,7 @@ function UploadPanel({
               const f = e.currentTarget.files?.[0] ?? null;
               setFile(f);
               if (f && !name) setName(f.name.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32));
-              if (f && uploadProblem(f) === null) {
+              if (f && uploadProblem(f, maxFileBytes) === null) {
                 fileSha256(f).then((hex) => setSha({ file: f, hex })).catch(() => setSha(null));
               }
             }}
@@ -637,7 +654,7 @@ function UploadPanel({
         </GhostButton>
       </Box>
       {fileProblem === 'too-large' && (
-        <Text style={{ fontFamily: DISPLAY, fontSize: 12, color: RED }}>{t('geoSets.tooLarge')}</Text>
+        <Text style={{ fontFamily: DISPLAY, fontSize: 12, color: RED }}>{t('geoSets.tooLarge', { mb: megabytes(maxFileBytes) })}</Text>
       )}
       {file && sha?.file === file && (
         <Text style={{ fontFamily: MONO, fontSize: 11, lineHeight: '16px', color: MIST, overflowWrap: 'anywhere' }}>

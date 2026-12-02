@@ -30,6 +30,7 @@ const WATCHED: (keyof DomainEventMap)[] = [
   'squad.changed',
   'policy.changed',
   'geo.rolledOut',
+  'geo.autoRolloutBlocked',
   'profile.created',
   'profile.updated',
   'profile.deleted',

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import {
   GEO_BUILTIN,
   GEO_BUILTIN_NAMES,
-  GEO_FILE_MAX_BYTES,
   GEO_SET_KINDS,
   geoBuiltinUrl,
   type GeoBuiltinRelease,
@@ -15,6 +14,8 @@ import { prisma } from '../../prisma.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import { fetchGuarded, GuardedFetchError, readBoundedBytes } from '../../lib/util/guarded-fetch.js';
 import { GeoDatError, geoTagList, parseGeoDat } from './geo-dat.js';
+import { geoFileMaxBytes, writeGeoBlob } from './geo-blob.js';
+import { geoFileBySha } from './geo-public-cache.js';
 import { toGeoDat } from './geo-formats.js';
 import { buildCompositeDat, GeoCompositeError, type CompositeSource } from './geo-composite.js';
 
@@ -67,8 +68,9 @@ export async function ingestGeoFile(setId: string, input: IngestInput): Promise<
   const kind = set.kind as GeoSetKind;
   const { bytes } = input;
 
-  if (bytes.length > GEO_FILE_MAX_BYTES) {
-    return markBroken(setId, `the file is ${(bytes.length / MB).toFixed(1)} MB, the ceiling is ${GEO_FILE_MAX_BYTES / MB} MB`);
+  const maxBytes = geoFileMaxBytes();
+  if (bytes.length > maxBytes) {
+    return markBroken(setId, `the file is ${(bytes.length / MB).toFixed(1)} MB, the ceiling is ${maxBytes / MB} MB`);
   }
   const sourceSha256 = sha256Hex(bytes);
   if (input.expectedSha256 && input.expectedSha256.toLowerCase() !== sourceSha256) {
@@ -84,8 +86,8 @@ export async function ingestGeoFile(setId: string, input: IngestInput): Promise<
     if (err instanceof GeoDatError) return markBroken(setId, err.message);
     throw err;
   }
-  if (dat.length > GEO_FILE_MAX_BYTES) {
-    return markBroken(setId, `converted to a .dat the list is ${(dat.length / MB).toFixed(1)} MB, the ceiling is ${GEO_FILE_MAX_BYTES / MB} MB`);
+  if (dat.length > maxBytes) {
+    return markBroken(setId, `converted to a .dat the list is ${(dat.length / MB).toFixed(1)} MB, the ceiling is ${maxBytes / MB} MB`);
   }
   const sha256 = format === 'dat' ? sourceSha256 : sha256Hex(dat);
 
@@ -98,10 +100,7 @@ export async function ingestGeoFile(setId: string, input: IngestInput): Promise<
     // transaction gets, and inside one it failed the whole ingest. Outside it
     // nothing is lost: the row is keyed by its content, a second write of the
     // same bytes is a no-op, and a blob no version names is only garbage.
-    await prisma.geoBlob.createMany({
-      data: [{ sha256, data: Buffer.from(dat), sizeBytes: dat.length }],
-      skipDuplicates: true,
-    });
+    await writeGeoBlob(sha256, dat);
     versionId = await publishVersion(setId, {
       version,
       sha256,
@@ -249,10 +248,10 @@ export async function fetchUrl(
   if (!res.ok) return markBroken(setId, `download failed: HTTP ${res.status} from ${url}`);
   let bytes: Uint8Array;
   try {
-    bytes = await readBoundedBytes(res, GEO_FILE_MAX_BYTES);
+    bytes = await readBoundedBytes(res, geoFileMaxBytes());
   } catch (err) {
     if (err instanceof GuardedFetchError && err.kind === 'too-large') {
-      return markBroken(setId, `the file is larger than ${GEO_FILE_MAX_BYTES / MB} MB, the ceiling; not read further (${url})`);
+      return markBroken(setId, `the file is larger than ${geoFileMaxBytes() / MB} MB, the ceiling; not read further (${url})`);
     }
     return markBroken(setId, `download failed: ${err instanceof Error ? err.message : String(err)} (${url})`);
   }
@@ -339,7 +338,7 @@ export async function fetchBuiltin(
     // its asset host, and a body past the ceiling is refused while it streams.
     const res = await fetchGuarded(url, { signal: AbortSignal.timeout(600_000) }, fetchImpl);
     if (!res.ok) return markBroken(set.id, `download failed: HTTP ${res.status} from ${url}`);
-    bytes = await readBoundedBytes(res, GEO_FILE_MAX_BYTES);
+    bytes = await readBoundedBytes(res, geoFileMaxBytes());
   } catch (err) {
     return markBroken(set.id, `download failed: ${err instanceof Error ? err.message : String(err)} (${url})`);
   }
@@ -381,12 +380,13 @@ export async function buildCompositeSet(setId: string): Promise<IngestOutcome> {
       return markBroken(setId, `the set "${name}" is ${src.sourceType === 'composite' ? 'a composite set' : `a ${src.kind} set`}, it cannot be a source here`);
     }
     if (!src.current) return markBroken(setId, `the set "${name}" it is built from has no verified version yet`);
-    const blob = await prisma.geoBlob.findUnique({ where: { sha256: src.current.sha256 }, select: { data: true } });
-    if (!blob) return markBroken(setId, `the file of the set "${name}" is missing`);
-    const buf = new Uint8Array(blob.data);
+    // One source at a time, from the one cache of geo files: no second copy
+    // of a 91 MB file, and the cache's budget decides how long it stays.
+    const file = await geoFileBySha(src.current.sha256);
+    if (!file) return markBroken(setId, `the file of the set "${name}" is missing`);
     try {
       // The index reads only the entries of the categories asked for below.
-      sources.set(name, { buf, index: parseGeoDat(buf, kind) });
+      sources.set(name, { buf: file.buf, index: file.index(kind) });
     } catch (err) {
       if (err instanceof GeoDatError) return markBroken(setId, `the set "${name}" could not be read: ${err.message}`);
       throw err;

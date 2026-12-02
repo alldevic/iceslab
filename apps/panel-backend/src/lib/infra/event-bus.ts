@@ -128,6 +128,11 @@ export interface DomainEventMap {
   // 9.2). Their next push lays out the new file and names it, so they need
   // one now; nobody else's push carries a new list.
   'geo.rolledOut':        { geoSetId: string; nodeIds: string[] };
+  // geo.autoRolloutBlocked → the automatic rollout of a geo set (22.4) found
+  // that the new version lacks tags that rules name, and sent nothing. Once per
+  // version. Forwarded to external webhooks (webhook.events.ts); `breaks` are
+  // the tags, `uses` how many rules name each.
+  'geo.autoRolloutBlocked': { geoSetId: string; geoSetName: string; version: string; breaks: { entry: string; uses: number }[] };
 }
 
 type EventHandler<K extends keyof DomainEventMap> = (

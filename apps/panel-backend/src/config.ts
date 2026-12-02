@@ -127,6 +127,21 @@ export const ConfigSchema = z.object({
     .string()
     .default('false')
     .transform((s) => s.toLowerCase() === 'true' || s === '1'),
+  // Ceiling of one geo file (upload, download, a file laid out on a node), in
+  // bytes. runetfreedom's geosite.dat is 90.9 MB. At most 192 MiB: the longest
+  // string V8 reads a `bytea` into, and the agent's own ceiling. The screen
+  // takes the value in force from GET /api/geo-sets.
+  GEO_FILE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024 * 1024)
+    .max(192 * 1024 * 1024)
+    .default(128 * 1024 * 1024),
+  // Budget of the geo files kept in memory (push, public delivery, .srs and
+  // ext-lists read one cache), in MB. Buffers live outside the V8 heap: with
+  // the default 768m mem_limit and a 512 MB heap this leaves the process room.
+  // A file over the budget is read for the request and not kept.
+  GEO_CACHE_MAX_MB: z.coerce.number().int().min(0).max(4096).default(160),
   // The split presets of the xray-json documents carry the region's domain and
   // IPv4 lists themselves instead of naming geosite:/geoip: categories
   // (milestone 12.5; both splits since 21.3, as the old fork did): Happ and INCY
@@ -156,6 +171,11 @@ export const ConfigSchema = z.object({
         .regex(/^[A-Za-z0-9_-]+$/, 'GEO_ARTIFACT_TOKEN: only [A-Za-z0-9_-], it is a path segment')
         .optional(),
     ),
+  // 22.4: how many of the latest versions of each geo set the daily clean-up
+  // keeps, besides the current one and every version a node is pinned to. A
+  // set refreshed daily and never cleaned grew a version a day (~6.5 GB a year
+  // for a 18 MB geoip).
+  GEO_KEEP_VERSIONS: z.coerce.number().int().min(0).max(100).default(3),
   // The sing-box executable the panel itself runs: the dry-run of a sing-box
   // template and the compiler of `.srs` rule-sets for clients (milestone 10.5).
   // The image sets it. Unset (or blank): the usual install paths are tried, and

@@ -72,3 +72,24 @@ describe('SUBSCRIPTION_XRAY_GEO_INLINE (milestone 12.5)', () => {
     }
   });
 });
+
+/** GEO_FILE_MAX_BYTES and GEO_CACHE_MAX_MB (milestone 22.1). */
+describe('geo file ceiling and cache budget', () => {
+  it('defaults: 128 MiB a file, 160 MB of cache', () => {
+    const r = parse();
+    expect(r.success && [r.data.GEO_FILE_MAX_BYTES, r.data.GEO_CACHE_MAX_MB]).toEqual([128 * 1024 * 1024, 160]);
+  });
+
+  it('the ceiling is taken up to 192 MiB, and no further (the longest string V8 reads a bytea into)', () => {
+    const at = (v: number) => parse({ GEO_FILE_MAX_BYTES: String(v) });
+    expect(at(64 * 1024 * 1024).success).toBe(true);
+    expect(at(192 * 1024 * 1024).success).toBe(true);
+    expect(at(192 * 1024 * 1024 + 1).success).toBe(false);
+    expect(at(1024).success).toBe(false);
+  });
+
+  it('a cache of 0 keeps nothing, a negative one stops the boot', () => {
+    expect(parse({ GEO_CACHE_MAX_MB: '0' }).success).toBe(true);
+    expect(parse({ GEO_CACHE_MAX_MB: '-1' }).success).toBe(false);
+  });
+});

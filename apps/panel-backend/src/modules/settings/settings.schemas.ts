@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_FORMAT_NAMES, ROUTING_PRESET_IDS } from '@iceslab/shared';
 import { headerSafeUrl } from '../../lib/util/header-url.js';
+import { isValidTimeZone } from '../../lib/util/time-zone.js';
 import { DnsRulesSchema } from '../routing-presets/routing-presets.dns.js';
 
 /**
@@ -113,6 +114,15 @@ export const UpdateSettingsSchema = z.object({
   // config and nothing appeared"). Stored under this name, not subscription*:
   // it is read by the facade, not by a subscription render.
   wgShowUnusedTunnels: z.boolean().optional(),
+  // 22.4: the clock the panel reads a time window by (the window of an
+  // automatic geo rollout). IANA name, `UTC` when unset; null clears it.
+  panelTimezone: z
+    .string()
+    .min(1)
+    .max(64)
+    .refine(isValidTimeZone, { message: 'not an IANA time zone (for example Europe/Moscow or UTC)' })
+    .nullable()
+    .optional(),
   subscriptionPublicHost: z
     .string()
     .max(253)

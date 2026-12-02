@@ -1,5 +1,5 @@
-import { geoipRuleSet, geositeRuleSet, parseGeoDat, type RuleSetJson } from './geo-dat.js';
-import { geoPublicBytes } from './geo-public-cache.js';
+import { ruleSetBytes, type RuleSetJson } from './geo-dat.js';
+import { geoFileBySha, geoRuleSetMaxBytes } from './geo-public-cache.js';
 import { compileSrs } from './geo-srs.js';
 
 /**
@@ -55,7 +55,7 @@ async function slot<T>(work: () => Promise<T>): Promise<T> {
  * Throws GeoTagUnknownError when the file has no such tag, SingboxMissingError
  * without a binary, SrsCompileError when sing-box fails or is killed at its limit.
  */
-export function geoSrsBytes(sha256: string, kind: 'geosite' | 'geoip', tag: string, compile: (r: RuleSetJson) => Promise<Buffer> = compileSrs): Promise<Buffer> {
+export function geoSrsBytes(sha256: string, kind: 'geosite' | 'geoip', tag: string, compile: (r: RuleSetJson | Buffer) => Promise<Buffer> = compileSrs): Promise<Buffer> {
   const key = `${sha256}\0${kind}\0${tag}`;
   const hit = entries.get(key);
   if (hit) {
@@ -66,10 +66,12 @@ export function geoSrsBytes(sha256: string, kind: 'geosite' | 'geoip', tag: stri
   const pending = loading.get(key);
   if (pending) return pending;
   const made = slot(async () => {
-    const dat = await geoPublicBytes(sha256);
-    if (!dat) throw new Error(`geo blob ${sha256} is gone`);
-    const index = parseGeoDat(dat, kind);
-    const rules = kind === 'geosite' ? geositeRuleSet(dat, index, tag) : geoipRuleSet(dat, index, tag);
+    const file = await geoFileBySha(sha256);
+    if (!file) throw new Error(`geo blob ${sha256} is gone`);
+    // JSON bytes made from the file's own bytes: a tag of 1.6 million domains
+    // is not four Sets of strings and a stringify (GeoRuleSetTooLargeError
+    // past the budget, which the route names).
+    const rules = ruleSetBytes(file.buf, file.index(kind), tag, geoRuleSetMaxBytes());
     const srs = await compile(rules);
     keep(key, srs);
     return srs;

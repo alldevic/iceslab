@@ -75,6 +75,8 @@ export const geoSetRecord = (over: Partial<GeoSet> = {}): GeoSet => ({
   current: null,
   usedByRules: 0,
   nodes: { total: 0, behind: 0 },
+  autoRollout: false,
+  autoRolloutWindow: null,
   createdAt: T0,
   updatedAt: T0,
   ...over,

@@ -112,12 +112,15 @@ describe('serving', () => {
 
   it('keeps the bytes in the process: a second request does not read the table again', async () => {
     await set('mylist', dat('ADS'));
-    const spy = vi.spyOn(prisma.geoBlob, 'findUnique');
-    await get(`/geo/${TOKEN}/iceslab-mylist.dat`);
-    await get(`/geo/${TOKEN}/iceslab-mylist.dat`);
-    expect(spy).toHaveBeenCalledTimes(1);
+    const first = await get(`/geo/${TOKEN}/iceslab-mylist.dat`);
+    expect(first.statusCode).toBe(200);
     expect(geoPublicCacheStats().files).toBe(1);
-    spy.mockRestore();
+    // The bytes in the table are replaced (the blob is read through its own pool,
+    // not Prisma): a second answer can only come from the process.
+    await prisma.$executeRaw`UPDATE geo_blobs SET data = decode('00', 'hex'), size_bytes = 1`;
+    const second = await get(`/geo/${TOKEN}/iceslab-mylist.dat`);
+    expect(second.statusCode).toBe(200);
+    expect(Buffer.compare(second.rawPayload, first.rawPayload)).toBe(0);
   });
 });
 

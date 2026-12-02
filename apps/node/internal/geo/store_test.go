@@ -102,6 +102,28 @@ func TestPutRefusesABodyPastTheCeiling(t *testing.T) {
 	}
 }
 
+// The panel may lay out a file up to 192 MiB (GEO_FILE_MAX_BYTES at its most);
+// runetfreedom's geosite.dat is 91 MB, past the 64 MiB this agent took before.
+func TestPutTakesAFileUpToTheNewCeiling(t *testing.T) {
+	if MaxFileBytes != 192<<20 {
+		t.Fatalf("MaxFileBytes = %d, want 192 MiB", MaxFileBytes)
+	}
+	const size = 91 << 20
+	h := sha256.New()
+	if _, err := io.CopyN(h, zeros{}, size); err != nil {
+		t.Fatal(err)
+	}
+	want := hex.EncodeToString(h.Sum(nil))
+	s := NewStore(t.TempDir())
+	f, err := s.Put("geosite.dat", io.LimitReader(zeros{}, size), want)
+	if err != nil {
+		t.Fatalf("a %d byte file was refused: %v", size, err)
+	}
+	if f.Size != size {
+		t.Fatalf("size %d, want %d", f.Size, size)
+	}
+}
+
 type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) {

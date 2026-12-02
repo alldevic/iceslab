@@ -58,6 +58,8 @@ export interface AdminSettings extends PublicSettings {
   subscriptionWgDropIpv6?: boolean;
   /** List never-used wg tunnels among a buyer's devices (facade). */
   wgShowUnusedTunnels?: boolean;
+  /** 22.4: the clock time windows are read by (IANA name); null = UTC. */
+  panelTimezone?: string | null;
   /** R3-b - raw custom xray routing rules. */
   subscriptionCustomRoutingRules?: Record<string, unknown>[] | null;
   /** R3 - operator-defined custom domain lists (direct/proxy/block). */
@@ -166,6 +168,7 @@ export interface UpdateSettingsInput {
   subscriptionWgDns?: string[] | null;
   subscriptionWgDropIpv6?: boolean;
   wgShowUnusedTunnels?: boolean;
+  panelTimezone?: string | null;
   subscriptionCustomRoutingRules?: Record<string, unknown>[] | null;
   subscriptionCustomDomainLists?: {
     direct?: string[];

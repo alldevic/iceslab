@@ -461,6 +461,154 @@ export function geositeRuleSet(buf: Uint8Array, index: GeoDatIndex, tag: string)
   return ruleSet(rule);
 }
 
+/** A rule-set that would not fit the budget it is built under: not an error of
+ *  the file, a refusal that names its size (22.1). */
+export class GeoRuleSetTooLargeError extends Error {
+  constructor(
+    public readonly tag: string,
+    public readonly bytes: number,
+    public readonly limit: number,
+  ) {
+    super(
+      `the rule-set of tag "${tag}" would be about ${Math.ceil(bytes / 1048576)} MB, over the ${Math.floor(limit / 1048576)} MB the panel builds (GEO_CACHE_MAX_MB)`,
+    );
+    this.name = 'GeoRuleSetTooLargeError';
+  }
+}
+
+/** Bytes a fallback build (strings in Sets) may take: the lean path does not
+ *  use it, and a tag this big in strings costs ~5x its JSON in the heap. */
+const FALLBACK_MAX_JSON_BYTES = 8 * 1024 * 1024;
+
+/**
+ * `JSON.stringify(rule-set of tag)` as bytes, for the whole `<tag>` without
+ * attributes of a geosite file, built from the file's own bytes: the values
+ * are never made strings. One pass notes where each value lies, the groups are
+ * sorted as index arrays (4 bytes an entry, against four Sets of strings: 425
+ * MB of heap for 1.64 million domains), and the JSON is written into one
+ * Buffer of the exact size. The bytes equal what geositeRuleSet gives through
+ * JSON.stringify; a value that needs escaping or sorts differently by UTF-16
+ * (a code point above U+FFFF) takes that path instead, which is refused above
+ * FALLBACK_MAX_JSON_BYTES. Past `maxBytes` of JSON: GeoRuleSetTooLargeError.
+ */
+export function geositeRuleSetBytes(buf: Uint8Array, index: GeoDatIndex, tag: string, maxBytes: number): Buffer {
+  if (index.kind !== 'geosite') throw new Error('geositeRuleSetBytes on a geoip file');
+  const [base, ...attrParts] = tag.split('@');
+  const t = findTag(index, base!);
+  const slow = (estimate: number): Buffer => {
+    if (estimate > FALLBACK_MAX_JSON_BYTES) throw new GeoRuleSetTooLargeError(tag, estimate, FALLBACK_MAX_JSON_BYTES);
+    return Buffer.from(JSON.stringify(geositeRuleSet(buf, index, tag)));
+  };
+  // Attributes name a subset: rare and small, and read through the strings.
+  if (attrParts.length > 0) return slow(t.end - t.start);
+
+  const n = t.entries;
+  const starts = new Uint32Array(n);
+  const ends = new Uint32Array(n);
+  const types = new Uint8Array(n);
+  const dots = new Uint8Array(n);
+  let count = 0;
+  let plain = true;
+  let estimate = 0;
+  const r = new Reader(buf, t.start, t.end);
+  while (!r.done()) {
+    const { field, wire, at } = r.key();
+    if (field !== 2) {
+      r.skip(wire, at);
+      continue;
+    }
+    const { start, end } = r.bytes();
+    const d = new Reader(buf, start, end);
+    let type = 0;
+    let vs = 0;
+    let ve = 0;
+    while (!d.done()) {
+      const k = d.key();
+      if (k.field === 1) {
+        type = d.varint();
+        if (type > 3) throw new GeoDatError(`domain type ${type} is none of plain, regex, domain, full`, k.at);
+      } else if (k.field === 2) {
+        const v = d.bytes();
+        vs = v.start;
+        ve = v.end;
+      } else d.skip(k.wire, k.at);
+    }
+    if (ve === vs) throw new GeoDatError('a domain with no value', end);
+    let dot = 0;
+    for (let i = vs; i < ve; i++) {
+      const b = buf[i]!;
+      if (b === 0x2e) dot = 1;
+      else if (b < 0x20 || b === 0x22 || b === 0x5c || b >= 0xf0) plain = false;
+    }
+    starts[count] = vs;
+    ends[count] = ve;
+    types[count] = type;
+    dots[count] = dot;
+    count++;
+    estimate += (ve - vs + 4) * (type === 2 ? 2 : 1);
+  }
+  if (estimate > maxBytes) throw new GeoRuleSetTooLargeError(tag, estimate, maxBytes);
+  if (!plain) return slow(estimate);
+
+  const cmp = (a: number, b: number): number => {
+    const as = starts[a]!;
+    const bs = starts[b]!;
+    const al = ends[a]! - as;
+    const bl = ends[b]! - bs;
+    const m = al < bl ? al : bl;
+    for (let i = 0; i < m; i++) {
+      const x = buf[as + i]!;
+      const y = buf[bs + i]!;
+      if (x !== y) return x - y;
+    }
+    return al - bl;
+  };
+  /** The entries `pick` takes, sorted, equal values once. */
+  const group = (pick: (i: number) => boolean): Uint32Array => {
+    let m = 0;
+    for (let i = 0; i < count; i++) if (pick(i)) m++;
+    const ids = new Uint32Array(m);
+    m = 0;
+    for (let i = 0; i < count; i++) if (pick(i)) ids[m++] = i;
+    ids.sort(cmp);
+    let w = 0;
+    for (let i = 0; i < ids.length; i++) if (i === 0 || cmp(ids[i - 1]!, ids[i]!) !== 0) ids[w++] = ids[i]!;
+    return ids.subarray(0, w);
+  };
+  const lists: { key: string; ids: Uint32Array; prefix: number }[] = [
+    { key: 'domain', ids: group((i) => types[i] === 3 || (types[i] === 2 && dots[i] === 1)), prefix: 0 },
+    { key: 'domain_suffix', ids: group((i) => types[i] === 2), prefix: 1 },
+    { key: 'domain_keyword', ids: group((i) => types[i] === 0), prefix: 0 },
+    { key: 'domain_regex', ids: group((i) => types[i] === 1), prefix: 0 },
+  ].filter((l) => l.ids.length > 0);
+  if (lists.length === 0) return Buffer.from('{"version":2,"rules":[]}');
+
+  // `["a","b"]` each: 2 brackets, a comma between, two quotes and the value.
+  let size = '{"version":2,"rules":[{'.length + '}]}'.length + (lists.length - 1);
+  for (const l of lists) {
+    size += `"${l.key}":[]`.length + (l.ids.length - 1);
+    for (const id of l.ids) size += 2 + l.prefix + ends[id]! - starts[id]!;
+  }
+  if (size > maxBytes) throw new GeoRuleSetTooLargeError(tag, size, maxBytes);
+  const out = Buffer.allocUnsafe(size);
+  let o = out.write('{"version":2,"rules":[{', 0, 'latin1');
+  lists.forEach((l, li) => {
+    if (li > 0) out[o++] = 0x2c;
+    o += out.write(`"${l.key}":[`, o, 'latin1');
+    l.ids.forEach((id, k) => {
+      if (k > 0) out[o++] = 0x2c;
+      out[o++] = 0x22;
+      if (l.prefix) out[o++] = 0x2e;
+      out.set(buf.subarray(starts[id]!, ends[id]!), o);
+      o += ends[id]! - starts[id]!;
+      out[o++] = 0x22;
+    });
+    out[o++] = 0x5d;
+  });
+  o += out.write('}]}', o, 'latin1');
+  return out;
+}
+
 const DOMAIN_TYPES = ['plain', 'regex', 'domain', 'full'] as const;
 
 /** The domains of one tag of a geosite file, as the file holds them (the
@@ -555,4 +703,17 @@ export function formatIp(ip: Uint8Array): string {
   const hex = (g: number[]) => g.map((x) => x.toString(16)).join(':');
   if (bestLen < 2) return hex(groups);
   return `${hex(groups.slice(0, bestStart))}::${hex(groups.slice(bestStart + bestLen))}`;
+}
+
+/** `JSON.stringify(geoipRuleSet(...))` as bytes, refused past `maxBytes`: the
+ *  estimate is the entries (a CIDR is about 20 bytes of JSON, 64 in strings). */
+export function geoipRuleSetBytes(buf: Uint8Array, index: GeoDatIndex, tag: string, maxBytes: number): Buffer {
+  const t = findTag(index, tag.startsWith('!') ? tag.slice(1) : tag);
+  if (t.entries * 64 > maxBytes) throw new GeoRuleSetTooLargeError(tag, t.entries * 64, maxBytes);
+  return Buffer.from(JSON.stringify(geoipRuleSet(buf, index, tag)));
+}
+
+/** The rule-set of one tag as the JSON bytes sing-box reads, whichever kind. */
+export function ruleSetBytes(buf: Uint8Array, index: GeoDatIndex, tag: string, maxBytes: number): Buffer {
+  return index.kind === 'geoip' ? geoipRuleSetBytes(buf, index, tag, maxBytes) : geositeRuleSetBytes(buf, index, tag, maxBytes);
 }

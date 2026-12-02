@@ -9,6 +9,7 @@ import { isIP } from 'node:net';
 import { DnsRulesSchema, dnsRuleProblem } from '../routing-presets/routing-presets.dns.js';
 import { prisma } from '../../prisma.js';
 import { getLogger } from '../../lib/infra/logger.js';
+import { DEFAULT_PANEL_TIMEZONE, isValidTimeZone } from '../../lib/util/time-zone.js';
 
 /**
  * Resolved subscription-related settings. Read by `/sub/:token` to set
@@ -118,6 +119,16 @@ export interface SubscriptionSettings {
 // (invalidateSubscriptionSettingsCache) for instant admin feedback.
 const SETTINGS_CACHE_TTL_MS = 60_000;
 let settingsCache: { value: SubscriptionSettings; expiresAt: number } | null = null;
+
+/**
+ * The panel's time zone (22.4), `UTC` when none is saved or the saved one is
+ * not a zone this runtime knows. Read straight from the table: it is asked
+ * every ten minutes, not per request.
+ */
+export async function getPanelTimezone(): Promise<string> {
+  const row = await prisma.appSetting.findUnique({ where: { key: 'panelTimezone' }, select: { value: true } });
+  return typeof row?.value === 'string' && isValidTimeZone(row.value) ? row.value : DEFAULT_PANEL_TIMEZONE;
+}
 
 /** Clear the subscription-settings cache. Call after any settings write. */
 export function invalidateSubscriptionSettingsCache(): void {

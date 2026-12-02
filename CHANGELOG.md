@@ -7,6 +7,20 @@ All notable changes to Iceslab are documented here. Format loosely follows
 
 ### Added
 
+- **Large geo files** (milestone 22.1). A set's file may be up to
+  `GEO_FILE_MAX_BYTES` (128 MiB by default, at most 192 MiB; the screen takes
+  the value from the panel): runetfreedom's `geosite.dat` (91 MB) is accepted
+  and reaches the nodes. The node agent takes up to 192 MiB a file; an older
+  agent answers 413, and then only that file stays off the node, with the cause
+  in the push journal and on the node card ("the agent is older, update it").
+  The panel reads and writes a file in 8 MB parts (no hex or base64 string of
+  the whole file in the heap), keeps one cache of files by sha256
+  (`GEO_CACHE_MAX_MB`, 160 by default) for pushes, public delivery, `.srs` and
+  `ext:` lists, builds the rule-set of a large tag from the file's bytes (a tag
+  of 1.6 million domains took 425 MB of heap, now a few) and refuses one over
+  the budget with its size named. An `ext:` category over the 5000-entry limit
+  is refused from the index, before it is read. Set `BACKEND_MEM_LIMIT=2g` for
+  files this size.
 - **Several entry protocols of a cascade** (milestone 21.1), screen and move.
   The cascade editor picks any number of entry protocols (xray, Hysteria2,
   AmneziaWG, plain WireGuard, TUIC, AnyTLS, ShadowTLS, Shadowsocks on sing-box);

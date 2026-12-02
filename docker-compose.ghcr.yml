@@ -147,6 +147,9 @@ services:
       # .env.production.example.
       GEO_SELF_HOST: ${GEO_SELF_HOST:-false}
       GEO_ARTIFACT_TOKEN: ${GEO_ARTIFACT_TOKEN:-}
+      GEO_FILE_MAX_BYTES: ${GEO_FILE_MAX_BYTES:-134217728}
+      GEO_CACHE_MAX_MB: ${GEO_CACHE_MAX_MB:-160}
+      GEO_KEEP_VERSIONS: ${GEO_KEEP_VERSIONS:-3}
       RATE_LIMIT_GEO_PER_MIN: ${RATE_LIMIT_GEO_PER_MIN:-60}
       # Region lists written into xray-json split presets; see .env.production.example.
       SUBSCRIPTION_XRAY_GEO_INLINE: ${SUBSCRIPTION_XRAY_GEO_INLINE:-false}

@@ -151,13 +151,14 @@ server {
     }
 
     # ───── Geo set uploads (phase 9.1g) ─────
-    # The one place a body may be large: a geo list of up to 64 MB
-    # (GEO_FILE_MAX_BYTES), plus the multipart framing, so 65m. Only these two
+    # The one place a body may be large: a geo list of up to 192 MiB
+    # (the most GEO_FILE_MAX_BYTES may be set to; 128 MiB by default), plus the
+    # multipart framing, so 193m. Only these two
     # routes; every other request keeps the 2m above. Not buffered to disk
     # here, and a longer read timeout, because the backend checks the file
     # (and writes it to the database) inside the request.
     location ~ ^/api/geo-sets/(upload|[0-9a-f-]+/file)$ {
-        client_max_body_size 65m;
+        client_max_body_size 193m;
         proxy_request_buffering off;
         proxy_pass http://$backend;
         proxy_http_version 1.1;

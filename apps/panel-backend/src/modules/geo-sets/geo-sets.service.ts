@@ -1,8 +1,10 @@
 import {
+  GEO_AUTO_ROLLOUT_WINDOW,
   GEO_BUILTIN_NAMES,
   GEO_SET_NAME,
   type GeoCompositeCategory,
   type GeoRolloutPlan,
+  type GeoRolloutResult,
   type GeoSetDto,
   type GeoSetKind,
   type GeoSetSource,
@@ -39,6 +41,7 @@ export type GeoInvalidReason =
   | 'too-large'
   | 'file'
   | 'composite'
+  | 'window'
   | 'source-not-editable';
 
 export class GeoSetInvalidError extends Error {
@@ -118,6 +121,8 @@ const SET_SELECT = {
   status: true,
   checkedAt: true,
   error: true,
+  autoRollout: true,
+  autoRolloutWindow: true,
   currentVersionId: true,
   createdAt: true,
   updatedAt: true,
@@ -227,6 +232,8 @@ async function toDto(s: SetRow, sites: GeoUseSite[]): Promise<GeoSetDto> {
       : null,
     usedByRules: sites.filter((x) => x.ref.set === s.name).length,
     nodes: { total: nodes.length, behind },
+    autoRollout: s.autoRollout,
+    autoRolloutWindow: s.autoRolloutWindow,
     createdAt: s.createdAt.toISOString(),
     updatedAt: s.updatedAt.toISOString(),
   };
@@ -285,6 +292,12 @@ function checkName(name: string): void {
 
 /** http(s) to a public host (A-115: no loopback, private or metadata
  *  address; the same check runs again on every fetch and redirect). */
+function checkAutoRolloutWindow(w: string): void {
+  if (!GEO_AUTO_ROLLOUT_WINDOW.test(w) || w.slice(0, 5) === w.slice(6)) {
+    throw new GeoSetInvalidError('window', 'the window is HH:MM-HH:MM (24 hours, panel time zone), the two ends differ, e.g. 03:00-05:00 or 22:00-06:00');
+  }
+}
+
 function checkUrl(url: string): void {
   try {
     assertPublicHttpUrl(url);
@@ -483,6 +496,9 @@ export interface PatchSetInput {
   refreshHours?: number;
   /** A composite set's new definition. */
   categories?: GeoCompositeCategory[];
+  /** 22.4: roll new versions out automatically; the window, null = any time. */
+  autoRollout?: boolean;
+  autoRolloutWindow?: string | null;
 }
 
 /**
@@ -492,8 +508,10 @@ export interface PatchSetInput {
  */
 export async function patchSet(id: string, input: PatchSetInput): Promise<GeoSetDto> {
   const s = await mustFind(id);
+  if (input.autoRolloutWindow != null) checkAutoRolloutWindow(input.autoRolloutWindow);
   const touchesSource = input.url !== undefined || input.sha256Source !== undefined || input.sha256 !== undefined || input.refreshHours !== undefined;
-  if (s.sourceType === 'builtin') {
+  const onlyAuto = input.name === undefined && !touchesSource && input.categories === undefined;
+  if (s.sourceType === 'builtin' && !onlyAuto) {
     throw new GeoSetInvalidError('source-not-editable', 'a built-in set follows the panel\'s pin and has nothing to edit');
   }
   if (input.categories !== undefined && s.sourceType !== 'composite') {
@@ -509,7 +527,16 @@ export async function patchSet(id: string, input: PatchSetInput): Promise<GeoSet
     sha256Manual?: string | null;
     refreshHours?: number;
     compositeDef?: Prisma.InputJsonValue;
+    autoRollout?: boolean;
+    autoRolloutWindow?: string | null;
+    autoRolloutNotified?: string | null;
   } = {};
+  if (input.autoRollout !== undefined) {
+    data.autoRollout = input.autoRollout;
+    // Switched on again: a version it is blocked on is news once more.
+    if (input.autoRollout && !s.autoRollout) data.autoRolloutNotified = null;
+  }
+  if (input.autoRolloutWindow !== undefined) data.autoRolloutWindow = input.autoRolloutWindow;
   if (input.name !== undefined && input.name !== s.name) {
     checkName(input.name);
     await nameFree(input.name, id);
@@ -645,9 +672,13 @@ export async function rolloutPlan(id: string): Promise<GeoRolloutPlan> {
  * Moves every pin of the set to current and pushes the nodes the plan names:
  * those with a file to send, and those whose pin moved. `version` is the one
  * the operator confirmed; a set that moved since is refused, not guessed.
- * Answers how many nodes were pushed.
+ * Answers how many nodes were pushed, how many pins moved, and whether there
+ * was nothing to send at all (`upToDate`): a push after a policy save moves the
+ * pins of a node that names the set (`nodeGeoFor`, pinMissing) and lays the
+ * file out, so the rollout that follows finds nothing left to do, which
+ * `{nodes: 0}` alone read as a failure.
  */
-export async function rollout(id: string, version: string): Promise<{ nodes: number }> {
+export async function rollout(id: string, version: string): Promise<GeoRolloutResult> {
   const s = await mustFind(id);
   if (!s.current || !s.currentVersionId) throw new GeoSetNotVerifiedError(s.name);
   if (s.current.version !== version) throw new GeoRolloutStaleError(s.current.version, version);
@@ -669,5 +700,5 @@ export async function rollout(id: string, version: string): Promise<{ nodes: num
   // node that by its own report does not hold what its pin says.
   const pushed = plan.nodes.filter((n) => moving.has(n.id) || n.filesToSend.length > 0).map((n) => n.id);
   if (pushed.length > 0) eventBus.emit('geo.rolledOut', { geoSetId: id, nodeIds: pushed });
-  return { nodes: pushed.length };
+  return { nodes: pushed.length, pinsMoved: moving.size, upToDate: pushed.length === 0 };
 }

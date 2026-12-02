@@ -25,8 +25,12 @@ import (
 // agent's unit already may write.
 const DefaultDir = "/etc/iceslab-node/geo"
 
-// MaxFileBytes is the ceiling of one file, the panel's GEO_FILE_MAX_BYTES.
-const MaxFileBytes = 64 << 20
+// MaxFileBytes is the ceiling of one file: the most the panel's
+// GEO_FILE_MAX_BYTES may be set to (192 MiB; its default is 128 MiB). The
+// panel decides what it lays out, the agent only has to take what it is
+// sent. Until 22.1 this was 64 MiB and runetfreedom's geosite.dat (91 MB) got
+// a 413 here; an agent still at 64 MiB is named in the panel's push log.
+const MaxFileBytes = 192 << 20
 
 // assetName is GEO_ASSET_NAME in packages/shared/src/geo.ts, character for
 // character; contract-mirror.test.ts holds the two equal. Nothing with a

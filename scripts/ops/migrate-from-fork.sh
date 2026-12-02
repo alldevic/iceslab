@@ -342,7 +342,7 @@ do_run() {
         [[ "$typed" == "$LOSS_SENTENCE" ]] || { log_err "not confirmed; nothing was changed"; exit 1; }
     fi
     step_done
-    confirm "The panel will be stopped for the length of the move (copy, ~54 migrations, transforms; the images are built already). Go on?" || { log_err "stopped; nothing was changed"; exit 1; }
+    confirm "The panel will be stopped for the length of the move (copy, ~56 migrations, transforms; the images are built already). Go on?" || { log_err "stopped; nothing was changed"; exit 1; }
 
     step 4 "backup of the old database"
     backup_with_db "$(env_value POSTGRES_DB)" "before"

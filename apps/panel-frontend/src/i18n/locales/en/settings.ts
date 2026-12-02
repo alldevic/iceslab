@@ -118,6 +118,8 @@ export const settings = {
       // A-237: an empty name is refused, not replaced with «Iceslab».
       brandNameEmpty: 'The name cannot be empty.',
       brandNameEmptyHint: 'Empty: the panel is called Iceslab.',
+      timezone: 'Panel time zone',
+      timezoneDesc: 'The clock the time windows are read by, for example the window of an automatic geo rollout. Default UTC.',
     },
   },
 

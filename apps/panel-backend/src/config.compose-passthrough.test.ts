@@ -103,6 +103,7 @@ describe('the fork switches are passed through by both compose files', () => {
     'PANEL_PUBLIC_IP6',
     'REMNAWAVE_COMPAT_ENABLED',
     'GEO_SELF_HOST',
+    'GEO_KEEP_VERSIONS',
   ];
   it.each(['docker-compose.prod.yml', 'docker-compose.ghcr.yml'])('%s', (file) => {
     const src = readFileSync(resolve(repoRoot, file), 'utf8');

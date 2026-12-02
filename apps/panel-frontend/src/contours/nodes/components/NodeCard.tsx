@@ -328,7 +328,10 @@ export function NodeCard({
             g.state === 'same'
               ? t('nodeCard.geoSame', { version: g.version })
               : g.state === 'behind'
-                ? t('nodeCard.geoBehind', { sets: g.sets.join(', ') })
+                ? t('nodeCard.geoBehind', { sets: g.sets.join(', ') }) +
+                  (g.oldAgentLarge.length > 0
+                    ? ` ${t('nodeCard.geoOldAgent', { files: g.oldAgentLarge.join(', ') })}`
+                    : '')
                 : t('nodeCard.geoUnreported');
           return (
             <Box style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

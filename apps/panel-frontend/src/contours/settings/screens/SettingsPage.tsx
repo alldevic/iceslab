@@ -170,6 +170,9 @@ export function SettingsPage() {
 
 /* ───── Customization ───────────────────────────────────────────────────── */
 
+/** IANA zones the browser knows, UTC first (22.4: the clock of the geo rollout window). */
+const timezoneOptions = ['UTC', ...Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC')];
+
 function CustomizationCard() {
   const { t, i18n } = useTranslation();
   const qc = useQueryClient();
@@ -204,6 +207,16 @@ function CustomizationCard() {
         title: t('settingsNotify.saveErrorTitle'),
         message: apiErrorMessage(err),
       }),
+  });
+
+  const timezoneMutation = useMutation({
+    mutationFn: (panelTimezone: string) => updateSettings({ panelTimezone }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['settings'] });
+      notifications.show({ color: 'green', message: t('settingsNotify.savedOk') });
+    },
+    onError: (err) =>
+      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) }),
   });
 
   /**
@@ -250,6 +263,20 @@ function CustomizationCard() {
           </Box>
         )}
         <Hint>{t('settings.customization.brandNameDesc')}</Hint>
+      </Stack>
+
+      <Stack gap={6}>
+        <FieldLabel>{t('settings.customization.timezone')}</FieldLabel>
+        <Select
+          searchable
+          aria-label={t('settings.customization.timezone')}
+          data={timezoneOptions}
+          value={settingsQuery.data?.panelTimezone ?? 'UTC'}
+          disabled={!settingsQuery.data}
+          allowDeselect={false}
+          onChange={(v) => v && timezoneMutation.mutate(v)}
+        />
+        <Hint>{t('settings.customization.timezoneDesc')}</Hint>
       </Stack>
 
       <Stack gap={6}>

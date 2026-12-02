@@ -9,7 +9,7 @@ import { ROOT, datFile, domain, site } from '../../../tests/helpers/geo-dat.js';
 import { stubNodeRoster } from '../../../tests/helpers/node-roster.js';
 import { NodeRequestError, NodeTransport } from '../nodes/nodes.transport.js';
 import { ensureBuiltinSets, ingestGeoFile, sha256Hex } from './geo-sets.store.js';
-import { geoVersionOf, layOutGeo, nodeGeoFor } from './geo-push.js';
+import { geoVersionOf, layOutGeo, nodeGeoFor, type GeoLayOutNote } from './geo-push.js';
 import { xrayGeoEntry } from './geo-refs.js';
 
 /**
@@ -135,6 +135,49 @@ describe('laying the files out', () => {
     const node = await nodeWithPolicy(['ext:mine:ads']);
     expect((await nodeGeoFor(node, { pinMissing: false }))!.files).toHaveLength(1);
     expect(await prisma.nodeGeoPin.count()).toBe(0);
+  });
+});
+
+describe('a file the agent refuses as too large (an agent from before 22.1)', () => {
+  /** An agent that answers 413 to the named files, as the old one does above 64 MiB. */
+  function oldAgent(refuse: (name: string) => boolean) {
+    const a = agent({});
+    const put = a.transport.putAsset.bind(a.transport);
+    (a.transport as unknown as { putAsset: typeof put }).putAsset = async (name, bytes, sha256) => {
+      if (refuse(name)) throw new NodeRequestError(`Node refused ${name}: 413 the ceiling is 67108864 bytes`, 413, null);
+      return put(name, bytes, sha256);
+    };
+    return a;
+  }
+
+  it('only that file stays off the node, with the cause; the rest of the push goes on', async () => {
+    await mine();
+    const other = await prisma.geoSet.create({ data: { name: 'other', kind: 'geosite', sourceType: 'upload' }, select: { id: true } });
+    await ingestGeoFile(other.id, { bytes: v2 });
+    const node = await nodeWithPolicy(['ext:mine:ads', 'ext:other:ads']);
+    const a = oldAgent((name) => name === 'iceslab-mine.dat');
+    const notes: GeoLayOutNote[] = [];
+    const geo = await layOutGeo(a.transport, node, notes);
+    expect(geo!.files.map((f) => f.name)).toEqual(['iceslab-other.dat']);
+    expect(a.put.map((p) => p.name)).toEqual(['iceslab-other.dat']);
+    expect(notes).toEqual([{ name: 'iceslab-mine.dat', reason: expect.stringContaining('the node agent refused the file as too large') }]);
+  });
+
+  it('a file over 64 MiB names the old agent and its limit', async () => {
+    const { agentRefusedSize } = await import('./geo-push.js');
+    expect(agentRefusedSize(91 * 1024 * 1024)).toBe(
+      'the node agent is older than this panel: it takes a geo file up to 64 MiB and this one is 91 MiB; update the agent',
+    );
+  });
+
+  it('any other refusal still fails the push, as before', async () => {
+    await mine();
+    const node = await nodeWithPolicy(['ext:mine:ads']);
+    const a = agent({});
+    (a.transport as unknown as { putAsset: () => Promise<never> }).putAsset = async () => {
+      throw new NodeRequestError('507', 507, null);
+    };
+    await expect(layOutGeo(a.transport, node)).rejects.toBeInstanceOf(NodeRequestError);
   });
 });
 

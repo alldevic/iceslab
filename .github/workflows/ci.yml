@@ -118,6 +118,7 @@ jobs:
               - 'apps/panel-backend/src/modules/amneziawg/tunnel-prefix.ts'
               - 'apps/panel-backend/src/lib/util/uuid-schema.ts'
               - 'apps/panel-backend/src/lib/util/header-url.ts'
+              - 'apps/panel-backend/src/lib/util/time-zone.ts'
             node:
               - *common
               - 'apps/node/**'
