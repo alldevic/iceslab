@@ -190,7 +190,7 @@ The script does not do these, in this order:
    nothing out). To switch an installation moved by an earlier version of this
    script, where `default` was mapped to the built-in sets, create the two url
    sets by hand (URLs above, checksum source `sidecar`), choose them as the
-   category source on the geo screen, and roll them out through the rollout
+   category source in Settings (see "Source of categories" below), and roll them out through the rollout
    plan; an `ext-ip:geo-custom-ip:...` workaround in a rule can stay or go.
 3. **Look at what was not converted**: `egress-policies-not-converted.json`, the
    response rules that differ from a fresh install, and the warnings of the
