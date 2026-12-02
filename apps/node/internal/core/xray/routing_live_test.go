@@ -60,6 +60,11 @@ func TestAPolicyChangeOnARunningCoreIsNotARestart(t *testing.T) {
 	if err := a.ApplyInbound(443, inboundWire(t, "aaaaaaaa-1111-4000-8000-000000000001", 443)); err != nil {
 		t.Fatal(err)
 	}
+	// The node's first policy restarts the core once (its dns section is tagged
+	// from then on, 22.7); the change measured below is a later one.
+	if err := a.ApplyPolicy(json.RawMessage(`{"rules":[{"match":{"port":"26"},"action":{"kind":"block"}}]}`)); err != nil {
+		t.Fatalf("ApplyPolicy (first): %v", err)
+	}
 	a.mu.Lock()
 	before := a.proc
 	a.mu.Unlock()
@@ -98,6 +103,11 @@ func TestTheFirstIPRuleAndTheLastOneGoOutAsARestart(t *testing.T) {
 	a, path := validatingAdapter(t, c)
 	if err := a.ApplyInbound(443, inboundWire(t, "aaaaaaaa-1111-4000-8000-000000000001", 443)); err != nil {
 		t.Fatal(err)
+	}
+	// The node's first policy restarts the core once (its dns section is tagged
+	// from then on, 22.7); the change measured below is a later one.
+	if err := a.ApplyPolicy(json.RawMessage(`{"rules":[{"match":{"domain":["geosite:cn"]},"action":{"kind":"block"}}]}`)); err != nil {
+		t.Fatalf("ApplyPolicy (first): %v", err)
 	}
 	proc := func() *subprocess.Subprocess {
 		a.mu.Lock()
@@ -181,6 +191,12 @@ func TestLiveRoutingChangeKeepsOpenStreamsAndActs(t *testing.T) {
 	wire := []byte(`{"inboundId":"cccccccc-3333-4000-8000-000000000003","subprotocol":"socks","security":"none","network":"raw"}`)
 	if err := a.ApplyInbound(socksPort, wire); err != nil {
 		t.Fatalf("ApplyInbound: %v", err)
+	}
+
+	// The node's first policy restarts the core once (its dns section is tagged
+	// from then on, 22.7); the change measured below is a later one.
+	if err := a.ApplyPolicy(json.RawMessage(`{"rules":[{"match":{"port":"26"},"action":{"kind":"block"}}]}`)); err != nil {
+		t.Fatalf("ApplyPolicy (first): %v", err)
 	}
 
 	echo, err := net.Listen("tcp", "127.0.0.1:0")

@@ -25,6 +25,17 @@ import (
 	"github.com/icecompany-tech/iceslab/apps/node/internal/dto"
 )
 
+// dnsInternalTag names the core's own DNS client in routing, so a rule can send
+// its queries out (22.7).
+const dnsInternalTag = "dns-internal"
+
+// hasCascadeFragments tells a cascade hop from a node with none: nil and empty
+// fragments render the same, as a plain node.
+func hasCascadeFragments(c *CascadeFragments) bool {
+	return c != nil && (len(c.Inbounds) > 0 || len(c.Outbounds) > 0 || len(c.RoutingRules) > 0 ||
+		len(c.Balancers) > 0 || len(c.Observatory) > 0)
+}
+
 // buildPolicyRules turns the node-level policy into xray routing rules.
 //
 // The translation is the whole reason the policy travels as a model instead of
@@ -970,6 +981,24 @@ func renderMultiConfigInto(
 		},
 	}
 
+	// 22.7: the core's own name lookups (the `dns` section, tagged below) go
+	// through routing like any traffic, and on a node whose policy ends in a
+	// catch-all block they land in that block: every server waits out its
+	// timeout, the name is asked twice, ~16 s on each connection by name. They
+	// are sent out directly, right under the management rule. Only a node with a
+	// policy and no cascade: a node without a policy has nothing to block them,
+	// and a cascade entry's DNS takes the shared path (the customer's decision),
+	// so both render byte-identically to before.
+	internalDns := len(policy) > 0 && !hasCascadeFragments(cascade)
+	if internalDns {
+		direct := map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{dnsInternalTag},
+			"outboundTag": "direct",
+		}
+		rules = append(rules[:1], append([]any{direct}, rules[1:]...)...)
+	}
+
 	// The cascade fragments are two widths of rule in one list, and the policy
 	// goes between them. See cutCascadeRulesAtTheFirstDoor: the narrow ones (the
 	// A4 grants, the QUIC block) stay above, the doors below.
@@ -1137,6 +1166,9 @@ func renderMultiConfigInto(
 	// host's resolver alone, which took every host of the core down with it.
 	if dnsSection == nil {
 		dnsSection = defaultDnsSection(ipv6)
+	}
+	if internalDns {
+		dnsSection["tag"] = dnsInternalTag
 	}
 	doc["dns"] = dnsSection
 	// A balanced entry also carries the top-level `observatory` (nil on every

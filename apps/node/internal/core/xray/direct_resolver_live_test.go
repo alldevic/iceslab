@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,7 +81,9 @@ func TestTheDirectOutboundReachesANameOnlyTheCoreResolves(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(bin, "run", "-c", path)
-		var logs strings.Builder
+		// xray writes while the test reads (a failed wait, the answer): the
+		// buffer is locked, or `go test -race` reports the test itself.
+		var logs lockedLog
 		cmd.Stdout, cmd.Stderr = &logs, &logs
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -132,4 +135,23 @@ func waitListening(addr string, within time.Duration) bool {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+// lockedLog is a strings.Builder a running process writes to while the test
+// reads it.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

@@ -13,7 +13,8 @@
       "1.1.1.1",
       "8.8.8.8",
       "localhost"
-    ]
+    ],
+    "tag": "dns-internal"
   },
   "inbounds": [
     {
@@ -103,6 +104,13 @@
           "api-in"
         ],
         "outboundTag": "api",
+        "type": "field"
+      },
+      {
+        "inboundTag": [
+          "dns-internal"
+        ],
+        "outboundTag": "direct",
         "type": "field"
       },
       {
