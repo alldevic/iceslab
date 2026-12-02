@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { coerceCategories, coerceSources, normalizeTag, planGeo, rewriteDeep, rewriteExt } from './geo.js';
+import { coerceCategories, coerceSources, defaultFinding, normalizeTag, planGeo, rewriteDeep, rewriteExt, sourcesOf, virtualDefault } from './geo.js';
 
 const sources = coerceSources([
-  { id: 'default', name: 'runetfreedom (official)', geositeUrl: 'https://x/geosite.dat', geoipUrl: 'https://x/geoip.dat', enabled: true, refreshIntervalHours: 24, trusted: true },
+  { id: 'default', name: 'runetfreedom (official)', geositeUrl: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat', geoipUrl: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat', enabled: true, refreshIntervalHours: 24, trusted: true },
   { id: 's1', name: 'My Source!', geositeUrl: 'https://geo.example.org/geosite.dat', geoipUrl: 'https://geo.example.org/geoip.dat', enabled: true, refreshIntervalHours: 12 },
   { id: 's2', name: 'Only IPs', geoipUrl: 'https://geo.example.org/only.dat', enabled: true },
   { id: 's3', name: 'Off', geositeUrl: 'https://geo.example.org/off.dat', enabled: false },
@@ -10,9 +10,11 @@ const sources = coerceSources([
 ]);
 
 describe('geo sources and categories of the old fork -> geo sets', () => {
-  it('the default source is not carried, the others become one url set per kind', () => {
+  it('the default source and the others become one url set per kind', () => {
     const p = planGeo(sources, [], new Set());
     expect(p.urlSets.map((s) => [s.name, s.kind, s.refreshHours])).toEqual([
+      ['rf-geosite', 'geosite', 24],
+      ['rf-geoip', 'geoip', 24],
       ['my-source-site', 'geosite', 12],
       ['my-source-ip', 'geoip', 12],
       ['only-ips-ip', 'geoip', 24],
@@ -22,7 +24,7 @@ describe('geo sources and categories of the old fork -> geo sets', () => {
 
   it('names stay free of the taken and the reserved ones', () => {
     const p = planGeo(sources, [], new Set(['my-source-site']));
-    expect(p.urlSets[0]!.name).toBe('my-source-2-site');
+    expect(p.urlSets.map((s) => s.name)).toContain('my-source-2-site');
   });
 
   it('a category becomes a domain and an address category of the two composite sets, names lower-cased', () => {
@@ -35,7 +37,7 @@ describe('geo sources and categories of the old fork -> geo sets', () => {
     expect(dom).toMatchObject({ name: 'geo-custom', kind: 'geosite' });
     expect(dom!.categories[0]).toEqual({
       name: 'mycat',
-      refs: [{ set: 'geosite', tag: 'category-ru' }, { set: 'my-source-site', tag: 'streaming' }],
+      refs: [{ set: 'rf-geosite', tag: 'category-ru' }, { set: 'my-source-site', tag: 'streaming' }],
       manual: ['example.org'],
       exclude: ['bad.example.org'],
       enabled: true,
@@ -77,5 +79,53 @@ describe('geo sources and categories of the old fork -> geo sets', () => {
 
   it('normalizeTag', () => {
     expect(normalizeTag('A.B_c-D')).toBe('a-b_c-d');
+  });
+
+  describe('the default source', () => {
+    const cats = coerceCategories([{ id: 'c', name: 'MyCat', domainRefs: [{ sourceId: 'default', category: 'category-ru' }], ipRefs: [{ sourceId: 'default', category: 'ru' }] }]);
+
+    it('virtual (geoSources never written): runetfreedom releases, refs and the category source follow', () => {
+      const p = planGeo(sourcesOf(undefined, {}), cats, new Set());
+      expect(p.urlSets).toEqual([
+        { name: 'rf-geosite', kind: 'geosite', url: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat', refreshHours: 24, fromSource: 'runetfreedom (official)', isDefault: true },
+        { name: 'rf-geoip', kind: 'geoip', url: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat', refreshHours: 24, fromSource: 'runetfreedom (official)', isDefault: true },
+      ]);
+      expect(p.composites[0]!.categories[0]!.refs).toEqual([{ set: 'rf-geosite', tag: 'category-ru' }]);
+      expect(p.composites[1]!.categories[0]!.refs).toEqual([{ set: 'rf-geoip', tag: 'ru' }]);
+      expect(p.categorySource).toEqual({ geosite: 'rf-geosite', geoip: 'rf-geoip' });
+      const f = defaultFinding(p)!;
+      expect(f.message).toContain('until the first of them is verified the built-in sets');
+      expect(f.message).not.toMatch(/\d+ (domains|networks|entries)/);
+      expect(f.details).toMatchObject({ categoryRefsMoved: ['rf-geosite', 'rf-geoip'] });
+    });
+
+    it('the env override of the old fork is the virtual default URL', () => {
+      const d = virtualDefault({ GEO_SOURCE_GEOSITE_URL: 'https://mirror.example.org/gs.dat', GEO_SOURCE_GEOIP_URL: 'https://mirror.example.org/gi.dat' });
+      const p = planGeo([d], [], new Set());
+      expect(p.urlSets.map((s) => [s.name, s.url])).toEqual([['fork-default-geosite', 'https://mirror.example.org/gs.dat'], ['fork-default-geoip', 'https://mirror.example.org/gi.dat']]);
+    });
+
+    it('a stored default keeps its URLs and interval; a raw runetfreedom URL is still runetfreedom', () => {
+      const p = planGeo(coerceSources([{ id: 'default', name: 'x', geositeUrl: 'https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geosite.dat', geoipUrl: 'https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geoip.dat', refreshIntervalHours: 6 }]), [], new Set());
+      expect(p.urlSets.map((s) => [s.name, s.refreshHours])).toEqual([['rf-geosite', 6], ['rf-geoip', 6]]);
+    });
+
+    it('a name taken by an installed set gets a suffix and the finding says so', () => {
+      const p = planGeo(sourcesOf(undefined, {}), cats, new Set(['rf-geoip']));
+      expect(p.urlSets.map((s) => s.name)).toEqual(['rf-geosite', 'rf-geoip-2']);
+      expect(p.categorySource).toEqual({ geosite: 'rf-geosite', geoip: 'rf-geoip-2' });
+      expect(p.composites[1]!.categories[0]!.refs).toEqual([{ set: 'rf-geoip-2', tag: 'ru' }]);
+      expect(defaultFinding(p)!.message).toContain('rf-geoip -> rf-geoip-2');
+    });
+
+    it('a default with one URL leaves the other kind built-in; disabled or absent is not carried', () => {
+      const one = planGeo(coerceSources([{ id: 'default', name: 'd', geoipUrl: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat' }]), [], new Set());
+      expect(one.categorySource).toEqual({ geosite: 'geosite', geoip: 'rf-geoip' });
+      const off = planGeo(coerceSources([{ id: 'default', name: 'd', geositeUrl: 'https://x/a.dat', enabled: false }]), cats, new Set());
+      expect(off.urlSets).toEqual([]);
+      expect(off.categorySource).toBeUndefined();
+      expect(off.skipped.map((s) => s.what)).toContain('category "MyCat" (domains)');
+      expect(defaultFinding(off)).toBeNull();
+    });
   });
 });

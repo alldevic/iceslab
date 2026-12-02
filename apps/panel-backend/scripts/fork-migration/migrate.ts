@@ -148,7 +148,7 @@ export async function runMigration(opts: MigrateOptions): Promise<{ report: Repo
       });
       await inTx(t, report, 'bridge-entries', () => bridgeEntriesStep(t, report));
       await inTx(t, report, 'hardening-strip', () => stripHardeningStep(t, report));
-      await inTx(t, report, 'geo', () => geoStep(t, report));
+      await inTx(t, report, 'geo', () => geoStep(t, report, opts.env ?? process.env));
       if (opts.acceptLoss) await inTx(t, report, 'accept-loss', () => lossStep(t, report));
       await inTx(t, report, 'hwid-trim', () => hwidTrimStep(t, report));
       await inTx(t, report, 'wg-unique', () => wgUniqueStep(t, report));

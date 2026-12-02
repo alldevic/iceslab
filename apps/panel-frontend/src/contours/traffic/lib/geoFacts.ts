@@ -10,7 +10,7 @@ export function usesWords(uses: GeoUse[], t: (k: string, o?: Record<string, unkn
   if (uses.length === 0) return t('geoSets.usesUnnamed');
   return uses
     .map((u) =>
-      u.kind === 'node-policy' || u.kind === 'route-policy' || u.kind === 'node-dns'
+      u.kind === 'node-policy' || u.kind === 'route-policy' || u.kind === 'node-dns' || u.kind === 'category-source'
         ? t(`geoSets.useKind.${u.kind}`, { name: u.name })
         : `${u.kind} ${u.name}`,
     )

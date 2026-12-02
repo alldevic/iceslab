@@ -6,6 +6,7 @@ import { block, newReport, note, warn, type Report } from './report.js';
 import { rowCounts } from './snapshot.js';
 import { checkStoredContent, LOSSY_KEYS } from './stored-content.js';
 import { readFileSync } from 'node:fs';
+import { coerceCategories, defaultFinding, planGeo, sourcesOf } from './transforms/geo.js';
 import { planBridgeEntries, type BridgeCascade } from './transforms/bridge-entries.js';
 
 /**
@@ -137,7 +138,7 @@ async function lossy(c: Client, r: Report, acceptLoss: boolean): Promise<void> {
   else block(r, 'lossy-profiles', `${text} Re-issue the profiles first, or run again with --accept-loss to carry on and lose the fields.`, hits);
 }
 
-async function classes(c: Client, r: Report): Promise<void> {
+async function classes(c: Client, r: Report, env: NodeJS.ProcessEnv): Promise<void> {
   const eng = Number((await one<{ n: string }>(c, `SELECT count(*)::text AS n FROM profiles WHERE engine = 'mtproto'`))?.n);
   if (eng) note(r, 'engine-mtproto', `${eng} profiles name the engine "mtproto"; they become the native core (the same behaviour).`);
 
@@ -168,6 +169,14 @@ async function classes(c: Client, r: Report): Promise<void> {
   if (Number(pos[0]?.n)) note(r, 'egress-policy-position', `${pos[0]!.n} cascade members carry an egress policy; those of a node that sits in one position only (and has no policy of its own) are converted, the rest are written to the report in full.`);
 
   const geo = await rows<{ key: string; n: number }>(c, `SELECT key, CASE WHEN jsonb_typeof(value) = 'array' THEN jsonb_array_length(value) ELSE 0 END AS n FROM app_settings WHERE key IN ('geoSources', 'geoCategories')`);
+  const geoRows = await rows<{ key: string; value: unknown }>(c, `SELECT key, value FROM app_settings WHERE key IN ('geoSources', 'geoCategories')`);
+  const defaultPlan = planGeo(
+    sourcesOf(geoRows.find((g) => g.key === 'geoSources')?.value, env),
+    coerceCategories(geoRows.find((g) => g.key === 'geoCategories')?.value),
+    new Set(), // the old database has no geo sets: a name taken in the target shows in the migration's own finding
+  );
+  const defaultNote = defaultFinding(defaultPlan);
+  if (defaultNote) note(r, 'geo-default-source', defaultNote.message, defaultNote.details);
   for (const g of geo) if (g.n) note(r, `settings-${g.key}`, `${g.n} entries in ${g.key}: converted to geo sets of the new fork (nothing is rolled out to nodes).`);
 
   const ext = await rows<{ t: string; n: string }>(
@@ -271,7 +280,7 @@ export async function runPrecheck(opts: PrecheckOptions): Promise<Report> {
       await schema(opts.databaseUrl, r);
       await predicates(c, r);
       await lossy(c, r, opts.acceptLoss);
-      await classes(c, r);
+      await classes(c, r, opts.env ?? process.env);
       await content(c, r);
     } else {
       await environment(c, r, opts);

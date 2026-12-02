@@ -1,7 +1,7 @@
-import { GEO_BUILTIN_NAMES } from '@iceslab/shared';
 import { config } from '../../config.js';
 import { prisma } from '../../prisma.js';
 import { singboxAvailable } from '../../lib/util/singbox-bin.js';
+import { getCategorySource, isDefaultSource } from './geo-category-source.js';
 import { geoArtifactBaseUrl } from './geo-public-url.js';
 
 /**
@@ -22,6 +22,8 @@ export interface SelfHostedGeo {
   tags: { geosite: ReadonlySet<string> | null; geoip: ReadonlySet<string> | null };
   /** A sing-box to compile `.srs` is there. */
   srs: boolean;
+  /** 22.2: the sets the categories come from, for the file names under `baseUrl`. Absent = the built-in sets (`geosite.dat`, `geosite-<tag>.srs`). */
+  sources?: { geosite: { name: string; sourceType: string }; geoip: { name: string; sourceType: string } };
 }
 
 /** A served set: its identity and the lower-case tag names of its current version. */
@@ -71,10 +73,20 @@ export function resetServedTagMemo(): void {
 
 export async function selfHostedGeo(): Promise<SelfHostedGeo | null> {
   if (!config.GEO_SELF_HOST) return null;
-  const [geosite, geoip] = await Promise.all([servedSet(GEO_BUILTIN_NAMES.geosite), servedSet(GEO_BUILTIN_NAMES.geoip)]);
+  const source = await getCategorySource();
+  const [geosite, geoip] = await Promise.all([servedSet(source.geosite), servedSet(source.geoip)]);
   return {
     baseUrl: geoArtifactBaseUrl(),
     tags: { geosite: geosite?.tags ?? null, geoip: geoip?.tags ?? null },
     srs: singboxAvailable(),
+    // Only a chosen source is named: the built-in one leaves the object as it always was.
+    ...(isDefaultSource(source) || !geosite || !geoip
+      ? {}
+      : {
+          sources: {
+            geosite: { name: geosite.name, sourceType: geosite.sourceType },
+            geoip: { name: geoip.name, sourceType: geoip.sourceType },
+          },
+        }),
   };
 }

@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { DNS_DEFAULT_DOH_PATH, DNS_DEFAULT_PORTS, GEO_SRS_NAME, parseDnsServer, type DnsRule } from '@iceslab/shared';
 import type { DeviceRouteRule } from '../routing-presets/routing-presets.builtins.js';
 import type { SelfHostedGeo } from '../geo-sets/geo-self-host.js';
-import { parseGeoRef } from '../geo-sets/geo-names.js';
+import { parseGeoRef, srsFileName } from '../geo-sets/geo-names.js';
 
 /**
  * A-229 part 4: a device routing preset's rules, as each client format writes
@@ -188,8 +188,11 @@ function singboxRuleSet(m: string, geo?: SelfHostedGeo | null): Record<string, u
   // tag; the base's address otherwise. A client does not start with a rule-set
   // it cannot download, so a tag the panel's set lacks is never pointed at it.
   const ref = parseGeoRef(m, kind === 'geoip' ? 'ip' : 'domain');
-  if (geo?.srs && ref && geo.tags[kind]?.has(ref.baseTag) && GEO_SRS_NAME.test(`${tag}.srs`)) {
-    return { type: 'remote', tag, format: 'binary', url: `${geo.baseUrl}/${tag}.srs` };
+  // 22.2: a chosen source serves its files as `iceslab-<set>.<tag>.srs`; the built-in one as ever.
+  const src = geo?.sources?.[kind];
+  const file = src ? srsFileName(src, m.slice(kind.length + 1).toLowerCase()) : `${tag}.srs`;
+  if (geo?.srs && ref && geo.tags[kind]?.has(ref.baseTag) && GEO_SRS_NAME.test(file)) {
+    return { type: 'remote', tag, format: 'binary', url: `${geo.baseUrl}/${file}` };
   }
   const repo = kind === 'geosite' ? 'sing-geosite' : 'sing-geoip';
   return { type: 'remote', tag, format: 'binary', url: `https://raw.githubusercontent.com/SagerNet/${repo}/rule-set/${tag}.srs` };

@@ -19,6 +19,8 @@ import { assertCustomPresetExists, RoutingPresetNotFoundError } from '../routing
 import { DEFAULT_PRESET_KEY, readDefaultPresetId } from '../routing-presets/routing-presets.default.js';
 import { checkDnsRules, RoutingPresetRulesError } from '../routing-presets/routing-presets.rules.js';
 import { audit } from '../audit/audit.hook.js';
+import { getCategorySource, parseCategorySource } from '../geo-sets/geo-category-source.js';
+import { assertCategorySource, GeoCategorySourceError, nodesTouchedBySource } from '../geo-sets/geo-category-check.js';
 
 /** JSON with object keys sorted: jsonb hands an object back in its own key
  *  order, so a plain stringify would call an unchanged object changed. */
@@ -119,6 +121,10 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *   - `panelTimezone` (IANA name)                 - the clock a time window is read by
  *                                                   (the automatic geo rollout, 22.4).
  *                                                   Default UTC.
+ *   - `geoCategorySource` ({geosite, geoip} set names) - which geo sets `geosite:<tag>` and
+ *                                                   `geoip:<tag>` mean, for the split presets
+ *                                                   and for rules of nodes (22.2). Default the
+ *                                                   built-in sets (v2fly).
  *
  * Future keys land in the same table; flip `isPublic` per key.
  */
@@ -261,6 +267,23 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
           }
         }
       }
+      // 22.2: the source of `geosite:`/`geoip:`. Checked before anything is
+      // written (409 lists what is missing); the nodes whose rules name a bare
+      // reference are pushed after the save, which pins and lays out the new set.
+      let sourceNodes: string[] = [];
+      if (input.geoCategorySource !== undefined) {
+        const prev = await getCategorySource();
+        const next = parseCategorySource(input.geoCategorySource);
+        try {
+          await assertCategorySource(next);
+        } catch (err) {
+          if (err instanceof GeoCategorySourceError) {
+            return reply.code(409).send({ error: err.code, message: err.message, field: 'geoCategorySource', problems: err.problems });
+          }
+          throw err;
+        }
+        sourceNodes = await nodesTouchedBySource(prev, next);
+      }
       // The audit log keeps which settings changed, never their values (the
       // announce template, the support URL and the routing rules are the
       // operator's own text). The screen sends every key on each save, so a
@@ -296,6 +319,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         });
       }
       await pushDnsNodes(defaultPush);
+      await pushDnsNodes(sourceNodes);
       if (dnsPlan.length > 0) await pushDnsNodes(await prisma.$transaction((tx) => writeDnsPlan(tx, dnsPlan)));
       // B5 - bust the /sub settings cache so admin changes take effect now.
       invalidateSubscriptionSettingsCache();

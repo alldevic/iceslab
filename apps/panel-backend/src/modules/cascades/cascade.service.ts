@@ -18,6 +18,7 @@ import { cascadeProfileLabel } from '../../lib/util/country-flag.js';
 import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
+import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
 import { xrayGeoEntry } from '../geo-sets/geo-refs.js';
 import { chainNodePolicyOf, chainPoliciesOf } from './chain-policy.js';
 import {
@@ -3720,6 +3721,7 @@ async function buildCascadeFragmentsForNode(
   //
   // Read once for BOTH shapes. Until 2026-07-30 this lived inside the balancer
   // branch only, which is half of why ad-split silently did nothing on chains.
+  const categories = await getCategorySource();
   const policies: CascadePolicy[] = (
     await prisma.routePolicy.findMany({
       select: { ordinal: true, directDomains: true, blockDomains: true },
@@ -3727,9 +3729,10 @@ async function buildCascadeFragmentsForNode(
   ).map((p) => ({
     ordinal: p.ordinal,
     // Spelled for xray on the node: an operator's geo set is the file it was
-    // laid out as (phase 9.2, xrayGeoEntry).
-    directDomains: p.directDomains.map(xrayGeoEntry),
-    blockDomains: p.blockDomains.map(xrayGeoEntry),
+    // laid out as (phase 9.2, xrayGeoEntry). 22.2: after the category source
+    // has turned a bare `geosite:`/`geoip:` into its `ext:`.
+    directDomains: rewriteGeoEntries(p.directDomains, categories, true).map(xrayGeoEntry),
+    blockDomains: rewriteGeoEntries(p.blockDomains, categories, true).map(xrayGeoEntry),
   }));
 
   // C3-auto: a `balancer` cascade fans one entry out to N parallel exits. The
@@ -3810,6 +3813,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
   const link = owner ? { cascadeId: owner.id } : null;
   if (!link) return null;
 
+  const categories = await getCategorySource();
   const [cascadeRow, positions, directions, links, policyRows, tunnelRows] = await Promise.all([
     prisma.cascade.findUnique({
       where: { id: link.cascadeId },
@@ -3946,8 +3950,8 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
     // in chain-policy.ts.
     policies: policyRows.map((p) => ({
       ordinal: p.ordinal,
-      directDomains: p.directDomains,
-      blockDomains: p.blockDomains,
+      directDomains: rewriteGeoEntries(p.directDomains, categories, true),
+      blockDomains: rewriteGeoEntries(p.blockDomains, categories, true),
     })),
     // The node has to know before the subscription hands the tag out: an Auto
     // profile whose rule is missing at the entry egresses from the entry

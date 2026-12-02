@@ -239,7 +239,8 @@ export interface NodeGeoIntended {
 }
 
 export interface GeoSetUse {
-  kind: 'node-policy' | 'route-policy' | 'node-dns';
+  /** `category-source` (22.2): the set is the panel's source of `geosite:` / `geoip:` (id and name: which of the two). */
+  kind: 'node-policy' | 'route-policy' | 'node-dns' | 'category-source';
   id: string;
   name: string;
 }

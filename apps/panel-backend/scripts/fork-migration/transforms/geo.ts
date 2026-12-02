@@ -1,15 +1,18 @@
 import type { Client } from '../pgutil.js';
 import { ident, rows } from '../pgutil.js';
 import type { Report } from '../report.js';
-import { step, warn } from '../report.js';
+import { note, step, warn } from '../report.js';
 import { checkCompositeShape, GeoCompositeError } from '../../../src/modules/geo-sets/geo-composite.js';
 import type { GeoCompositeCategory } from '@iceslab/shared';
 
 /**
  * geoSources / geoCategories of the old fork (app_settings) into the geo sets
  * of omega (question 5): a source with its own URLs becomes url sets (one per
- * kind, the default runetfreedom source is not carried: the built-in sets take
- * its place); the categories become two composite sets, `geo-custom` for
+ * kind; the `default` source, virtual or stored, becomes `rf-geosite`/`rf-geoip`
+ * (or `fork-default-geosite`/`-geoip` for a URL that is not runetfreedom's), the
+ * category references to it go to those sets and they become the panel's
+ * category source `geoCategorySource`: the built-in v2fly sets are not a stand-in
+ * for it, their content differs); the categories become two composite sets, `geo-custom` for
  * domains and `geo-custom-ip` for addresses, with the same category names, and
  * `ext:geo-custom.dat:X` in stored rules is rewritten to `ext:geo-custom:x`.
  * Nothing is rolled out to a node: that stays the operator's act, as in omega.
@@ -43,6 +46,8 @@ export interface PlannedUrlSet {
   url: string;
   refreshHours: number;
   fromSource: string;
+  /** The set made of the old `default` source. */
+  isDefault?: boolean;
 }
 export interface PlannedComposite {
   name: string;
@@ -55,6 +60,35 @@ export interface GeoPlan {
   /** old category name (lower case) -> the tag in the composite set, per old set file. */
   tags: { domain: Map<string, string>; ip: Map<string, string> };
   skipped: Array<{ what: string; reason: string }>;
+  /** Set when the old `default` source was carried: the panel's `geoCategorySource` (a kind it had no URL for stays built-in). */
+  categorySource?: { geosite: string; geoip: string };
+  /** Names taken by sets already in the installation, so the default's sets got a suffix. */
+  renamed: Array<{ wanted: string; got: string }>;
+}
+
+export const DEFAULT_SOURCE_ID = 'default';
+const RUNETFREEDOM = /^https:\/\/(github\.com|raw\.githubusercontent\.com)\/runetfreedom\/russia-v2ray-rules-dat\//i;
+const RF_BASE = 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download';
+
+/**
+ * What the old fork served when `app_settings.geoSources` was not there (its
+ * `DEFAULT_SOURCE`, geo.sources.ts), the env override `GEO_SOURCE_GEO{SITE,IP}_URL`
+ * included. A stored list is read as it is: there the default carries its own URLs.
+ */
+export function virtualDefault(env: Record<string, string | undefined> = process.env): OldGeoSource {
+  return {
+    id: DEFAULT_SOURCE_ID,
+    name: 'runetfreedom (official)',
+    geositeUrl: str(env['GEO_SOURCE_GEOSITE_URL']) ?? `${RF_BASE}/geosite.dat`,
+    geoipUrl: str(env['GEO_SOURCE_GEOIP_URL']) ?? `${RF_BASE}/geoip.dat`,
+    enabled: true,
+    refreshIntervalHours: 24,
+  };
+}
+
+/** The old fork's source list: the stored one, or the virtual default when the setting was never written. */
+export function sourcesOf(stored: unknown, env: Record<string, string | undefined> = process.env): OldGeoSource[] {
+  return Array.isArray(stored) ? coerceSources(stored) : [virtualDefault(env)];
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -116,14 +150,47 @@ function isHttp(url: string): boolean {
   }
 }
 
+/** The old `default` source into url sets named after what it serves; a name taken by an installed set gets a suffix. */
+function planDefault(s: OldGeoSource, plan: GeoPlan, used: Set<string>, setOf: Map<string, { geosite?: string; geoip?: string }>): void {
+  if (!s.enabled) {
+    plan.skipped.push({ what: `source "${s.name}"`, reason: 'the default source was disabled in the old fork; not carried over (a url set always fetches)' });
+    return;
+  }
+  const urls = [s.geositeUrl, s.geoipUrl].filter((u): u is string => u !== null);
+  const rf = urls.every((u) => RUNETFREEDOM.test(u));
+  const prefix = rf ? 'rf' : 'fork-default';
+  const entry: { geosite?: string; geoip?: string } = {};
+  const source = { geosite: 'geosite', geoip: 'geoip' };
+  for (const [kind, url] of [['geosite', s.geositeUrl], ['geoip', s.geoipUrl]] as const) {
+    if (!url) continue;
+    if (!isHttp(url)) {
+      plan.skipped.push({ what: `source "${s.name}" ${kind} url`, reason: `"${url}" is not an http(s) URL` });
+      continue;
+    }
+    const wanted = `${prefix}-${kind}`;
+    let name = wanted;
+    for (let n = 2; used.has(name); n++) name = `${wanted}-${n}`;
+    if (name !== wanted) plan.renamed.push({ wanted, got: name });
+    used.add(name);
+    entry[kind] = name;
+    source[kind] = name;
+    plan.urlSets.push({ name, kind, url, refreshHours: s.refreshIntervalHours, fromSource: s.name, isDefault: true });
+  }
+  setOf.set(DEFAULT_SOURCE_ID, entry);
+  if (entry.geosite || entry.geoip) plan.categorySource = source;
+}
+
 export function planGeo(sources: OldGeoSource[], categories: OldGeoCategory[], takenNames: ReadonlySet<string>): GeoPlan {
-  const plan: GeoPlan = { urlSets: [], composites: [], tags: { domain: new Map(), ip: new Map() }, skipped: [] };
+  const plan: GeoPlan = { urlSets: [], composites: [], tags: { domain: new Map(), ip: new Map() }, skipped: [], renamed: [] };
   const used = new Set([...takenNames, ...RESERVED]);
-  /** source id -> set names by kind; 'default' is the built-in pair. */
-  const setOf = new Map<string, { geosite?: string; geoip?: string }>([['default', { geosite: 'geosite', geoip: 'geoip' }]]);
+  /** source id -> set names by kind. */
+  const setOf = new Map<string, { geosite?: string; geoip?: string }>();
 
   for (const s of sources) {
-    if (s.id === 'default') continue; // the built-in sets are its successor
+    if (s.id === DEFAULT_SOURCE_ID) {
+      planDefault(s, plan, used, setOf);
+      continue;
+    }
     if (!s.enabled) {
       plan.skipped.push({ what: `source "${s.name}"`, reason: 'disabled in the old fork; not carried over (a url set always fetches)' });
       continue;
@@ -218,14 +285,47 @@ export function rewriteDeep(v: unknown, tags: GeoPlan['tags'], acc: { changed: n
   return v;
 }
 
+export const CATEGORY_SOURCE_KEY = 'geoCategorySource';
+
+/** The finding on the old `default` source (no figures: what is created, what moves, what serves until the first download). */
+export function defaultFinding(plan: GeoPlan): { message: string; details: unknown } | null {
+  const sets = plan.urlSets.filter((s) => s.isDefault);
+  if (sets.length === 0) return null;
+  const moved = [...new Set(plan.composites.flatMap((k) => k.categories.flatMap((c) => c.refs.map((r) => r.set))).filter((n) => sets.some((s) => s.name === n)))];
+  return {
+    message:
+      `The default source of the old fork (${[...new Set(sets.map((s) => s.fromSource))].join(', ')}) becomes the url sets ${sets.map((s) => s.name).join(', ')} ` +
+      `(checksum from the sidecar, ${sets.map((s) => `${s.name} every ${s.refreshHours} h`).join(', ')}); ` +
+      `the references of the custom categories to it point at those sets, and the panel's category source (${CATEGORY_SOURCE_KEY}) becomes them: ` +
+      `presets, the lists in subscriptions and the bare geosite:/geoip: tags of the policies read from them. ` +
+      `The sets are downloaded by the panel after the move: until the first of them is verified the built-in sets (v2fly) serve, ` +
+      `so the Russian split follows the old rules only once the download is done; roll the verified versions out to the nodes from the geo screen.` +
+      (plan.renamed.length ? ` A name was taken by a set already installed, so the new one got a suffix: ${plan.renamed.map((r) => `${r.wanted} -> ${r.got}`).join(', ')}.` : ''),
+    details: { urlSets: sets.map((s) => ({ name: s.name, kind: s.kind, url: s.url })), categoryRefsMoved: moved, categorySource: plan.categorySource, renamed: plan.renamed },
+  };
+}
+
 const SKIP_TABLES = new Set(['_prisma_migrations', 'geo_sets', 'geo_set_versions']);
 
-export async function geoStep(c: Client, report: Report): Promise<void> {
+export async function geoStep(c: Client, report: Report, env: Record<string, string | undefined> = process.env): Promise<void> {
   const settings = await rows<{ key: string; value: unknown }>(c, `SELECT key, value FROM app_settings WHERE key IN ('geoSources', 'geoCategories')`);
-  const sources = coerceSources(settings.find((s) => s.key === 'geoSources')?.value);
+  const sources = sourcesOf(settings.find((s) => s.key === 'geoSources')?.value, env);
   const categories = coerceCategories(settings.find((s) => s.key === 'geoCategories')?.value);
   const taken = new Set((await rows<{ name: string }>(c, `SELECT name FROM geo_sets`)).map((r) => r.name));
   const plan = planGeo(sources, categories, taken);
+
+  if (plan.categorySource) {
+    // Not over an operator's choice already in the installation.
+    const kept = await rows<{ key: string }>(c, `SELECT key FROM app_settings WHERE key = $1`, [CATEGORY_SOURCE_KEY]);
+    if (kept.length === 0) {
+      await c.query(`INSERT INTO app_settings (key, value, is_public, updated_at) VALUES ($1, $2::jsonb, false, now())`, [CATEGORY_SOURCE_KEY, JSON.stringify(plan.categorySource)]);
+    } else {
+      plan.categorySource = undefined;
+      warn(report, 'geo-category-source-kept', `${CATEGORY_SOURCE_KEY} is already set in this installation and was left as it is; the sets of the old default source are created but not selected`);
+    }
+  }
+  const finding = defaultFinding(plan);
+  if (finding) note(report, 'geo-default-source', finding.message, finding.details);
 
   for (const s of plan.urlSets) {
     if (taken.has(s.name)) continue;
@@ -284,7 +384,7 @@ export async function geoStep(c: Client, report: Report): Promise<void> {
       { urlSets: plan.urlSets.map((s) => s.name), composites: plan.composites.map((s) => s.name) },
     );
   }
-  report.data['geo'] = { urlSets: plan.urlSets, composites: plan.composites, skipped: plan.skipped, rewrites, unresolved: [...new Set(acc.unresolved)] };
+  report.data['geo'] = { categorySource: plan.categorySource ?? null, urlSets: plan.urlSets, composites: plan.composites, skipped: plan.skipped, rewrites, unresolved: [...new Set(acc.unresolved)] };
   step(report, {
     step: 'geo',
     status: 'done',

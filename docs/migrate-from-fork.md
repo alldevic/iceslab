@@ -119,7 +119,7 @@ not counted and not touched.
 | bridge-entries | `hardening.bridgeNonXrayInbounds` (the old fork's bridges A and B: the non-xray inbounds of an entry node went through the cascade) becomes **entry protocols** of the cascade, before the key is removed. A node with the flag that sits in position 0 of an **enabled cascade with exactly one direction** adds the protocols of its enabled bindings to the position: `tuic`, `anytls`, `shadowtls`, `amneziawg`, plain `wireguard`, and `hysteria` / `shadowsocks` when every binding of that protocol in the pool is on sing-box; the list is written in the canonical order (xray first when the position had it, which `entry_protocol` keeps as the primary). **Not carried, and written to the report** (`bridge-entries-not-carried`): a native hysteria, xray on sing-box, mtproto, naive, mieru, a shadowsocks on xray, and every cascade with **several directions** (the old bridge did not work there either), a disabled cascade, a flagged node that is not an entry. The list belongs to the position, so it applies to every node of position 0: when the flag stood on some of them only, the report warns (`bridge-entries-pool-partial`). Where the old fork split Russian addresses by the cascade member's policy, that policy is the entry node's policy now (egress-policies) and the chain of the entry draws it for these protocols too |
 | hardening-strip | removes `zapret2`, `bridgeNonXrayInbounds`, `egressPolicy` from `nodes.hardening` (the strict schema of this fork answers 400 otherwise); values go to the report |
 | egress-policies | the egress policy of a **node** becomes a node policy `fork-<node>`; the policy of a **cascade member** only when the node is in exactly one position and has no policy of its own; rules the old compiler dropped anyway (zapret2, link-out on a node, WARP without WARP) are dropped with a reason. Everything else is written in full to `egress-policies-not-converted.json`: move it by hand |
-| geo | geo sources with their own URLs become url sets (`<name>-site`, `<name>-ip`); the default runetfreedom source is not carried (the built-in sets are its place); categories become the composite sets `geo-custom` (domains) and `geo-custom-ip` (addresses) with the same names, lower-cased; `ext:geo-custom.dat:X` in stored rules becomes `ext:geo-custom:x`. **Nothing is rolled out to nodes**: do it from the geo screen when the sets are built |
+| geo | geo sources with their own URLs become url sets (`<name>-site`, `<name>-ip`); the `default` source (runetfreedom `releases/latest/download/{geosite,geoip}.dat`, or the URLs of `GEO_SOURCE_GEO{SITE,IP}_URL` / of a stored entry; kept whether `geoSources` was ever written or not) becomes the url sets `rf-geosite` / `rf-geoip` (`fork-default-geosite` / `-geoip` when its URL is not runetfreedom's; a taken name gets a numeric suffix and the report says so), with the checksum from the `.sha256sum` beside the file and the source's refresh interval (24 h when it had none). The category references to `default` point at those sets, and the panel setting `geoCategorySource` is set to them, so presets, the lists in subscriptions and the bare `geosite:` / `geoip:` tags of policies read the runetfreedom lists as the old fork did (an existing `geoCategorySource` is left alone). The sets are downloaded by the panel **after** the move: until the first of them is `verified` the built-in v2fly sets serve. The check (`--check`) names all of it as `geo-default-source`. Categories become the composite sets `geo-custom` (domains) and `geo-custom-ip` (addresses) with the same names, lower-cased; `ext:geo-custom.dat:X` in stored rules becomes `ext:geo-custom:x`. **Nothing is rolled out to nodes**: do it from the geo screen when the sets are built |
 | profile-engine | `engine = 'mtproto'` (an explicit mtg) becomes the native core: the same behaviour |
 | node-engines | the engines a node is installed with (`intended_engines`, which its "Install command" passes as `--engines`) become the union of what the migration of this fork derives from the node's old label and the engine of every profile bound to the node (the profile's own `engine`, else the core of its protocol: AmneziaWG, plain WireGuard, MTProto, mtprotoproxy, Hysteria, sing-box protocols, Mieru, Naive). Without it a node that carried AmneziaWG, WireGuard and MTProto beside xray would get a command with `--engines xray` only. The node's label is not touched; the new agent's first report rewrites the set from what is on the machine. The nodes changed are in the report (`node-engines`) |
 | hwid-trim | device user agents longer than 512 characters are cut (count in the report) |
@@ -135,7 +135,7 @@ not counted and not touched.
 | Post-quantum REALITY / VLESS Encryption fields, `abusePolicy` of a profile | dropped by decision | **blocking**: re-issue the profiles first, or `--accept-loss` (and type the sentence): clients holding links built on them stop connecting |
 | `bridgeNonXrayInbounds` | the new fork has no switch; the entry protocols of the cascade replace it | converted for single-direction cascades (step bridge-entries); the rest is in the report, those users leave the node directly |
 | Egress policies of cascade members | one policy per node here | the unambiguous ones are converted, the rest are in the report |
-| Geo sources and categories | another subsystem (geo sets) | converted; rollout to nodes is yours |
+| Geo sources and categories | another subsystem (geo sets) | converted, the `default` source included (url sets `rf-geosite` / `rf-geoip`, selected as the category source); rollout to nodes is yours |
 | Hysteria port-hopping range | the agent reports it now | comes back after the agent is reinstalled; until then the subscription does not carry it |
 | Hysteria `pinnedPeerCertSha256` of a profile | the pin comes from the node's report now | listed under `config-keys-dropped`; reinstall the agent |
 | Subscription body | other formats and orders (milestones 6.2, 6.4, 10.5, 12.x, 13.x) | links `/sub/<token>` stay the same |
@@ -185,8 +185,13 @@ The script does not do these, in this order:
 
 1. **Reinstall every node's agent**: "Refresh bootstrap", the command with
    `--reset` (and its `--engines`, which already lists all the node's cores).
-2. **Geo sets to the nodes**: the geo screen, once the sets are built (the
-   transforms roll nothing out).
+2. **Geo sets to the nodes**: the geo screen, once the sets are built and the
+   url sets `rf-geosite` / `rf-geoip` are `verified` (the transforms roll
+   nothing out). To switch an installation moved by an earlier version of this
+   script, where `default` was mapped to the built-in sets, create the two url
+   sets by hand (URLs above, checksum source `sidecar`), choose them as the
+   category source on the geo screen, and roll them out through the rollout
+   plan; an `ext-ip:geo-custom-ip:...` workaround in a rule can stay or go.
 3. **Look at what was not converted**: `egress-policies-not-converted.json`, the
    response rules that differ from a fresh install, and the warnings of the
    report.
@@ -197,6 +202,45 @@ The script does not do these, in this order:
    `/rw/api/sub/...` for the shop gateway, keep it until milestone 21.3 of
    this port is in your build.
 6. Delete the old database and images only when you are sure (below).
+
+## Source of categories (geosite and geoip)
+
+`geosite:<tag>` and `geoip:<tag>` mean, by default, the panel's built-in sets
+(v2fly). The old fork's `default` source was another list, runetfreedom's
+`russia-v2ray-rules-dat`, which is bigger: `geoip:ru` there holds networks
+v2fly's does not (for example 185.178.208.0/24, a DDoS-Guard range). If your
+users reached such sites directly before the move and now go through the exit,
+point the panel at the same lists. The setting is `geoCategorySource` =
+`{ geosite: <set>, geoip: <set> }` (Settings, "Source of geosite and geoip
+categories"; the geo screen shows what is chosen). It acts on everything that
+says `geosite:` or `geoip:` bare:
+
+- the `ru-split` and `cn-split` presets, the lists the xray-json document
+  carries itself (no `geosite:`/`geoip:` left in it), and, when the panel serves
+  geo itself (`GEO_SELF_HOST`), the `.srs` files of sing-box and the geo files
+  of Clash. Without `GEO_SELF_HOST` those two formats still point at SagerNet
+  and MetaCubeX, as before, and the choice does not reach them;
+- the rules of node policies, route policies and node DNS: they go to the
+  nodes as `ext:` of the chosen set, which is laid out there and pinned.
+
+An installation that was already moved switches like this:
+
+1. On the geo screen create two url sets from the runetfreedom release files
+   (`https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat`
+   and `.../geoip.dat`; the `sha256sum` next to each file is the sidecar), for
+   example named `rf-geosite` and `rf-geoip`, and wait until both are verified.
+2. In Settings pick them as the source of categories. The panel refuses (409)
+   a set that does not exist, is of the other kind, is not verified, or lacks a
+   tag a preset or a rule names, and lists what is missing. The set that is the
+   source cannot be deleted or renamed.
+3. The nodes whose rules name a bare category are queued for a push, which pins
+   the new set to its current version and lays it out. Check the plan of the
+   set on the geo screen ("Roll out to nodes") for anything that is still behind;
+   a new version of the set moves to the nodes only by that rollout.
+
+Going back is the same choice with `geosite` and `geoip` (the built-in sets);
+nothing else changes. The workaround `ext-ip:geo-custom-ip:ru-direct` in a rule
+keeps working as it is.
 
 ## Checking away from the production host
 

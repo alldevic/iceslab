@@ -6,6 +6,7 @@ import { BUILTIN_PRESET_RULES, type DeviceRouteRule } from '../../routing-preset
 import { clashCanUsePanelGeo, clashDeviceRuleLines, clashDomainRuleBody, clashNeedsGeo, mihomoNameserverPolicy } from '../subscription.device-rules.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { asArray, asObject, defaultFrame, dnsMergeable, openFrame, type Frame } from '../subscription.frames.js';
+import { nodeFileName } from '../../geo-sets/geo-names.js';
 import type { SelfHostedGeo } from '../../geo-sets/geo-self-host.js';
 import { isIpv6Literal } from '../../../lib/util/ip.js';
 
@@ -109,14 +110,15 @@ const SPLIT_GEO_LINES: readonly string[] = [
  * the panel's address, and `geodata-mode` so that GEOIP reads geoip.dat and no
  * country.mmdb is asked for. Replaces SPLIT_GEO_LINES whole, never one file of it.
  */
-function panelGeoLines(baseUrl: string): readonly string[] {
+function panelGeoLines(baseUrl: string, geo?: SelfHostedGeo): readonly string[] {
+  const files = geo?.sources ? { geosite: nodeFileName(geo.sources.geosite), geoip: nodeFileName(geo.sources.geoip) } : { geosite: 'geosite.dat', geoip: 'geoip.dat' };
   return [
     'geodata-mode: true',
     'geo-auto-update: true',
     'geo-update-interval: 72',
     'geox-url:',
-    `  geosite: ${JSON.stringify(`${baseUrl}/geosite.dat`)}`,
-    `  geoip: ${JSON.stringify(`${baseUrl}/geoip.dat`)}`,
+    `  geosite: ${JSON.stringify(`${baseUrl}/${files.geosite}`)}`,
+    `  geoip: ${JSON.stringify(`${baseUrl}/${files.geoip}`)}`,
     '',
   ];
 }
@@ -653,7 +655,7 @@ export function renderClashFrame(
       // The geo databases are fetched only when the rules name them (GEOSITE /
       // GEOIP). DNS is emitted for every preset.
       if (clashNeedsGeo(p.deviceRules) && cfg['geox-url'] === undefined) {
-        lines.push(...(clashCanUsePanelGeo(p.deviceRules, p.geo) ? panelGeoLines(p.geo.baseUrl) : SPLIT_GEO_LINES));
+        lines.push(...(clashCanUsePanelGeo(p.deviceRules, p.geo) ? panelGeoLines(p.geo.baseUrl, p.geo) : SPLIT_GEO_LINES));
       }
       if (cfg.dns === undefined) {
         lines.push(...withPolicy(p.dnsLines, mihomoNameserverPolicy(p.dnsRules ?? [], target ?? null)));

@@ -27,6 +27,7 @@ import { loadView } from '@/lib/ui/loadView';
 import { LoadFailed } from '@/ui/LoadFailed';
 import { brandNameFieldError, brandNameSave, listState, regionNodeWords } from '@/contours/settings/lib/settingsView';
 import { conflictField } from '@/lib/domain/conflictField';
+import { listGeoSets } from '@/lib/domain/geoSets';
 import {
   createApiToken,
   deleteApiToken,
@@ -278,6 +279,8 @@ function CustomizationCard() {
         />
         <Hint>{t('settings.customization.timezoneDesc')}</Hint>
       </Stack>
+
+      <GeoCategorySourceField />
 
       <Stack gap={6}>
         <FieldLabel>{t('settings.language.title')}</FieldLabel>
@@ -1585,6 +1588,60 @@ function FieldLabel({ children }: { children: ReactNode }) {
     >
       {children}
     </Text>
+  );
+}
+
+/**
+ * 22.2: the geo sets `geosite:<tag>` and `geoip:<tag>` mean: the built-in ones
+ * (v2fly) or, for example, url sets of runetfreedom. One choice per kind; the
+ * server checks the tags and answers 409 with the list of what is missing.
+ */
+function GeoCategorySourceField() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
+  const setsQuery = useQuery({ queryKey: ['geo-sets'], queryFn: listGeoSets, retry: false });
+  const current = settingsQuery.data?.geoCategorySource ?? { geosite: 'geosite', geoip: 'geoip' };
+  const save = useMutation({
+    mutationFn: (next: { geosite: string; geoip: string }) => updateSettings({ geoCategorySource: next }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['settings'] });
+      notifications.show({ color: 'green', message: t('settingsNotify.savedOk') });
+    },
+    onError: (err) =>
+      notifications.show({
+        color: 'red',
+        title: t('settings.geoCategorySource.refused'),
+        message: apiErrorMessage(err),
+        autoClose: 15000,
+      }),
+  });
+  const sets = setsQuery.data?.geoSets ?? [];
+  const optionsOf = (kind: 'geosite' | 'geoip') => {
+    const names = new Set(
+      sets.filter((s) => s.kind === kind && (s.status === 'verified' || s.name === current[kind])).map((s) => s.name),
+    );
+    names.add(kind);
+    names.add(current[kind]);
+    return [...names].sort().map((name) => ({ value: name, label: name === kind ? t('settings.geoCategorySource.builtin', { name }) : name }));
+  };
+  return (
+    <Stack gap={6}>
+      <FieldLabel>{t('settings.geoCategorySource.title')}</FieldLabel>
+      {(['geosite', 'geoip'] as const).map((kind) => (
+        <Select
+          key={kind}
+          aria-label={kind === 'geosite' ? t('settings.geoCategorySource.geosite') : t('settings.geoCategorySource.geoip')}
+          label={kind === 'geosite' ? t('settings.geoCategorySource.geosite') : t('settings.geoCategorySource.geoip')}
+          data={optionsOf(kind)}
+          value={current[kind]}
+          disabled={!settingsQuery.data || save.isPending}
+          allowDeselect={false}
+          onChange={(v) => v && v !== current[kind] && save.mutate({ ...current, [kind]: v })}
+        />
+      ))}
+      <Hint>{t('settings.geoCategorySource.desc')}</Hint>
+    </Stack>
   );
 }
 

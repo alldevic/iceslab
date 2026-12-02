@@ -325,6 +325,11 @@ export const traffic = {
   // вопроса: что это, какая проверенная версия у панели и что на набор
   // завязано.
   geoSets: {
+    categorySource: {
+      title: 'Источник категорий: geosite: {{geosite}}, geoip: {{geoip}}',
+      hint: 'Так читаются geosite:<тег> и geoip:<тег> в пресетах и правилах нод. Меняется в настройках.',
+      badge: 'источник {{kinds}}',
+    },
     title: 'Гео-наборы',
     count: 'наборов: {{n}}',
     fetched: 'забран {{when}}',
@@ -509,6 +514,7 @@ export const traffic = {
       'node-policy': 'политика ноды «{{name}}»',
       'route-policy': 'маршрутная политика «{{name}}»',
       'node-dns': 'DNS ноды {{name}}',
+      'category-source': 'источник категорий ({{name}})',
     },
     // «Разослать на ноды»: план сервера до кнопки.
     rollout: {

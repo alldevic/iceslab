@@ -302,6 +302,11 @@ export const traffic = {
   // Geo sets, phase 9. One row answers three questions at once: what it is,
   // which version the panel holds, and how many nodes actually carry it.
   geoSets: {
+    categorySource: {
+      title: 'Category source: geosite: {{geosite}}, geoip: {{geoip}}',
+      hint: 'How geosite:<tag> and geoip:<tag> are read in presets and node rules. Changed in settings.',
+      badge: 'source of {{kinds}}',
+    },
     title: 'Geo sets',
     count: '{{n}} sets',
     fetched: 'fetched {{when}}',
@@ -460,6 +465,7 @@ export const traffic = {
       'node-policy': 'node policy "{{name}}"',
       'route-policy': 'route policy "{{name}}"',
       'node-dns': 'DNS of node {{name}}',
+      'category-source': 'category source ({{name}})',
     },
     rollout: {
       title: 'Roll {{name}} out to nodes',

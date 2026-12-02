@@ -1,6 +1,7 @@
 import type { RoutingPresetId } from '@iceslab/shared';
 import { config } from '../../config.js';
 import { splitGeoTags } from '../routing-presets/routing-presets.builtins.js';
+import { getCategorySource } from './geo-category-source.js';
 import { formatIp, geoipEntries, geositeEntries } from './geo-dat.js';
 import type { GeoSiteDomain } from './geo-formats.js';
 import { parsedVersion } from './geo-push.js';
@@ -11,7 +12,8 @@ import { servedSet } from './geo-self-host.js';
  * the xray-json documents of clients that trim their geo files to the tags of
  * their own routing profile (Happ and INCY on mobile): a category the document
  * names is then not there. Taken from the current verified versions of the
- * built-in geosite and geoip sets, in xray's own spelling.
+ * sets the category source names (the built-in geosite and geoip by default,
+ * milestone 22.2), in xray's own spelling.
  *
  * Both split presets (ru-split and cn-split), as the old fork's build did: the
  * categories are the ones its geo build copied through (`category-ru`,
@@ -50,11 +52,13 @@ export async function presetGeoInline(preset: RoutingPresetId): Promise<PresetGe
   if (!config.SUBSCRIPTION_XRAY_GEO_INLINE) return null;
   const want = splitGeoTags(preset);
   if (want.geosite.length === 0 || want.geoip.length === 0) return null;
-  const [site, ip] = await Promise.all([servedSet('geosite'), servedSet('geoip')]);
+  // 22.2: the sets the operator picked as the source of categories (the built-in ones by default).
+  const source = await getCategorySource();
+  const [site, ip] = await Promise.all([servedSet(source.geosite), servedSet(source.geoip)]);
   if (!site || !ip) return null;
   if (!want.geosite.every((t) => site.tags.has(t)) || !want.geoip.every((t) => ip.tags.has(t))) return null;
 
-  const key = `${preset}|${site.sha256}|${ip.sha256}`;
+  const key = `${preset}|${site.name}|${site.sha256}|${ip.name}|${ip.sha256}`;
   if (memo.has(key)) return memo.get(key)!;
   const [s, i] = await Promise.all([parsedVersion(site.sha256, 'geosite'), parsedVersion(ip.sha256, 'geoip')]);
   const out: PresetGeoInline = { domains: {}, cidrs: {} };

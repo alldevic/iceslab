@@ -24,6 +24,7 @@ import {
   type GeoSetKind,
 } from '@/lib/domain/geoSets';
 import { listAllNodes } from '@/lib/domain/nodes';
+import { getSettings } from '@/lib/domain/settings';
 import { nodeFieldKnown } from '@/lib/domain/nodeFields';
 import {
   geoAttention,
@@ -81,6 +82,9 @@ export function GeoSetsPage() {
     refetchInterval: (q) => (q.state.data?.geoSets.some((s) => s.status === 'checking') ? 3000 : false),
   });
   const maxFileBytes = setsQuery.data?.maxFileBytes ?? GEO_FILE_MAX_BYTES;
+  // 22.2: which sets `geosite:` and `geoip:` mean (the built-in ones by default).
+  const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
+  const source = settingsQuery.data?.geoCategorySource ?? { geosite: 'geosite', geoip: 'geoip' };
   const facts = geoScreenFacts({
     sets: setsQuery.data?.geoSets,
     notImplemented: isNotImplemented(setsQuery.error),
@@ -194,6 +198,14 @@ export function GeoSetsPage() {
         </GhostButton>
       </Box>
 
+      {facts.state === 'list' && (
+        <Box style={{ padding: '0 16px' }} title={t('geoSets.categorySource.hint')}>
+          <Text style={{ fontFamily: MONO, fontSize: 11, color: MIST }}>
+            {t('geoSets.categorySource.title', { geosite: source.geosite, geoip: source.geoip })}
+          </Text>
+        </Box>
+      )}
+
       {attention && (
         <Box style={{ padding: '10px 16px', borderRadius: 10, border: `1px solid ${AMBER}55`, backgroundColor: `${AMBER}12` }}>
           {attention.broken.length > 0 && (
@@ -260,6 +272,7 @@ export function GeoSetsPage() {
           <GeoSetRow
             key={s.id}
             set={s}
+            sourceOf={(['geosite', 'geoip'] as const).filter((k) => source[k] === s.name && s.kind === k)}
             maxFileBytes={maxFileBytes}
             onEdit={() => setEditingId(editingId === s.id ? null : s.id)}
             refreshing={refresh.isPending && refresh.variables === s.id}
@@ -304,6 +317,7 @@ function Placeholder({ title, body }: { title: string; body: string }) {
 
 function GeoSetRow({
   set,
+  sourceOf,
   maxFileBytes,
   refreshing,
   onRefresh,
@@ -313,6 +327,8 @@ function GeoSetRow({
   onDelete,
 }: {
   set: GeoSet;
+  /** The kinds this set is the category source of (22.2). */
+  sourceOf: ('geosite' | 'geoip')[];
   maxFileBytes: number;
   onEdit: () => void;
   refreshing: boolean;
@@ -346,6 +362,11 @@ function GeoSetRow({
               {set.kind} · {set.format}
             </Text>
             <Text style={{ fontFamily: MONO, fontSize: 10, color: tone }}>{t(`geoSets.status.${state}`)}</Text>
+            {sourceOf.length > 0 && (
+              <Text style={{ fontFamily: MONO, fontSize: 10, color: MOSS }}>
+                {t('geoSets.categorySource.badge', { kinds: sourceOf.map((k) => `${k}:`).join(' ') })}
+              </Text>
+            )}
           </Box>
           <Text style={{ fontFamily: MONO, fontSize: 10, lineHeight: '14px', color: DIM }}>{sourceWords(set, t)}</Text>
         </Stack>

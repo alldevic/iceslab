@@ -31,6 +31,7 @@ import { ensureHysteriaTls } from '../nodes/hysteria-tls.js';
 import { ensureAwg3Geometry } from '../nodes/awg3-geometry.js';
 import { pushedBindingsWhere } from '../nodes/pushed-bindings.js';
 import { nodeExitsViaIpv6 } from '../nodes/node-core-gate.js';
+import { getCategorySource, rewriteDnsGeo } from '../geo-sets/geo-category-source.js';
 import { mergeNodeDns, type StoredPresetDns } from '../routing-presets/routing-presets.dns-merge.js';
 
 // Moved to its own module (E30) so the install command reads the address the
@@ -535,10 +536,14 @@ async function buildApplyInboundsRequest(node: NodeRow): Promise<ApplyInboundsRe
   const inbounds = await fetchEnabledInbounds(node.id);
   // 19.10: the manual resolver first, then the servers carried from presets;
   // a node nothing is carried to gets its manual `dns` as before.
-  const dns = mergeNodeDns(
-    node.dns as DnsCfg | null,
-    node.presetDnsRules as StoredPresetDns[] | null,
-    nodeExitsViaIpv6(node.cores as NodeCores | null, readIpv6Mode(node.ipv6Mode)),
+  // 22.2: bare geo references drawn as the chosen category source's `ext:`.
+  const dns = rewriteDnsGeo(
+    mergeNodeDns(
+      node.dns as DnsCfg | null,
+      node.presetDnsRules as StoredPresetDns[] | null,
+      nodeExitsViaIpv6(node.cores as NodeCores | null, readIpv6Mode(node.ipv6Mode)),
+    ),
+    await getCategorySource(),
   );
   // Э3 шаг 1: the cascade is a node-level block now, next to the policy and the
   // resolver. Read back off the xray inbound rather than fetched a second time,

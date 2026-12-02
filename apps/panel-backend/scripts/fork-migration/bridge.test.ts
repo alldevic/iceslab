@@ -48,7 +48,7 @@ describe('pre-check', () => {
     const r = await runPrecheck({ databaseUrl: db.url, acceptLoss: false, env: ENV });
     expect(r.blocking).toEqual([]);
     expect(r.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(['zapret2-config', 'bridge-non-xray', 'hwid-user-agent-long']));
-    expect(r.info.map((w) => w.code)).toEqual(expect.arrayContaining(['wireguard-bindings', 'engine-mtproto', 'egress-policy-node', 'geo-custom-refs']));
+    expect(r.info.map((w) => w.code)).toEqual(expect.arrayContaining(['wireguard-bindings', 'engine-mtproto', 'egress-policy-node', 'geo-custom-refs', 'geo-default-source']));
     expect(await snap()).toEqual(before);
   }, 60_000);
 
@@ -234,7 +234,7 @@ describe('the move of the filled installation', () => {
 
   it('carries the geo settings into sets, rewrites ext:geo-custom.dat, and rolls nothing out', async () => {
     const sets = await q<{ name: string; kind: string; source_type: string; status: string; url: string | null }>(target(), `SELECT name, kind, source_type, status, url FROM geo_sets ORDER BY name`);
-    expect(sets.map((s) => `${s.name}:${s.kind}:${s.source_type}`)).toEqual(['geo-custom:geosite:composite', 'geo-custom-ip:geoip:composite', 'my-geo-source-ip:geoip:url', 'my-geo-source-site:geosite:url']);
+    expect(sets.map((s) => `${s.name}:${s.kind}:${s.source_type}`)).toEqual(['geo-custom:geosite:composite', 'geo-custom-ip:geoip:composite', 'my-geo-source-ip:geoip:url', 'my-geo-source-site:geosite:url', 'rf-geoip:geoip:url', 'rf-geosite:geosite:url']);
     expect(sets.every((s) => s.status === 'checking')).toBe(true);
     expect((await q(target(), `SELECT 1 FROM node_geo_pins`)).length).toBe(0);
     const rp = await q<{ direct_domains: string[]; block_domains: string[] }>(target(), `SELECT direct_domains, block_domains FROM route_policies WHERE name = 'my-lists'`);
@@ -243,6 +243,18 @@ describe('the move of the filled installation', () => {
     const rule = await q<{ value: unknown }>(target(), `SELECT value FROM app_settings WHERE key = 'subscriptionCustomRoutingRules'`);
     expect(JSON.stringify(rule[0]!.value)).toContain('ext:geo-custom:mycat');
     expect(state.report!.report.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(['geo-ext-unresolved', 'geo-not-carried', 'geo-rollout', 'egress-not-converted']));
+    // the old default source: url sets with a sidecar sha, category refs on them, the panel's category source, a finding
+    const rf = await q<{ name: string; url: string; sha256_source: string; refresh_hours: number }>(target(), `SELECT name, url, sha256_source, refresh_hours FROM geo_sets WHERE name LIKE 'rf-%' ORDER BY name`);
+    expect(rf).toEqual([
+      { name: 'rf-geoip', url: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat', sha256_source: 'sidecar', refresh_hours: 24 },
+      { name: 'rf-geosite', url: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat', sha256_source: 'sidecar', refresh_hours: 24 },
+    ]);
+    const comp = await q<{ composite_def: Array<{ name: string; refs: Array<{ set: string; tag: string }> }> }>(target(), `SELECT composite_def FROM geo_sets WHERE name = 'geo-custom'`);
+    expect(comp[0]!.composite_def.find((c) => c.name === 'mycat')!.refs).toEqual([{ set: 'rf-geosite', tag: 'category-ru' }, { set: 'my-geo-source-site', tag: 'streaming' }]);
+    const cs = await q<{ value: unknown; is_public: boolean }>(target(), `SELECT value, is_public FROM app_settings WHERE key = 'geoCategorySource'`);
+    expect(cs).toEqual([{ value: { geosite: 'rf-geosite', geoip: 'rf-geoip' }, is_public: false }]);
+    const fnd = state.report!.report.info.find((w) => w.code === 'geo-default-source')!;
+    expect(fnd.message).toContain('until the first of them is verified the built-in sets');
     // the old settings stay as a reference
     expect((await q(target(), `SELECT 1 FROM app_settings WHERE key IN ('geoSources', 'geoCategories')`)).length).toBe(2);
   });
@@ -356,6 +368,22 @@ describe('an installation with nothing in it but the seeds', () => {
     const r = await runMigration({ databaseUrl: db.url, acceptLoss: false, env: ENV, log: () => {} });
     expect(r.report.steps.find((s) => s.step === 'verify')!.status).toBe('done');
     expect((await schemaDiff(withDatabase(URL, r.target), OMEGA_SCHEMA())).equal).toBe(true);
+  }, 120_000);
+
+  it('the virtual default source (geoSources never written) still becomes url sets, with the old env override', async () => {
+    const db = await dbs.copy('empty');
+    expect((await q(db.url, `SELECT 1 FROM app_settings WHERE key = 'geoSources'`)).length).toBe(0);
+    const env = { ...ENV, GEO_SOURCE_GEOSITE_URL: 'https://mirror.example.org/gs.dat' } as NodeJS.ProcessEnv;
+    const pre = await runPrecheck({ databaseUrl: db.url, acceptLoss: false, env });
+    expect(pre.info.map((i) => i.code)).toContain('geo-default-source');
+    const r = await runMigration({ databaseUrl: db.url, acceptLoss: false, env, log: () => {} });
+    const sets = await q<{ name: string; url: string }>(withDatabase(URL, r.target), `SELECT name, url FROM geo_sets ORDER BY name`);
+    expect(sets).toEqual([
+      { name: 'fork-default-geoip', url: 'https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat' },
+      { name: 'fork-default-geosite', url: 'https://mirror.example.org/gs.dat' },
+    ]);
+    expect((await q<{ value: unknown }>(withDatabase(URL, r.target), `SELECT value FROM app_settings WHERE key = 'geoCategorySource'`))[0]!.value).toEqual({ geosite: 'fork-default-geosite', geoip: 'fork-default-geoip' });
+    expect(r.report.info.map((i) => i.code)).toContain('geo-default-source');
   }, 120_000);
 });
 

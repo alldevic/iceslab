@@ -6,6 +6,7 @@ import { mapPolicy, type NodePolicyDto } from './node-policies.mapper.js';
 import { directionOfRouteTag, policyCascadeOutTag, type CascadeXrayDrawing } from '../cascades/cascade.config.js';
 import { cascadeEntryGate, type CascadeEntryGate } from '../cascades/cascade.service.js';
 import { splitPolicyEntries } from '../cascades/policy-entries.js';
+import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
 import { isPortList, POLICY_PROTOCOLS } from './node-policies.schemas.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import type {
@@ -419,6 +420,9 @@ export async function explainPolicyForNode(
   });
   if (!node?.policy) return { policy: undefined, notDrawn, ungated };
 
+  // 22.2: a bare `geosite:`/`geoip:` is drawn as the chosen source's `ext:`
+  // (the built-in source leaves every entry as it is).
+  const categories = await getCategorySource();
   const rules: WireRule[] = [];
   for (const r of node.policy.rules) {
     // A-103: only what an engine reads goes out, each entry in its own list. A
@@ -452,8 +456,8 @@ export async function explainPolicyForNode(
       continue;
     }
     const match: WireRule['match'] = {};
-    if (domain.length) match.domain = domain;
-    if (ip.length) match.ip = ip;
+    if (domain.length) match.domain = rewriteGeoEntries(domain, categories);
+    if (ip.length) match.ip = rewriteGeoEntries(ip, categories);
     if (port) match.port = port;
     if (protocol.length) match.protocol = protocol;
     if (r.matchNetwork) match.network = r.matchNetwork as WireRule['match']['network'];

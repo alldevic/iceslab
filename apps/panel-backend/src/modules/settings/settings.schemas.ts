@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DEFAULT_FORMAT_NAMES, ROUTING_PRESET_IDS } from '@iceslab/shared';
+import { DEFAULT_FORMAT_NAMES, GEO_SET_NAME, ROUTING_PRESET_IDS } from '@iceslab/shared';
 import { headerSafeUrl } from '../../lib/util/header-url.js';
 import { isValidTimeZone } from '../../lib/util/time-zone.js';
 import { DnsRulesSchema } from '../routing-presets/routing-presets.dns.js';
@@ -121,6 +121,16 @@ export const UpdateSettingsSchema = z.object({
     .min(1)
     .max(64)
     .refine(isValidTimeZone, { message: 'not an IANA time zone (for example Europe/Moscow or UTC)' })
+    .nullable()
+    .optional(),
+  // 22.2: the geo sets `geosite:<tag>` and `geoip:<tag>` mean; the built-in
+  // ones (`geosite`, `geoip`) unless picked. The route checks the sets; null
+  // goes back to the built-in ones.
+  geoCategorySource: z
+    .object({
+      geosite: z.string().regex(GEO_SET_NAME, 'a geo set name'),
+      geoip: z.string().regex(GEO_SET_NAME, 'a geo set name'),
+    })
     .nullable()
     .optional(),
   subscriptionPublicHost: z

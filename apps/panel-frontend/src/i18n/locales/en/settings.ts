@@ -121,6 +121,14 @@ export const settings = {
       timezone: 'Panel time zone',
       timezoneDesc: 'The clock the time windows are read by, for example the window of an automatic geo rollout. Default UTC.',
     },
+    geoCategorySource: {
+      title: 'Source of geosite and geoip categories',
+      geosite: 'geosite: (domains)',
+      geoip: 'geoip: (addresses)',
+      builtin: '{{name}} (built-in, v2fly)',
+      refused: 'The category source was not accepted',
+      desc: "Which sets geosite:<tag> and geoip:<tag> mean: the ru-split and cn-split presets, their lists embedded in xray-json, .srs and Clash files when the panel serves geo itself, and such references in node policies, route policies and node DNS. The built-in sets by default; url sets (for example runetfreedom) are created on the Geo sets screen. The set must be verified and hold every tag the presets and the rules name. A change queues the nodes for a push and the new set's files go to them.",
+    },
   },
 
   settingsNotify: {

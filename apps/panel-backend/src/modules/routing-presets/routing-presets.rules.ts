@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { GEO_BUILTIN_NAMES } from '@iceslab/shared';
 import { classifyPolicyEntry } from '../cascades/policy-entries.js';
+import { getCategorySource } from '../geo-sets/geo-category-source.js';
 import { parseGeoRef } from '../geo-sets/geo-names.js';
 import { setTagNames } from '../geo-sets/geo-sets.service.js';
 import { DEVICE_ROUTE_ACTIONS } from './routing-presets.builtins.js';
@@ -94,7 +94,7 @@ export async function checkRules(rules: readonly { match: string[] }[]): Promise
   await checkGeoTags(all);
 }
 
-/** Every `geosite:`/`geoip:` among the entries names a tag the built-in set has. */
+/** Every `geosite:`/`geoip:` among the entries names a tag the set the category source picks has (the built-in one by default, 22.2). */
 async function checkGeoTags(all: readonly string[]): Promise<void> {
   const missing: string[] = [];
   for (const kind of ['geosite', 'geoip'] as const) {
@@ -103,7 +103,7 @@ async function checkGeoTags(all: readonly string[]): Promise<void> {
       .map((m) => parseGeoRef(m, kind === 'geoip' ? 'ip' : 'domain'))
       .filter((r) => r !== null);
     if (refs.length === 0) continue;
-    const have = await setTagNames(GEO_BUILTIN_NAMES[kind]);
+    const have = await setTagNames((await getCategorySource())[kind]);
     if (!have) continue;
     for (const r of refs) if (!have.has(r.baseTag)) missing.push(r.entry);
   }

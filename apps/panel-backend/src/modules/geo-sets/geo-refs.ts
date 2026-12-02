@@ -2,6 +2,7 @@ import type { GeoSetUse } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
 import { parseGeoRef, type GeoRef, type GeoRefField } from './geo-names.js';
 import { splitPolicyEntries } from '../cascades/policy-entries.js';
+import { getCategorySource, type CategorySource } from './geo-category-source.js';
 
 export { chainRuleSetFileName, nodeFileName, parseGeoRef, xrayGeoEntry } from './geo-names.js';
 export type { GeoRef, GeoRefField } from './geo-names.js';
@@ -20,8 +21,14 @@ export interface GeoUseSite {
   nodeIds: string[];
 }
 
-function refs(entries: readonly string[] | undefined, field: GeoRefField): GeoRef[] {
-  return (entries ?? []).flatMap((e) => parseGeoRef(e, field) ?? []);
+/** A bare `geosite:`/`geoip:` names the set the category source picks (22.2); `ext:` and the built-in source are as written. */
+function refs(entries: readonly string[] | undefined, field: GeoRefField, source: CategorySource): GeoRef[] {
+  return (entries ?? []).flatMap((e) => {
+    const ref = parseGeoRef(e, field);
+    if (!ref) return [];
+    const kind = ref.entry.startsWith('geosite:') ? 'geosite' : ref.entry.startsWith('geoip:') ? 'geoip' : null;
+    return kind && source[kind] !== ref.set ? { ...ref, set: source[kind] } : ref;
+  });
 }
 
 /**
@@ -37,7 +44,8 @@ function refs(entries: readonly string[] | undefined, field: GeoRefField): GeoRe
  * Disabled policy rules count: switching one back on must not find its list
  * missing.
  */
-export async function collectGeoUses(): Promise<GeoUseSite[]> {
+export async function collectGeoUses(source?: CategorySource): Promise<GeoUseSite[]> {
+  const src = source ?? (await getCategorySource());
   const [policies, routePolicies, dnsNodes, entryNodeIds] = await Promise.all([
     prisma.nodePolicy.findMany({
       select: {
@@ -59,7 +67,7 @@ export async function collectGeoUses(): Promise<GeoUseSite[]> {
     const owner: GeoSetUse = { kind: 'node-policy', id: p.id, name: p.name };
     const nodeIds = p.nodes.map((n) => n.id);
     for (const r of p.rules) {
-      for (const ref of [...refs(r.matchDomain, 'domain'), ...refs(r.matchIp, 'ip')]) {
+      for (const ref of [...refs(r.matchDomain, 'domain', src), ...refs(r.matchIp, 'ip', src)]) {
         out.push({ ref, owner, nodeIds });
       }
     }
@@ -68,7 +76,7 @@ export async function collectGeoUses(): Promise<GeoUseSite[]> {
     const owner: GeoSetUse = { kind: 'route-policy', id: p.id, name: p.name };
     // E55: the lists hold addresses too (geoip:, ext-ip:), read as such.
     const entries = splitPolicyEntries([...p.directDomains, ...p.blockDomains]);
-    for (const ref of [...refs(entries.domain, 'domain'), ...refs(entries.ip, 'ip')]) {
+    for (const ref of [...refs(entries.domain, 'domain', src), ...refs(entries.ip, 'ip', src)]) {
       out.push({ ref, owner, nodeIds: entryNodeIds });
     }
   }
@@ -76,7 +84,7 @@ export async function collectGeoUses(): Promise<GeoUseSite[]> {
     const owner: GeoSetUse = { kind: 'node-dns', id: n.id, name: n.name };
     const servers = (n.dns as { servers?: { domains?: string[]; expectIps?: string[] }[] } | null)?.servers ?? [];
     for (const s of servers) {
-      for (const ref of [...refs(s.domains, 'domain'), ...refs(s.expectIps, 'ip')]) {
+      for (const ref of [...refs(s.domains, 'domain', src), ...refs(s.expectIps, 'ip', src)]) {
         out.push({ ref, owner, nodeIds: [n.id] });
       }
     }

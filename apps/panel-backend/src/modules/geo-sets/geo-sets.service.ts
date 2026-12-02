@@ -18,6 +18,7 @@ import { isUniqueViolationOn } from '../../lib/util/unique-violation.js';
 import { eventBus } from '../../lib/infra/event-bus.js';
 import { assertPublicHttpUrl } from '../../lib/util/guarded-fetch.js';
 import { reportedEngines } from '../nodes/node-engines.js';
+import { categorySourceUses } from './geo-category-source.js';
 import { collectGeoUses, usesOf, type GeoUseSite } from './geo-refs.js';
 import { chainTagsFor, filesOfSet, nodePolicyInChain } from './geo-push.js';
 import { enqueueBuiltinFetch, enqueueDependentBuilds, enqueueUrlFetch } from './geo-sets.queue.js';
@@ -540,7 +541,7 @@ export async function patchSet(id: string, input: PatchSetInput): Promise<GeoSet
   if (input.name !== undefined && input.name !== s.name) {
     checkName(input.name);
     await nameFree(input.name, id);
-    const uses = usesOf(await collectGeoUses(), s.name);
+    const uses = [...usesOf(await collectGeoUses(), s.name), ...(await categorySourceUses(s.name))];
     if (uses.length > 0) throw new GeoSetInUseError(uses, `"${s.name}" cannot be renamed`);
     const builtFrom = await compositesUsing(s.name);
     if (builtFrom.length > 0) throw new GeoSetReferencedError(builtFrom.map((c) => c.name), `"${s.name}" cannot be renamed`);
@@ -595,7 +596,7 @@ export async function refreshSet(id: string): Promise<GeoSetDto> {
 export async function deleteSet(id: string): Promise<void> {
   const s = await mustFind(id);
   if (s.sourceType === 'builtin') throw new GeoSetBuiltinError(s.name);
-  const uses = usesOf(await collectGeoUses(), s.name);
+  const uses = [...usesOf(await collectGeoUses(), s.name), ...(await categorySourceUses(s.name))];
   if (uses.length > 0) throw new GeoSetInUseError(uses, `"${s.name}" cannot be deleted`);
   const builtFrom = await compositesUsing(s.name);
   if (builtFrom.length > 0) throw new GeoSetReferencedError(builtFrom.map((c) => c.name), `"${s.name}" cannot be deleted`);
