@@ -26,7 +26,7 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   in the old agent's cgroup; the installer says so): a gap of 2.3 s on the exit,
   3.8 s on the entry. Every later `--upgrade` keeps the chain: the new agent
   adopts the running process (same process id and config), 0 failures through
-  the chain itself. **On every node, all client inbounds (xray and the other
+  the chain itself, also after a cascade edit from the panel (24.1). **On every node, all client inbounds (xray and the other
   cores) drop for 2-4 s on each agent update**: the cores are children of the
   agent (`KillMode=control-group`) and die with it, not only on a cascade entry;
   plan agent updates in a quiet window. The chain itself is adopted. Rolling an
@@ -52,6 +52,60 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   agent. A chain restart while failed over (the process killed) put the group
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
+
+### Fixed: backup links after review (milestones 24.1–24.7)
+
+- **The chain is adopted after an agent restart also after a cascade edit**
+  (24.1). The pid file's sha is taken over the config's meaning (keys,
+  whitespace and escaping do not count); before, the push store kept the block
+  re-indented, so the first agent restart after any edit from the panel
+  restarted the chain. Records written by the previous agent are still adopted.
+- **A chain config that does not come up is rolled back** (24.1). When the new
+  process dies or its socks ports do not listen within `chainRollbackSec`
+  (15 s by default, 5..120), the agent starts the previous config again,
+  refuses the push and shows `chain.rolledBack` in `/healthz`; the same block is
+  not retried until it changes. The agent reports `features` in `/healthz`.
+- **Return to the primary without flapping** (24.2). A group goes back only
+  after `linkReturnProbes` good probes in a row (3) and `linkReturnAfter`
+  healthy; each new failure within an hour of a return doubles the wait up to
+  `linkReturnBackoffMax` (4: 3, 6, 12 min). A member with no good probe since
+  the agent started is `unknown`, not `up`; a restarted agent during an outage
+  no longer returns the group to a dead primary. A volley of failed dials (20 in
+  30 s) switches at once even when a probe passes.
+- **Changing only the return settings does not restart the chain** (24.2,
+  24.3): the agent retunes failover in place; the panel's restart forecast
+  knows which agents do (`chain-failover-2`), pushes the change right after the
+  save and records the sent fingerprint when the drift check finds it current.
+  `chainProbeInterval` is 5 s .. 1 h; `linkReturnAfter` must be at least twice
+  the probe interval. Interval and tolerance are part of the chain config and
+  still restart it (the screen asks).
+- **A backup is refused on an agent without failover** (24.4):
+  `409 CHAIN_AGENT_TOO_OLD` names the nodes; update the agent with
+  `--upgrade` first. Backup and clash_api ports are also checked against the
+  services the agent reports and other cascades on the node.
+- **Link alerts without a backup** (24.5): the Auto group is not a link, a
+  one-member group's failed dials count for its member, so one outage is one
+  "down" and one "up", each naming the cascade and the step. A link comes back
+  only below `linkRecoverDials` (a quarter of `linkDownDials`) and after
+  `linkRecoverHold` (120 s). Turning alerts on reports links already down.
+- **Camouflage target and TUIC links** (24.6): the target's port must be
+  1..65535 and its host a name or an IP; refusals are translated with the record
+  size and suggestions. A new TUIC link shows the cascade's camouflage name and
+  ALPN `h3` instead of `link.iceslab.local`; stored TUIC links are unchanged.
+- **Stand (24.8, two VMs, production shape, client every 0.2 s):** panel
+  update from d79f98f7 and agent `--upgrade` left the chain untouched (sha,
+  pid, start); after a cascade edit pushed the hy2 backup, `--upgrade` on both
+  nodes again kept the chain; with the primary dropped the group moved to the
+  backup in 23.6 s, an entry agent restart during the drop did not bring it back
+  (92 of 92 samples on the backup), the return came 150 s after the lift
+  (`linkReturnAfter` 120 s) with 0 client failures; every second SYN to the
+  primary dropped for 22 min gave 0 switches; changing only `linkReturnAfter`
+  answered 200, reached the agent in 0.1 s and kept the sing-box process; a
+  cascade without a backup gave exactly one "down" and one "up" webhook, both
+  naming the cascade and the step.
+- **Installer** (24.7): `--upgrade` with a tag or a commit in
+  `ICESLAB_NODE_REF` builds that commit (it silently rebuilt the old checkout)
+  and stops with an error when the ref cannot be fetched.
 
 ### Added
 
