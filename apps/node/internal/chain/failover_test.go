@@ -26,10 +26,12 @@ type foClash struct {
 	puts   []string
 	down   bool // the API itself refuses
 	probes int
+	// flaky[m] is how many of m's next probes fail whatever up says (25.1).
+	flaky map[string]int
 }
 
 func newFoClash(t *testing.T, secret string) *foClash {
-	f := &foClash{now: "p", up: map[string]bool{"p": true, "b": true}}
+	f := &foClash{now: "p", up: map[string]bool{"p": true, "b": true}, flaky: map[string]int{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -49,7 +51,9 @@ func newFoClash(t *testing.T, secret string) *foClash {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if f.up[m] {
+			if f.flaky[m] > 0 {
+				f.flaky[m]--
+			} else if f.up[m] {
 				_, _ = io.WriteString(w, `{"delay":42}`)
 				return
 			}
@@ -92,6 +96,7 @@ func newTestFailover(t *testing.T, f *foClash, clk *fakeClock, ring *dialRing, p
 	if fo == nil {
 		t.Fatal("no controller")
 	}
+	fo.sleep = func(_ context.Context, d time.Duration) { clk.add(d) }
 	return fo
 }
 

@@ -601,7 +601,7 @@ func TestHealthzListsTheAgentFeatures(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Features) != 2 || out.Features[0] != "chain-rollback" || out.Features[1] != "chain-failover-2" {
+	if len(out.Features) != 3 || out.Features[0] != "chain-rollback" || out.Features[1] != "chain-failover-2" || out.Features[2] != "chain-rollback-2" {
 		t.Fatalf("features = %v in %s", out.Features, body)
 	}
 }

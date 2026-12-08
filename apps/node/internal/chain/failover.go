@@ -11,7 +11,9 @@ package chain
 //   - every probeIntervalSec each member is probed with
 //     GET /proxies/<member>/delay?url=&timeout= (sing-box probes on demand,
 //     whether or not traffic flows);
-//   - a member is down after 2 failed probes in a row, or while it has 20 or
+//   - a member is down after 2 failed probes in a row (one that has not
+//     answered since the controller started is probed again failoverOOBRetry
+//     after its first failure, 25.1), or while it has 20 or
 //     more failed dials in the last 30 s (dials the chain log reports, those
 //     through the group counted for the member it had selected: 23.4), and up
 //     again after one successful probe (and, for dials, once they age out);
@@ -412,7 +414,32 @@ func (f *failover) tick(ctx context.Context) error {
 	for _, r := range results {
 		noteProbe(r.m, r.delay, now)
 	}
+	// 25.1: a selected member that has never answered a probe and failed the
+	// first one is probed again failoverOOBRetry later, and judged only then:
+	// after an agent restart (or the first switching on of a backup) a single
+	// lost probe of a healthy primary must not take the group to the backup.
+	var again []*foMember
+	for _, g := range f.groups {
+		if m := g.member(sel[g.name]); m != nil && !m.everUp && m.fails == 1 {
+			again = append(again, m)
+		}
+	}
 	f.mu.Unlock()
+	if len(again) > 0 {
+		f.sleep(ctx, failoverOOBRetry)
+		if ctx.Err() != nil {
+			return nil
+		}
+		for _, m := range again {
+			d, err := f.probe(ctx, m.tag)
+			if err != nil {
+				return err
+			}
+			f.mu.Lock()
+			noteProbe(m, d, f.clock())
+			f.mu.Unlock()
+		}
+	}
 	return f.judge(ctx, sel, epoch, false)
 }
 
@@ -485,19 +512,15 @@ func (f *failover) judge(ctx context.Context, sel map[string]string, epoch int, 
 			g.want = cur
 		}
 		sm := g.members[idx]
-		// A selected member that has never answered a probe and fails the
-		// first one is as good as down when another member has answered.
-		unconfirmed := !sm.everUp && sm.probed && sm.fails >= 1
-		if sm.down || unconfirmed {
+		// 25.1: a member that never answered is judged like any other, after
+		// two failed probes in a row (tick probes it again before judging).
+		if sm.down {
 			for _, m := range g.members {
-				if m.down || m.tag == cur || (!sm.down && !m.everUp) {
+				// Not one that has failed and never answered either.
+				if m.down || m.tag == cur || (!m.everUp && m.fails >= 1) {
 					continue
 				}
-				why := "down"
-				if !sm.down {
-					why = "its first probe failed and it never answered one"
-				}
-				todo = append(todo, foSwitch{g, cur, m.tag, why})
+				todo = append(todo, foSwitch{g, cur, m.tag, "down"})
 				break
 			}
 			continue

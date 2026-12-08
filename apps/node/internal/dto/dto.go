@@ -445,7 +445,7 @@ type NodeChain struct {
 }
 
 // DefaultChainRollbackSec is RollbackSec when the block does not say.
-const DefaultChainRollbackSec = 15
+const DefaultChainRollbackSec = 45
 
 // FeatureChainRollback is the HealthcheckResponse.Features entry of an agent
 // that puts the previous chain config back when a new one does not come up.
@@ -458,11 +458,20 @@ const FeatureChainRollback = "chain-rollback"
 // restarting sing-box.
 const FeatureChainFailover2 = "chain-failover-2"
 
+// FeatureChainRollback2 (25.1) is the entry of an agent that remembers a
+// refused chain block on disk (an agent restart does not try it again), holds
+// a new config to coming up for 45 s by default (counted from the process
+// start; a sound config does not wait it out), lets one exit of the new
+// process pass to the supervisor, does not make the user's cores wait for the
+// chain when it has no earlier config, and says in the 500 ADAPTER_FAILED
+// body chainRefused / chainRolledBack.
+const FeatureChainRollback2 = "chain-rollback-2"
+
 // AgentFeatures is what this agent reports in HealthcheckResponse.Features: the
 // panel gates a setting on the entry, so an older agent that lacks it is not
 // sent what it would silently ignore.
 func AgentFeatures() []string {
-	return []string{FeatureChainRollback, FeatureChainFailover2}
+	return []string{FeatureChainRollback, FeatureChainFailover2, FeatureChainRollback2}
 }
 
 // ChainFailover mirrors ChainFailover in shared/transport.ts: the agent's
@@ -1368,4 +1377,17 @@ type ConnLogClearResponse struct {
 type ErrorResponse struct {
 	Error   string `json:"error"`
 	Message string `json:"message"`
+}
+
+// ApplyInboundsError is the 500 ADAPTER_FAILED of POST /applyInbounds: the
+// ErrorResponse shape plus (25.1, `chain-rollback-2`) what the chain did.
+// ChainRefused is true only when the chain block was not taken (it failed the
+// check, did not come up, is the one given up on, or this agent runs no
+// chain), absent otherwise; ChainRolledBack only when a block did not come up
+// and the previous one runs again (or the block is the one given up on).
+type ApplyInboundsError struct {
+	Error           string         `json:"error"`
+	Message         string         `json:"message"`
+	ChainRefused    bool           `json:"chainRefused,omitempty"`
+	ChainRolledBack *ChainRollback `json:"chainRolledBack,omitempty"`
 }

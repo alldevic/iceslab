@@ -1634,7 +1634,7 @@ export interface NodeChain {
    * 24.1: seconds the agent waits for a new chain config to come up (its
    * process alive, its socks ports listening) before it puts the previous
    * accepted one back (the setting `chainRollbackSec`, 5..120). Present ONLY
-   * when the setting is set; absent or 0 = the agent's 15. An older agent
+   * when the setting is set; absent or 0 = the agent's 45 (15 before `chain-rollback-2`). An older agent
    * ignores it; one with `chain-failover-2` applies a change of it without
    * restarting sing-box.
    */
@@ -2462,7 +2462,9 @@ export type StoredChainStatus = Omit<ChainStatus, 'links'> & {
 export interface HealthcheckResponse {
   /**
    * 24.1: what this agent can do that the panel may depend on, by name
-   * (`chain-rollback`; `chain-failover-2` from 24.2: a change of the chain
+   * (`chain-rollback`; `chain-rollback-2` from 25.1: a refused chain block is
+   * remembered on disk, the window is 45 s, and the 500 ADAPTER_FAILED body of
+   * /applyInbounds says `chainRefused` / `chainRolledBack`; `chain-failover-2` from 24.2: a change of the chain
    * block's `failover` and `rollbackSec` alone is applied without restarting
    * sing-box). Absent from an older agent: nothing is promised. The panel keeps
    * the last list per node (`nodes.agent_features`).
@@ -2829,4 +2831,26 @@ export interface ConnLogClearResponse {
 export interface NodeErrorResponse {
   error: string;
   message: string;
+}
+
+/**
+ * 25.1: the 500 `ADAPTER_FAILED` of POST /applyInbounds from an agent with
+ * `chain-rollback-2`: the NodeErrorResponse fields plus what became of the chain block.
+ * Both fields are additive and absent otherwise.
+ */
+export interface ApplyInboundsErrorResponse {
+  error: string;
+  message: string;
+  /**
+   * `true` when the chain block of the push was not taken (the engine refused
+   * it, it did not come up, it is the block given up on earlier, or the agent
+   * runs no chain). The panel must not record the hashes of that block as sent.
+   */
+  chainRefused?: true;
+  /**
+   * The block did not come up and the previous accepted one runs again, or this
+   * is the block given up on earlier (the same reason and time). Same shape as
+   * `chain.rolledBack` of the healthcheck.
+   */
+  chainRolledBack?: ChainRollback;
 }

@@ -1286,9 +1286,16 @@ func (s *Server) handleApplyInbounds(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if failed > 0 {
-		writeError(w, http.StatusInternalServerError, "ADAPTER_FAILED",
-			fmt.Sprintf("%d/%d inbounds failed to apply: %s",
-				failed, len(req.Inbounds), strings.Join(reasons, "; ")))
+		// 25.1: the failure of the chain block is said in fields, additive to
+		// the usual error body: the panel must not record the hashes of a
+		// block the chain refused as sent, and shows a rollback.
+		writeJSON(w, http.StatusInternalServerError, dto.ApplyInboundsError{
+			Error: "ADAPTER_FAILED",
+			Message: fmt.Sprintf("%d/%d inbounds failed to apply: %s",
+				failed, len(req.Inbounds), strings.Join(reasons, "; ")),
+			ChainRefused:    o.chainRefused,
+			ChainRolledBack: o.chainRolledBack,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, dto.ApplyInboundsResponse{
@@ -1370,6 +1377,10 @@ type pushOutcome struct {
 	// nothing was accepted before (it fails closed).
 	chainRefused bool
 	chainInForce *dto.NodeChain
+	// chainRolledBack (25.1): set with chainRefused when the chain block did not
+	// come up and the previous one was put back (or the block is the one given
+	// up on earlier); the push's error body carries it.
+	chainRolledBack *dto.ChainRollback
 	// userCoreRefused: the chain's userCore was malformed and no core was told
 	// about a cascade, so every core kept what it had.
 	userCoreRefused bool
@@ -1509,6 +1520,7 @@ func (s *Server) applyPushKept(
 			// reason and stands in the healthcheck as chain.error.
 			s.logger.Error("chain block failed to apply", "err", err)
 			o.chainRefused = true
+			o.chainRolledBack = chain.RolledBack(err)
 			failed++
 			reasons = append(reasons, fmt.Sprintf("chain: %s", err.Error()))
 			// 22.10: the cores were drawn to the REFUSED block's socks

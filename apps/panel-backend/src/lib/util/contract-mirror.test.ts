@@ -283,6 +283,8 @@ describe('the chain block against the agent that will decode it', () => {
     // 24.1: what the agent says of a rollback, and the feature list it opens with.
     expect(jsonKeysOf('ChainRollback')).toEqual(['reason', 'at']);
     expect(jsonKeysOf('HealthcheckResponse')).toContain('features');
+    // 25.1: the 500 ADAPTER_FAILED body of /applyInbounds (ApplyInboundsErrorResponse).
+    expect(jsonKeysOf('ApplyInboundsError')).toEqual(['error', 'message', 'chainRefused', 'chainRolledBack']);
     // 23.4: the per-outbound rows the panel's link-state logic reads.
     // 23.8: `health` on a member, `failover` and `switchedAt` on a selector group.
     expect(jsonKeysOf('ChainLinkStat').sort()).toEqual(

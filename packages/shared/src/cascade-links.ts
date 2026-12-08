@@ -44,16 +44,18 @@ export const LINK_RETURN_PROBES_DEFAULT = 3;
 export const LINK_RETURN_PROBES_MAX = 20;
 export const LINK_RETURN_BACKOFF_MAX_DEFAULT = 4;
 export const LINK_RETURN_BACKOFF_MAX_MAX = 16;
-/** 24.3: seconds the agent waits for a changed chain before it rolls back (`chainRollbackSec`, 5..120, the agent caps it as its Apply blocks the push while it verifies; unset: not sent, the agent takes 15). */
+/** 24.3: seconds the agent waits for a changed chain before it rolls back (`chainRollbackSec`, 5..120, the agent caps it as its Apply blocks the push while it verifies; unset: not sent, an agent with `chain-rollback-2` takes 45, an older one 15). */
 export const CHAIN_ROLLBACK_SEC_MIN = 5;
 export const CHAIN_ROLLBACK_SEC_MAX = 120;
-export const CHAIN_ROLLBACK_SEC_AGENT_DEFAULT = 15;
+export const CHAIN_ROLLBACK_SEC_AGENT_DEFAULT = 45;
 /** 24.3: the probe interval is 5 s .. 1 h, and the return time at least twice of it. */
 export const CHAIN_PROBE_INTERVAL_MIN_SEC = 5;
 export const CHAIN_PROBE_INTERVAL_MAX_SEC = 3600;
 export const CHAIN_PROBE_INTERVAL_DEFAULT_SEC = 60;
 /** 24.3: the feature an agent reports in /healthz `features` when it applies `failover` and `rollbackSec` without restarting sing-box. */
 export const AGENT_FEATURE_CHAIN_FAILOVER_2 = 'chain-failover-2';
+/** 25.1: a refused chain block is remembered on disk, the window is 45 s, the 500 ADAPTER_FAILED body says `chainRefused` / `chainRolledBack`. */
+export const AGENT_FEATURE_CHAIN_ROLLBACK_2 = 'chain-rollback-2';
 
 /** 24.3: a probe interval (`30s`, `1m`, `2h`) in seconds; NaN when it is not one. */
 export function chainProbeIntervalSeconds(interval: string): number {

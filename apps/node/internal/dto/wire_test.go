@@ -110,6 +110,7 @@ func wirePairs() []wirePair {
 		{"ConnLogClearResult", ConnLogClearResult{}},
 		{"ConnLogClearResponse", ConnLogClearResponse{}},
 		{"NodeErrorResponse", ErrorResponse{}},
+		{"ApplyInboundsErrorResponse", ApplyInboundsError{}},
 	}
 }
 

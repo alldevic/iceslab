@@ -24,6 +24,7 @@ func newFoWith(t *testing.T, f *foClash, clk *fakeClock, set dto.ChainFailover, 
 	if fo == nil {
 		t.Fatal("no controller")
 	}
+	fo.sleep = func(_ context.Context, d time.Duration) { clk.add(d) }
 	return fo
 }
 
@@ -45,14 +46,22 @@ func TestARestartedAgentDuringAPrimaryOutageLeavesAtOnceAndDoesNotReturnEarly(t 
 	f.set("p", false)
 	fo := newTestFailover(t, f, clk, newDialRing(clk.now), nil)
 
-	// The first probe round: the unconfirmed primary failed once, the backup
-	// answered: the group leaves the primary now, not a probe interval later.
-	tick(t, fo, clk)
-	if got := f.putList(); len(got) != 1 || got[0] != "b" {
-		t.Fatalf("puts after the first probe: %v", got)
+	// The first probe round: the unconfirmed primary failed, was probed again
+	// failoverOOBRetry later (25.1) and failed again, the backup answered: the
+	// group leaves the primary now, not a probe interval later.
+	t0 := clk.now()
+	if err := fo.tick(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if h := rowsByTag(fo)["p"].Health; h != "unknown" {
-		t.Errorf("the primary with one failed probe and none good is %q, want unknown", h)
+	if d := clk.now().Sub(t0); d != failoverOOBRetry {
+		t.Errorf("the second probe came %v after the first, want %v", d, failoverOOBRetry)
+	}
+	clk.add(30*time.Second - failoverOOBRetry)
+	if got := f.putList(); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("puts after the two failed probes: %v", got)
+	}
+	if h := rowsByTag(fo)["p"].Health; h != "down" {
+		t.Errorf("the primary with two failed probes and none good is %q, want down", h)
 	}
 	tick(t, fo, clk)
 	tick(t, fo, clk)
@@ -373,5 +382,56 @@ func TestFailoverBlockKeysCarryTheReturnPolicy(t *testing.T) {
 	}
 	if p, m := returnPolicy(dto.ChainFailover{}); p != 3 || m != 4 {
 		t.Errorf("defaults %d %d", p, m)
+	}
+}
+
+// 25.1: an agent restarted on a healthy primary whose first probe is lost. The
+// group stays, nothing is PUT, and the primary is confirmed by the retry.
+func TestARestartedAgentWhoseFirstProbeOfAHealthyPrimaryTimesOutKeepsTheGroupAndPutsNothing(t *testing.T) {
+	f := newFoClash(t, foSecret)
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	f.mu.Lock()
+	f.flaky["p"] = 1
+	f.mu.Unlock()
+	fo := newTestFailover(t, f, clk, newDialRing(clk.now), nil)
+
+	t0 := clk.now()
+	if err := fo.tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d := clk.now().Sub(t0); d != failoverOOBRetry {
+		t.Errorf("the retry came %v after the first probe, want %v", d, failoverOOBRetry)
+	}
+	clk.add(30 * time.Second)
+	if got := f.putList(); len(got) != 0 || f.selected() != "p" {
+		t.Fatalf("a lost first probe moved the group: puts %v", got)
+	}
+	if r := rowsByTag(fo)["p"]; r.Health != "up" || *r.ConsecutiveFails != 0 {
+		t.Errorf("the primary after the retry: %+v", r)
+	}
+	// Later rounds do not retry: a confirmed member fails twice in the usual way.
+	f.set("p", false)
+	t1 := clk.now()
+	tick(t, fo, clk)
+	if clk.now().Sub(t1) != 30*time.Second || len(f.putList()) != 0 {
+		t.Fatalf("a confirmed member was probed again inside the round, puts %v", f.putList())
+	}
+}
+
+// The same through run, as a controller started on a chain that was just
+// switched to a backup configuration behaves: apply, then the first tick.
+func TestAFirstProbeLostOnANewControllerDoesNotMoveTheGroupEither(t *testing.T) {
+	f := newFoClash(t, foSecret)
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	f.mu.Lock()
+	f.flaky["p"] = 1
+	f.mu.Unlock()
+	fo := newTestFailover(t, f, clk, newDialRing(clk.now), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go fo.run(ctx, nil)
+	waitFor(t, "the retry probe judged", func() bool { return rowsByTag(fo)["p"].Health == "up" })
+	if got := f.putList(); len(got) != 0 {
+		t.Fatalf("puts %v", got)
 	}
 }

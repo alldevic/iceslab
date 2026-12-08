@@ -400,7 +400,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	// flapping degraded/online), so each cut every connection riding the
 	// cascade on this node. A process that died is started again.
 	if same, tuned := m.unchanged(block); same {
-		m.forgetRollback()
+		m.forgetRollback() // the operator asks for the running block again
 		if tuned {
 			// 24.2: only the failover settings or rollbackSec differ, and
 			// neither is part of what the process consumes: the live
@@ -483,7 +483,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		m.proc = leftover
 		m.mu.Unlock()
 		m.adopt(leftover)
-		m.forgetRollback()
+		m.forgetRollbackFor(block)
 		m.readVersion(ctx)
 		m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
 		m.stats.reconfigureFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
@@ -585,6 +585,7 @@ func (m *Manager) stop(why string) error {
 	m.lastErr = ""
 	m.rolledBack, m.rejected = nil, nil
 	m.mu.Unlock()
+	_ = os.Remove(m.refusedFile())
 	m.stats.stop()
 
 	if proc != nil {

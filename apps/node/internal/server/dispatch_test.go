@@ -363,10 +363,15 @@ func TestApplyInboundsReportsWhyTheCoreRefused(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("status: got %d want 500; body=%s", rr.Code, rr.Body.String())
 	}
+	raw := rr.Body.String()
 	var resp dto.ErrorResponse
 	_ = json.NewDecoder(rr.Body).Decode(&resp)
 	if resp.Error != "ADAPTER_FAILED" {
 		t.Errorf("error code: got %q want ADAPTER_FAILED", resp.Error)
+	}
+	// 25.1: a failure that is not the chain's has no chain fields.
+	if strings.Contains(raw, "chainRefused") || strings.Contains(raw, "chainRolledBack") {
+		t.Errorf("chain fields in a failure that is not the chain's: %s", raw)
 	}
 	if !strings.Contains(resp.Message, refusal) {
 		t.Errorf("the core's words did not travel back: %q", resp.Message)
