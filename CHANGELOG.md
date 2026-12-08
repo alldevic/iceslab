@@ -69,6 +69,63 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: after the review of m24 and of the move from 51fc3d9c (milestones 25.1–25.7)
+
+What changes on the nodes. **Updating the panel** sends nothing new: the chain
+of a cascade without a backup renders byte for byte as on `51fc3d9c` (a test
+pins it against a render of that code), and the migrations of this release only
+add, so the `51fc3d9c` panel runs on the new schema (rollback by code alone).
+**Updating an agent** (`--upgrade`) restarts the client cores of that node for
+2-4 s as before and adopts the chain. Nothing below is switched on by an update;
+each item says what it does when it applies.
+
+- **A restarted agent does not leave a healthy primary on one lost probe**
+  (25.1): a primary not yet confirmed since the agent (or the backup) started is
+  probed again and the group leaves only after two failed probes in a row.
+- **Chain rollback** (25.1, 25.2): a new chain process that exits once is
+  restarted by the supervisor, not rolled back; it is rolled back on a second
+  exit or when it is not up within `chainRollbackSec`, now **45 s** by default
+  (a sound config is through as soon as its ports listen; on an agent restart
+  without an earlier config the client cores do not wait). The rollback puts
+  the previous config file back byte for byte. A refused block is kept on disk
+  (`/etc/iceslab-node/chain/chain.refused`), so an agent restart or a new push
+  of the same block does not try it again; to retry the same block, change the
+  cascade or remove that file. A node whose chain is all it runs (an exit)
+  restores its chain on restart, so it keeps supervising the chain that runs.
+- **The panel sees a rollback** (25.3): the agent's answer names it
+  (`chainRefused`, `chainRolledBack`), the panel does not count the refused
+  block as sent, shows «Новый конфиг цепочки не поднялся, работает прежний:
+  <причина>» on the node and the cascade, and sends `cascade.chain-rolled-back`
+  once to Telegram and webhooks. The restart question (409) now tells a restart
+  from a stop and names nodes of other cascades the save touches.
+- **A removed node takes its chain down** (25.2): an agent the panel answers
+  410 three times stops the chain (scope, process, ports) before it leaves. A
+  chain process without a pid file is found by its command line; a failed
+  scope probe is asked again (at most every 5 minutes); `chain.log` is cut on
+  start and adoption above 64 MiB, and rotated by logrotate (25.6).
+- **Link alerts** (25.4): the failed dials of a one-member group are no longer
+  counted twice for agents that move them to the member themselves
+  (`chain-failover-2`); enabling a disabled cascade passes the same backup
+  checks as a save; 25000 and 25001 are taken on nodes in a cascade.
+- **The panel's Telegram bot** (25.5) backs off when `getUpdates` is refused
+  (409: the token is on a webhook of another bot; 429). Use a separate bot and
+  a personal chat for `TELEGRAM_CHAT_ID`.
+- **Installer and deploy** (25.6): see the `--upgrade` item above; «Refresh
+  bootstrap» pins the installer and `ICESLAB_NODE_REF` to the panel's own commit;
+  `deploy.sh` stops on a detached HEAD without `ICESLAB_REF`.
+- **Stand (25.7, two VMs, production shape):** panel update from `302d27f4` and
+  agent `--upgrade` left the chain untouched (sha and pid); `--upgrade` to an
+  agent that exits 5 s after start put the previous binary back (installer
+  exit 1, same sha256, chain untouched); a first probe lost after an agent
+  restart: 0 switches in 3 rounds; primary dropped: backup in 25 s (probe
+  interval 30 s), back 149 s after the lift (`linkReturnAfter` 120 s) with 0
+  client failures; a new chain that failed its first start once was applied
+  without a rollback; a backup port held for good: rollback to the same file,
+  one alert, the panel shows it, an agent restart did not try the block again;
+  a node removed in the panel: no chain scope, process or port left after
+  124 s; the chain with a backup used 57 MiB against 52 MiB without, CPU under
+  3 % of a core.
+
 ### Fixed: backup links after review (milestones 24.1–24.7)
 
 - **The chain is adopted after an agent restart also after a cascade edit**
