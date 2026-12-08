@@ -5,6 +5,50 @@ All notable changes to Iceslab are documented here. Format loosely follows
 
 ## Unreleased
 
+### Zero-downtime update («Обновление без простоя»)
+
+What an update does to a working cascade, measured on a two-node stand (entry
+and exit VMs, a cascade of the production shape: one direction, vless+REALITY
+on 24000 with a stored camouflage target `www.cloudflare.com`, a client curling
+through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
+
+- **Updating the panel changes nothing on the nodes.** Migrations only add
+  (`cascades.link_camouflage`, `cascade_backup_links`, `backup_links`,
+  `nodes.chain_sent_hash`); no link is reissued or rewritten: the stored
+  camouflage target, keys, uuid and port stay, link rows keep their ids. The
+  chain config on both nodes stayed byte for byte the same (sha256, process id
+  and start time unchanged, no "chain applied" in the agent journal), and the
+  client saw 0 failures in 1198 requests over the rebuild (39 s). A cascade
+  saved without changes renders the same chain, so it pushes nothing new.
+  Saving a cascade no longer moves its links to today's camouflage target.
+- **Updating the agents with `--upgrade`.** The first update from an agent
+  older than this release restarts the chain once on that node (it still runs
+  in the old agent's cgroup; the installer says so): a gap of 2.3 s on the exit,
+  3.8 s on the entry. Every later `--upgrade` keeps the chain: the new agent
+  adopts the running process (same process id and config), 0 failures through
+  the chain itself. **On a cascade entry, the client-facing cores (xray and the
+  others) still restart with the agent**: clients connected to the entry lose
+  about 2 s on every agent update; plan agent updates of entry nodes in a quiet
+  window. `--reset` still wipes the node and restarts everything.
+- **Turning on a backup link** restarts the chain once on both ends of the step
+  (1.2 s on the stand). The cascade screen says so before the save and lists the
+  nodes (`409 CHAIN_RESTART_REQUIRED` for a caller that asks with
+  `confirmChainRestart: false`; API callers that do not send the field behave as
+  before). Changing the probe settings asks the same way.
+- **Failover to the backup and back** (the step's group with a backup is a
+  `selector` the agent drives through the chain's `clash_api`, milestone 23.8).
+  With the primary port dropped on the exit, client traffic moved to the hy2
+  backup 22 s after the first failed dial (the dial makes the agent probe the
+  primary at once; two failed probes switch the group); the panel marks the
+  primary down and sends `cascade.link-changed` with its next poll of the node
+  (11-18 s after the agent on the stand, at most the 30 s poll). After the drop
+  was lifted the agent saw the primary healthy at its next probe and switched
+  back once it had stayed healthy for `linkReturnAfter` (180 s by default; 60 s
+  on the stand), with 0 client failures; the panel marked it up 5-6 s after the
+  agent. A chain restart while failed over (the process killed) put the group
+  back on the backup 4 s after the kill. The backup carries traffic only for
+  the time of the outage.
+
 ### Added
 
 - **The cascade chain survives an agent restart; the agent updates in place**
