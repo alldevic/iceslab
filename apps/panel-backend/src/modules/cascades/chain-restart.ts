@@ -28,7 +28,9 @@ export function chainHashOf(chain: unknown): string | null {
  */
 export function chainRestartHashOf(chain: unknown): string | null {
   if (!chain || typeof chain !== 'object') return chainHashOf(chain);
-  const { failover: _failover, rollbackSec: _rollbackSec, ...rest } = chain as Record<string, unknown>;
+  const rest: Record<string, unknown> = { ...(chain as Record<string, unknown>) };
+  delete rest.failover;
+  delete rest.rollbackSec;
   return chainHashOf(rest);
 }
 

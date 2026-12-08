@@ -11,7 +11,6 @@ import {
   LINK_RETURN_AFTER_DEFAULT,
   type ChainUserCore,
   type ChainUserCoreTProxy,
-  type LinkCongestion,
   type NodeChain,
   type NodeCores,
   type Transport,
