@@ -277,6 +277,8 @@ model Node {
   cascadeDirections CascadeDirectionNode[]
   cascadeLinksFrom  CascadeLink[]          @relation("CascadeLinkFrom")
   cascadeLinksTo    CascadeLink[]          @relation("CascadeLinkTo")
+  cascadeBackupLinksFrom CascadeBackupLink[]  @relation("CascadeBackupLinkFrom")
+  cascadeBackupLinksTo   CascadeBackupLink[]  @relation("CascadeBackupLinkTo")
   cascadeTunnelsFrom CascadeTunnel[]       @relation("CascadeTunnelFrom")
   cascadeTunnelsTo   CascadeTunnel[]       @relation("CascadeTunnelTo")
   groupCascadeExits GroupCascadeExit[]

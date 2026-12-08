@@ -363,8 +363,8 @@ export function validateCascadeTopology(
   if (blind) {
     throw new CascadeValidationError(
       `position ${blind.transitPosition} is a transit carrying ${directions.length} directions, and the ` +
-        `${blind.cell} leg into it from position ${blind.fromPosition} cannot tell them apart: every direction ` +
-        `would leave through the first. Use vless for that step, or keep one direction.`,
+        `${blind.cell} ${blind.backup ? 'backup ' : ''}leg into it from position ${blind.fromPosition} cannot tell them apart: every direction ` +
+        `would leave through the first. Use vless for that ${blind.backup ? 'backup' : 'step'}, or keep one direction.`,
     );
   }
 
@@ -434,16 +434,28 @@ export function validateCascadeTopology(
  * the traffic instead of sending it out of the first direction).
  */
 export function blindTransitSteps(
-  positions: { position: number; linkProtocol?: string | null }[],
+  positions: { position: number; linkProtocol?: string | null; backupLinks?: { linkProtocol: string }[] | null }[],
   directionCount: number,
-): { fromPosition: number; transitPosition: number; cell: string }[] {
+): { fromPosition: number; transitPosition: number; cell: string; backup?: true }[] {
   if (directionCount <= 1) return [];
   const sorted = [...positions].sort((a, b) => a.position - b.position);
-  const out: { fromPosition: number; transitPosition: number; cell: string }[] = [];
+  const out: { fromPosition: number; transitPosition: number; cell: string; backup?: true }[] = [];
   for (let i = 0; i < sorted.length - 1; i++) {
     const cell = linkCellFor(sorted[i]!.linkProtocol);
     if (cell && cell !== 'vless') {
       out.push({ fromPosition: sorted[i]!.position, transitPosition: sorted[i + 1]!.position, cell });
+    }
+    // 23.3: a backup link has the same blindness, one more listener of it.
+    for (const b of sorted[i]!.backupLinks ?? []) {
+      const backupCell = linkCellFor(b.linkProtocol);
+      if (backupCell && backupCell !== 'vless') {
+        out.push({
+          fromPosition: sorted[i]!.position,
+          transitPosition: sorted[i + 1]!.position,
+          cell: backupCell,
+          backup: true,
+        });
+      }
     }
   }
   return out;

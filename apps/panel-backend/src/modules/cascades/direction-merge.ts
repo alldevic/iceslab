@@ -1,6 +1,9 @@
 import {
+  LINK_CELLS,
   LINK_CONGESTIONS,
   LINK_UNDERLAYS,
+  MAX_BACKUP_LINKS,
+  type LinkCell,
   type LinkCongestion,
   type LinkUnderlay,
 } from '@iceslab/shared';
@@ -47,6 +50,42 @@ export function storedLinkParams(raw: unknown): LegParams | null {
 }
 
 /**
+ * 23.3: one backup link of a step, its rank being its place in the list (1..3).
+ * The cell and, for tuic, the congestion controller; the port, the keys and the
+ * addresses are the panel's. No underlay: a backup is a link of its own over
+ * the internet, which is the point of having one.
+ */
+export interface BackupLink {
+  /** A cell (the old engine name `xray` is read as vless, like everywhere). */
+  linkProtocol: LinkCell | 'xray';
+  linkParams?: { congestion?: LinkCongestion } | null;
+}
+
+/**
+ * The backup links a stored position or direction carries, as far as they can
+ * be believed (the same stance as `storedLinkParams`): null for a column that
+ * holds no list, an entry this build cannot read is dropped. An empty list
+ * stays empty: on a direction it means "none, whatever the last position says".
+ */
+export function storedBackupLinks(raw: unknown): BackupLink[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: BackupLink[] = [];
+  for (const e of raw.slice(0, MAX_BACKUP_LINKS)) {
+    if (typeof e !== 'object' || e === null) continue;
+    const { linkProtocol, linkParams } = e as { linkProtocol?: unknown; linkParams?: unknown };
+    if (!(LINK_CELLS as readonly unknown[]).includes(linkProtocol)) continue;
+    const congestion = (linkParams as { congestion?: unknown } | null)?.congestion;
+    out.push({
+      linkProtocol: linkProtocol as LinkCell,
+      ...((LINK_CONGESTIONS as readonly unknown[]).includes(congestion)
+        ? { linkParams: { congestion: congestion as LinkCongestion } }
+        : {}),
+    });
+  }
+  return out;
+}
+
+/**
  * What the panel already has for a direction, as far as merging cares.
  *
  * Structural rather than the Prisma row: the two callers select different
@@ -71,6 +110,8 @@ export interface IncomingDirection {
   label?: string | null;
   linkProtocol?: string | null;
   linkParams?: LegParams | null;
+  /** 23.3: absent leaves the stored list; null = the last position's. */
+  backupLinks?: BackupLink[] | null;
 }
 
 /** The same direction with nothing left unsaid. */
@@ -85,6 +126,7 @@ export interface ResolvedDirection {
   label?: string | null;
   linkProtocol?: string | null;
   linkParams?: LegParams | null;
+  backupLinks?: BackupLink[] | null;
 }
 
 /**
@@ -189,6 +231,7 @@ export function resolveDirections<S extends StoredDirection>(
       label: 'label' in d ? d.label : kept.label,
       linkProtocol: 'linkProtocol' in d ? d.linkProtocol : kept.linkProtocol,
       linkParams: 'linkParams' in d ? d.linkParams : kept.linkParams,
+      backupLinks: 'backupLinks' in d ? d.backupLinks : kept.backupLinks,
     };
   });
 }

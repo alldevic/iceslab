@@ -82,6 +82,7 @@ describe('the cascade list names the fields this server renders', () => {
       CascadeDirectionDto: 'directions[].',
       CascadeTunnelDto: 'tunnels[].',
       CascadeLinkTargetDto: 'linkTargets[].',
+      BackupLinkDto: 'backupLinks[].',
     };
     const listed: readonly string[] = CASCADE_DTO_FIELDS;
     for (const [name, at] of Object.entries(prefix)) {

@@ -60,6 +60,7 @@ import {
   CascadeTopologyBrokenError,
   generateLinkCreds,
   LINK_PORT_BASE,
+  generateBackupLinks,
   generateTopologyLinks,
   giveRealityToPlainVless,
   linkCamouflage,
@@ -70,6 +71,8 @@ import {
   policyCascadeOutTag,
   routeTag,
   serializeLinkCred,
+  topologyBackupKey,
+  topologyClashPorts,
   topologyLinkKey,
   topologyReceivingCells,
   topologyReceivingPorts,
@@ -78,6 +81,7 @@ import {
   type CascadePolicy,
   type HopConfig,
   type LinkCred,
+  type TopologyBackupRow,
   type TopologyInput,
   type TopologyLinkRow,
 } from './cascade.config.js';
@@ -96,19 +100,24 @@ import { mapCascade, type CascadeDto, type CascadeLineRename, type CascadeSaveRe
 import {
   renderChainConfig,
   type ChainForeignOut,
+  type ChainLegIn,
+  type ChainLegOut,
   type ChainRenderInput,
   type ChainRole,
   type ChainWarp,
 } from './chain.config.js';
 import { dialAsSharedUser, sharedReceiver } from './link-receivers.js';
-import { CHAIN_TPROXY_PORT, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
+import { chainProbeSettings } from './chain-probe-settings.js';
+import { CHAIN_CLASH_API_PORT, CHAIN_TPROXY_PORT, chainClashSecret, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { tunnelIpv6OfNode } from '../amneziawg/awg-ipv6.js';
 import { canRunChainAtSave, carriesCellAtSave, chainEngineOf } from './cell-carriage.js';
 import {
   matchStoredDirections,
   resolveDirections,
+  storedBackupLinks,
   storedLinkParams,
+  type BackupLink,
   type LegParams,
   type ResolvedDirection,
 } from './direction-merge.js';
@@ -327,12 +336,14 @@ function receivingLinkPorts(
  */
 async function assertLinkPortsFree(
   fromHops: { nodeId: string; port: number; transport: Transport }[],
-  positions?: { nodeIds: string[]; linkProtocol?: string | null }[],
-  directions?: { nodeIds: string[]; linkProtocol?: string | null }[],
+  positions?: { nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
+  directions?: { nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
 ): Promise<void> {
   const wanted = [
     ...fromHops,
     ...(positions && directions ? topologyReceivingPorts(positions, directions) : []),
+    // 23.3: the clash_api of a node that holds a backup link is a port too.
+    ...(positions && directions ? topologyClashPorts(positions, directions) : []),
   ];
   if (wanted.length === 0) return;
 
@@ -442,8 +453,8 @@ export class CascadeCellNotCarriedError extends Error {
  * a node has actually said about itself.
  */
 async function assertNodesCarryCells(
-  positions?: { position?: number; nodeIds: string[]; linkProtocol?: string | null }[],
-  directions?: { nodeIds: string[]; linkProtocol?: string | null }[],
+  positions?: { position?: number; nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
+  directions?: { nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
 ): Promise<void> {
   if (!positions || !directions) return;
   const wanted = topologyReceivingCells(positions, directions);
@@ -473,15 +484,20 @@ async function assertNodesCarryCells(
     named.add(node.id);
     conflicts.push({ nodeName: node.name, cell: w.cell, engines: carriage.engines, ...(chainEngine ? { chainEngine } : {}) });
   }
+  // 23.3: a backup link exists only in the chain process (the legacy xray
+  // drawing has no group to put it in), so with one in the cascade EVERY node
+  // must be able to run the chain, not only those whose agent says it carries
+  // legs through it alone.
+  const hasBackup = positions.some((p) => p.backupLinks?.length) || directions.some((d) => d.backupLinks?.length);
   for (const id of everyNode) {
     const node = byId.get(id);
     if (!node || named.has(id)) continue;
     const chainEngine = chainEngineOf(node);
-    if (!chainEngine) continue;
+    if (!chainEngine && !hasBackup) continue;
     const verdict = canRunChainAtSave(node);
     if (verdict.ok) continue;
     named.add(id);
-    conflicts.push({ nodeName: node.name, cell: 'any', engines: verdict.engines, chainEngine });
+    conflicts.push({ nodeName: node.name, cell: 'any', engines: verdict.engines, chainEngine: chainEngine ?? 'singbox' });
   }
   if (conflicts.length > 0) throw new CascadeCellNotCarriedError(conflicts);
 }
@@ -1980,6 +1996,7 @@ async function directionsForSave(
           label: true,
           linkProtocol: true,
           linkParams: true,
+          backupLinks: true,
           nodes: { select: { nodeId: true } },
         },
       })
@@ -1991,6 +2008,7 @@ async function directionsForSave(
     label: s.label,
     linkProtocol: s.linkProtocol,
     linkParams: storedLinkParams(s.linkParams),
+    backupLinks: storedBackupLinks(s.backupLinks),
   }));
 }
 
@@ -2016,7 +2034,7 @@ async function positionsForSave(
   if (!cascadeId) return incoming;
   const stored = await prisma.cascadePosition.findMany({
     where: { cascadeId },
-    select: { position: true, linkParams: true, nodes: { select: { nodeId: true } } },
+    select: { position: true, linkParams: true, backupLinks: true, nodes: { select: { nodeId: true } } },
   });
   const byIndex = new Map(stored.map((p) => [p.position, p]));
   /**
@@ -2034,11 +2052,14 @@ async function positionsForSave(
     const was = storedAt.get(poolKey(p.nodeIds));
     if (was !== undefined && was !== p.position) throw new CascadePositionMovedError(p.position, was);
   }
-  return incoming.map((p) =>
-    'linkParams' in p
-      ? p
-      : { ...p, linkParams: storedLinkParams(byIndex.get(p.position)?.linkParams) },
-  );
+  return incoming.map((p) => {
+    const withParams =
+      'linkParams' in p ? p : { ...p, linkParams: storedLinkParams(byIndex.get(p.position)?.linkParams) };
+    // 23.3: the backup links follow the same rule, by the position's number.
+    return 'backupLinks' in withParams
+      ? withParams
+      : { ...withParams, backupLinks: storedBackupLinks(byIndex.get(p.position)?.backupLinks) };
+  });
 }
 
 /**
@@ -2132,6 +2153,8 @@ async function writeTopologyV4(
     entryProtocols?: string[] | undefined;
     linkProtocol?: string;
     linkParams?: LegParams | null;
+    /** 23.3: the backup links of the leg out of this position. */
+    backupLinks?: BackupLink[] | null;
   }[],
   directions: {
     id?: string;
@@ -2145,6 +2168,8 @@ async function writeTopologyV4(
     /** Phase 5: the last leg's cell and knobs. Null means the entry's cell. */
     linkProtocol?: string | null;
     linkParams?: LegParams | null;
+    /** 23.3: null/absent = the last position's, [] = none. */
+    backupLinks?: BackupLink[] | null;
   }[],
 ): Promise<void> {
   const stored = await tx.cascadeDirection.findMany({
@@ -2245,6 +2270,8 @@ async function writeTopologyV4(
         // stored knob forward, so `?? DbNull` writes a choice rather than
         // reading a silence as one. Same shape as the direction below.
         linkParams: p.linkParams ? (p.linkParams as Prisma.InputJsonValue) : Prisma.DbNull,
+        // 23.3: NULL = no backup; an empty list is the same answer on a position.
+        backupLinks: p.backupLinks?.length ? backupLinksColumn(p.backupLinks) : Prisma.DbNull,
         nodes: { create: p.nodeIds.map((nodeId) => ({ nodeId })) },
       },
     });
@@ -2279,11 +2306,13 @@ async function writeTopologyV4(
     // stood on before. The last position's chain dials the outbound itself.
     const onOutbound = !!d.outboundId;
     const leg = onOutbound
-      ? { outboundId: d.outboundId!, linkProtocol: null, linkParams: Prisma.DbNull, linkPort: null }
+      ? { outboundId: d.outboundId!, linkProtocol: null, linkParams: Prisma.DbNull, backupLinks: Prisma.DbNull, linkPort: null }
       : {
           outboundId: null,
           linkProtocol: d.linkProtocol ?? null,
           linkParams: d.linkParams ? (d.linkParams as Prisma.InputJsonValue) : Prisma.DbNull,
+          // 23.3: null = the last position's list, [] = none for this one.
+          backupLinks: d.backupLinks ? backupLinksColumn(d.backupLinks) : Prisma.DbNull,
           linkPort: directionLinkPort,
         };
     if (d.keepId) {
@@ -2356,12 +2385,82 @@ async function writeTopologyV4(
     });
   }
 
+  await writeBackupLinks(tx, cascadeId, positions, resolved, parseLinkCamouflage(cascade.linkCamouflage));
+
   await writeTunnels(tx, cascadeId, positions, resolved);
 
   // Advance the counter past every tag handed out. Never `max(tag) + 1`: a
   // direction deleted later must not pass its tag to the next one.
   if (nextTag !== cascade.nextDirectionTag) {
     await tx.cascade.update({ where: { id: cascadeId }, data: { nextDirectionTag: nextTag } });
+  }
+}
+
+/** The list as it is stored: the cell spelled as a cell (`xray` is vless), the knob only when set. */
+function backupLinksColumn(list: BackupLink[]): Prisma.InputJsonValue {
+  return list.map((b) => ({
+    linkProtocol: normalizeLinkProtocol(b.linkProtocol),
+    ...(b.linkParams?.congestion ? { linkParams: { congestion: b.linkParams.congestion } } : {}),
+  }));
+}
+
+/**
+ * 23.3: the backup links of a topology, in place like the primaries: a row the
+ * save leaves as it is is not touched, one that changed is updated, one that
+ * went away is deleted, the rest are created. A cascade with no backup reads and
+ * writes nothing but one empty select.
+ */
+async function writeBackupLinks(
+  tx: Prisma.TransactionClient,
+  cascadeId: string,
+  positions: { nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  directions: { tag: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  camouflage: LinkCamouflage | null,
+): Promise<void> {
+  const storedRows = new Map<string, { id: string; protocol: string; port: number; config: unknown }>();
+  const storedCreds = new Map<string, LinkCred>();
+  for (const l of await tx.cascadeBackupLink.findMany({ where: { cascadeId } })) {
+    const key = topologyBackupKey(l.fromNodeId, l.toNodeId, l.directionTag, l.rank);
+    storedRows.set(key, l);
+    const cred = parseLinkCred(l.config);
+    if (cred) storedCreds.set(key, cred);
+  }
+  const links = await generateBackupLinks(positions, directions, storedCreds, camouflage);
+  const wanted = links.map((l) => ({
+    key: topologyBackupKey(l.fromNodeId, l.toNodeId, l.directionTag, l.rank),
+    link: l,
+    data: { protocol: l.protocol, config: serializeLinkCred(l.cred), port: l.cred.port },
+  }));
+  const keep = new Set(wanted.map((w) => w.key));
+  const gone = [...storedRows].filter(([k]) => !keep.has(k)).map(([, r]) => r.id);
+  if (gone.length > 0) await tx.cascadeBackupLink.deleteMany({ where: { cascadeId, id: { in: gone } } });
+  const fresh: typeof wanted = [];
+  for (const w of wanted) {
+    const row = storedRows.get(w.key);
+    if (!row) {
+      fresh.push(w);
+      continue;
+    }
+    if (
+      row.protocol === w.data.protocol &&
+      row.port === w.data.port &&
+      isDeepStrictEqual(row.config, JSON.parse(JSON.stringify(w.data.config)))
+    ) {
+      continue;
+    }
+    await tx.cascadeBackupLink.update({ where: { id: row.id }, data: w.data });
+  }
+  if (fresh.length > 0) {
+    await tx.cascadeBackupLink.createMany({
+      data: fresh.map((w) => ({
+        cascadeId,
+        fromNodeId: w.link.fromNodeId,
+        toNodeId: w.link.toNodeId,
+        directionTag: w.link.directionTag,
+        rank: w.link.rank,
+        ...w.data,
+      })),
+    });
   }
 }
 
@@ -2765,6 +2864,17 @@ async function retargetStoredLinks(tx: Prisma.TransactionClient, cascadeId: stri
     });
     moved += 1;
   }
+  // 23.3: the backup links' REALITY targets follow the same setting.
+  for (const l of await tx.cascadeBackupLink.findMany({ where: { cascadeId }, select: { id: true, config: true } })) {
+    const cred = parseLinkCred(l.config);
+    if (cred?.protocol !== 'vless' || !cred.reality) continue;
+    if (cred.reality.serverName === target.serverName && cred.reality.dest === target.dest) continue;
+    await tx.cascadeBackupLink.update({
+      where: { id: l.id },
+      data: { config: serializeLinkCred({ ...cred, reality: { ...cred.reality, ...target } }) },
+    });
+    moved += 1;
+  }
   if (moved > 0) {
     getLogger().info(
       `[cascade] ${moved} leg(s) kept their REALITY keys and moved to the camouflage target ${target.serverName}, ` +
@@ -3159,6 +3269,10 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
   }
   const hysteriaOnSingbox = role === 'entry' && entryHas(entryList, 'hysteria') ? await hysteriaOnSingboxAt(nodeId) : false;
 
+  // 23.3: the panel's probe settings (absent = the constants) and the secret of
+  // the clash_api a node draws when one of its groups holds a backup link.
+  const probe = await chainProbeSettings();
+  input = { ...input, ...(probe ? { probe } : {}), ...(input.out?.some((l) => l.backup) ? { clashSecret: chainClashSecret(secret) } : {}) };
   const config = renderChainConfig(input);
   // One listener per way out this node offers its user core. Only an entry has
   // any: a transit and an exit receive on a link and hand nothing over.
@@ -3215,6 +3329,16 @@ export function chainLinkIngressOf(nodeId: string, t: TopologyInput): ChainLinkI
     // The address as the panel has it, and the IPv6 addresses the host reports:
     // the kernel picks the source of a leg dialled over IPv6, and that is not
     // an IPv4 address or a name the rule was written for.
+    const e = byPort.get(l.cred.port) ?? { transports: new Set<Transport>(), allowFrom: new Set<string>() };
+    for (const x of LINK_CELL_TRANSPORTS[l.cred.protocol]) e.transports.add(x);
+    for (const x of linkSourcesOf(from, t.nodeIpv6?.get(l.fromNodeId))) e.allowFrom.add(x);
+    byPort.set(l.cred.port, e);
+  }
+  // 23.3: a backup link is a listener of its own, always over the internet.
+  for (const l of t.backups ?? []) {
+    if (l.toNodeId !== nodeId) continue;
+    const from = t.hosts.get(l.fromNodeId);
+    if (!from) continue;
     const e = byPort.get(l.cred.port) ?? { transports: new Set<Transport>(), allowFrom: new Set<string>() };
     for (const x of LINK_CELL_TRANSPORTS[l.cred.protocol]) e.transports.add(x);
     for (const x of linkSourcesOf(from, t.nodeIpv6?.get(l.fromNodeId))) e.allowFrom.add(x);
@@ -3595,6 +3719,59 @@ function chainInputFor(
   // half a chain beside it would be worse than rendering none.
   if (out.length !== t.links.filter((l) => l.fromNodeId === nodeId).length) return null;
 
+  // 23.3: this node's backup legs out, beside the primaries they back up, and
+  // the backup listeners it holds. A cascade with no backup adds nothing here.
+  const backupsByRank = new Map<number, TopologyBackupRow[]>();
+  for (const b of t.backups ?? []) {
+    const list = backupsByRank.get(b.rank) ?? [];
+    list.push(b);
+    backupsByRank.set(b.rank, list);
+  }
+  const backupOut: ChainLegOut[] = [];
+  for (const b of (t.backups ?? []).filter((x) => x.fromNodeId === nodeId)) {
+    const host = t.hosts.get(b.toNodeId);
+    if (!host) continue;
+    const primaries = t.links.filter((l) => l.fromNodeId === nodeId && l.directionTag === b.directionTag);
+    const of = primaries.findIndex((l) => l.toNodeId === b.toNodeId);
+    if (of < 0) continue;
+    const shared = sharedReceiver(backupsByRank.get(b.rank) ?? [], b.toNodeId);
+    const dial = shared ? dialAsSharedUser(b.cred, shared) : { cred: b.cred };
+    backupOut.push({
+      tag: b.directionTag,
+      host,
+      cred: dial.cred,
+      ...(dial.serverPsk ? { serverPsk: dial.serverPsk } : {}),
+      backup: { rank: b.rank, of },
+    });
+  }
+  const backupIn: { rank: number; leg: ChainLegIn }[] = [];
+  for (const [rank, rows] of [...backupsByRank].sort((a, b) => a[0] - b[0])) {
+    const mine = rows.filter((r) => r.toNodeId === nodeId);
+    if (mine.length === 0) continue;
+    const shared = sharedReceiver(rows, nodeId);
+    backupIn.push({
+      rank,
+      leg: {
+        ...(shared ? { shared } : {}),
+        ...(t.nodeIpv6?.get(nodeId)?.stack ? { dualStack: true } : {}),
+        cred: mine[0]!.cred,
+        clients: mine.map((l) => ({
+          tag: l.directionTag,
+          uuid: l.cred.protocol === 'vless' ? l.cred.uuid : undefined,
+          shortId: l.cred.protocol === 'vless' ? l.cred.reality?.shortId : undefined,
+        })),
+      },
+    });
+  }
+  const withBackups = <T extends object>(input: T): T =>
+    backupOut.length > 0 || backupIn.length > 0
+      ? {
+          ...input,
+          ...(backupOut.length > 0 ? { out: [...((input as { out?: ChainLegOut[] }).out ?? []), ...backupOut] } : {}),
+          ...(backupIn.length > 0 ? { backupIn } : {}),
+        }
+      : input;
+
   const incoming = t.links.filter((l) => l.toNodeId === nodeId);
   /**
    * Where the listener binds, phase 8. Only when EVERY leg into this node rides
@@ -3665,7 +3842,7 @@ function chainInputFor(
     // Both halves travel in one push, so there is no moment with the policy
     // drawn twice or nowhere.
     const { policies, ruleSets } = chainPoliciesOf(t.policies ?? []);
-    return {
+    return withBackups({
       role,
       socksPassword,
       ...(selfHost ? { selfHost } : {}),
@@ -3684,20 +3861,22 @@ function chainInputFor(
       ...(entryHasXray(list) && list.some((x) => x === 'hysteria' || isSingboxEntry(x))
         ? { handoffUser: { name: chainHandoffUser(t.entryPolicyOrdinal ?? 0), ordinal: t.entryPolicyOrdinal ?? 0 } }
         : {}),
-    };
+    });
   }
   if (!inLeg) return null;
-  return role === 'exit'
-    ? { role, socksPassword, in: inLeg, ...(egressIpv6 ? { egressIpv6 } : {}) }
-    : {
-        role,
-        socksPassword,
-        ...(selfHost ? { selfHost } : {}),
-        ...(egressIpv6 ? { egressIpv6 } : {}),
-        in: inLeg,
-        out,
-        ...(foreign.length > 0 ? { foreign } : {}),
-      };
+  return withBackups(
+    role === 'exit'
+      ? { role, socksPassword, in: inLeg, ...(egressIpv6 ? { egressIpv6 } : {}) }
+      : {
+          role,
+          socksPassword,
+          ...(selfHost ? { selfHost } : {}),
+          ...(egressIpv6 ? { egressIpv6 } : {}),
+          in: inLeg,
+          out,
+          ...(foreign.length > 0 ? { foreign } : {}),
+        },
+  );
 }
 
 /**
@@ -3958,7 +4137,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
   if (!link) return null;
 
   const categories = await getCategorySource();
-  const [cascadeRow, positions, directions, links, policyRows, tunnelRows] = await Promise.all([
+  const [cascadeRow, positions, directions, links, backupRows, policyRows, tunnelRows] = await Promise.all([
     prisma.cascade.findUnique({
       where: { id: link.cascadeId },
       select: { autoProfile: true, entryPolicy: { select: { ordinal: true } } },
@@ -3998,6 +4177,12 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
       orderBy: [{ directionTag: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
       select: { fromNodeId: true, toNodeId: true, directionTag: true, config: true },
     }),
+    // 23.3: in the order of the primaries, then by rank.
+    prisma.cascadeBackupLink.findMany({
+      where: { cascadeId: link.cascadeId },
+      orderBy: [{ directionTag: 'asc' }, { rank: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
+      select: { fromNodeId: true, toNodeId: true, directionTag: true, rank: true, config: true },
+    }),
     prisma.routePolicy.findMany({
       orderBy: { ordinal: 'asc' },
       select: { ordinal: true, directDomains: true, blockDomains: true },
@@ -4030,7 +4215,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
   // Public host per node, for dialling and for the firewall allow-list. The
   // stored address is host[:agentPort]; the link binds its own port.
   const nodeIds = new Set<string>();
-  for (const l of links) {
+  for (const l of [...links, ...backupRows]) {
     nodeIds.add(l.fromNodeId);
     nodeIds.add(l.toNodeId);
   }
@@ -4076,6 +4261,21 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
     });
   }
 
+  // 23.3: a backup nobody can read is no backup (both ends read the same rows):
+  // the primary carries on, which is what the chain did before the backup.
+  const backups: TopologyBackupRow[] = [];
+  for (const l of backupRows) {
+    const cred = parseLinkCred(l.config);
+    if (!cred) continue;
+    backups.push({
+      fromNodeId: l.fromNodeId,
+      toNodeId: l.toNodeId,
+      directionTag: l.directionTag,
+      rank: l.rank,
+      cred,
+    });
+  }
+
   return {
     positions: positions.map((p) => ({
       position: p.position,
@@ -4087,6 +4287,7 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
       ...(d.outbound ? { outbound: drawableOutbound(nodeId, d.tag, d.outbound) } : {}),
     })),
     links: rows,
+    ...(backups.length > 0 ? { backups } : {}),
     hosts,
     ...(nodeIpv6.size > 0 ? { nodeIpv6 } : {}),
     // As stored, the operator's spelling. Each renderer translates for its own

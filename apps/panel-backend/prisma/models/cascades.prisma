@@ -62,6 +62,7 @@ model Cascade {
   positions  CascadePosition[]
   directions CascadeDirection[]
   links      CascadeLink[]
+  backupLinks CascadeBackupLink[]
   tunnels    CascadeTunnel[]
   groupExits GroupCascadeExit[]
   groupsOff  GroupCascadeOff[]
@@ -130,6 +131,9 @@ model CascadePosition {
   // in words. jsonb rather than a column per knob: the knobs differ per cell,
   // and a column would be NULL for three cells out of four.
   linkParams    Json?    @map("link_params")
+  // 23.3: the backup links of the leg out of this position, `[{ linkProtocol,
+  // linkParams? }]`, at most 3, rank = index + 1. NULL = no backup.
+  backupLinks   Json?    @map("backup_links")
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   cascade Cascade               @relation(fields: [cascadeId], references: [id], onDelete: Cascade)
@@ -188,6 +192,9 @@ model CascadeDirection {
   // jsonb rather than a column per knob, because the knobs differ per cell and
   // a column would be NULL for three cells out of four.
   linkParams Json? @map("link_params")
+  // 23.3: backup links of the last leg, as on a position. NULL = the last
+  // position's (as the cell), an empty list = none for this direction.
+  backupLinks Json? @map("backup_links")
   // The port the RECEIVING side of that leg listens on, LINK_PORT_BASE + the
   // last step's number.
   //
@@ -289,6 +296,33 @@ model CascadeLink {
   // occupied there.
   @@index([toNodeId, port])
   @@map("cascade_links")
+}
+
+// 23.3: the backup link of a leg, one row per (from, to, direction, rank).
+// The columns are CascadeLink's; the rank (1..3) is the position in the list
+// of the step's `backup_links`. Its port is 24000 + 10 * rank + step, held on
+// the receiving node like a primary's. No foreign key to cascade_links: those
+// rows are re-keyed by the save, a backup is found by its own key.
+model CascadeBackupLink {
+  id           String   @id @default(uuid()) @db.Uuid
+  cascadeId    String   @map("cascade_id") @db.Uuid
+  fromNodeId   String   @map("from_node_id") @db.Uuid
+  toNodeId     String   @map("to_node_id") @db.Uuid
+  directionTag Int      @map("direction_tag")
+  rank         Int
+  protocol     String   @db.VarChar(32)
+  config       Json
+  port         Int
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cascade  Cascade @relation(fields: [cascadeId], references: [id], onDelete: Cascade)
+  fromNode Node    @relation("CascadeBackupLinkFrom", fields: [fromNodeId], references: [id], onDelete: Restrict)
+  toNode   Node    @relation("CascadeBackupLinkTo", fields: [toNodeId], references: [id], onDelete: Restrict)
+
+  @@unique([cascadeId, fromNodeId, toNodeId, directionTag, rank])
+  @@index([fromNodeId])
+  @@index([toNodeId, port])
+  @@map("cascade_backup_links")
 }
 
 // Phase 8: the AmneziaWG tunnel a leg rides in when its underlay is `awg`.

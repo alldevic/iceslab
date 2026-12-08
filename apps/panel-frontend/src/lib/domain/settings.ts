@@ -60,6 +60,10 @@ export interface AdminSettings extends PublicSettings {
   wgShowUnusedTunnels?: boolean;
   /** 22.4: the clock time windows are read by (IANA name); null = UTC. */
   panelTimezone?: string | null;
+  /** 23.3: how the chain's groups probe and choose; null/absent = the built-in values (1m, 50 ms, 300 ms with a backup link). */
+  chainProbeInterval?: string | null;
+  chainProbeTolerance?: number | null;
+  chainBackupTolerance?: number | null;
   /** 22.2: the geo sets `geosite:`/`geoip:` mean; null/absent = the built-in ones. */
   geoCategorySource?: { geosite: string; geoip: string } | null;
   /** R3-b - raw custom xray routing rules. */
@@ -171,6 +175,9 @@ export interface UpdateSettingsInput {
   subscriptionWgDropIpv6?: boolean;
   wgShowUnusedTunnels?: boolean;
   panelTimezone?: string | null;
+  chainProbeInterval?: string | null;
+  chainProbeTolerance?: number | null;
+  chainBackupTolerance?: number | null;
   geoCategorySource?: { geosite: string; geoip: string } | null;
   subscriptionCustomRoutingRules?: Record<string, unknown>[] | null;
   subscriptionCustomDomainLists?: {

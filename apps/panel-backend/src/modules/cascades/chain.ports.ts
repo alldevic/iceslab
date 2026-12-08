@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 /**
  * Where the user's core hands traffic to the chain process. One port per way
  * out, on loopback.
@@ -66,6 +68,25 @@ export function chainSocksPort(directionTag: number): number {
  * range (26000 + tag, tag <= MAX_DIRECTION_TAG), so it can meet neither.
  */
 export const CHAIN_TPROXY_PORT = 25000;
+
+/**
+ * 23.3: the sing-box clash_api of a node whose chain has a group with a backup
+ * link, on loopback. One per node, in the chain's own range: between the
+ * backup links (24000 + 10 * rank + step) and the socks range (26000 + tag),
+ * beside the tproxy port. The agent (23.4) reads the address and the secret off
+ * the rendered config, so neither is repeated anywhere else.
+ */
+export const CHAIN_CLASH_API_PORT = 25001;
+
+/**
+ * 23.3: the clash_api secret of a node, derived from its chain secret so every
+ * render of the node writes the same one (a render that changed it would
+ * restart the chain for nothing) and nothing else has to be stored. A MAC under
+ * a different label, so it reveals nothing of the socks password.
+ */
+export function chainClashSecret(chainSecret: string): string {
+  return createHmac('sha256', chainSecret).update('iceslab-chain-clash-api').digest('base64url');
+}
 
 /** Above every port number, so mark and table are never 0 nor 253-255. */
 export const CHAIN_TPROXY_MARK_BASE = 0x10000;

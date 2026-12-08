@@ -56,6 +56,7 @@ import {
   ClockIcon,
   Counter,
   DashedAdd,
+  BackupLinksRow,
   DirectionLegRow,
   DirectionNotes,
   DirectionRow,
@@ -1095,6 +1096,17 @@ export function CascadeEditPage() {
                 }
                 underlayNote={oneLeg ? t('cascadeCreate.underlayAtDirection') : undefined}
               />
+              {/* 23.3: резервные линки шага. Блок только у сервера, который
+                  отдаёт поле (`undefined` = панель старше). */}
+              {pool.backupLinks !== undefined && (
+                <BackupLinksRow
+                  links={pool.backupLinks ?? []}
+                  primary={pool.linkProtocol}
+                  primaryPort={LEG_PORT_BASE + i}
+                  step={i}
+                  onChange={(next) => setPool(i, { backupLinks: next, backupTouched: true })}
+                />
+              )}
               </Fragment>
             ))}
 
@@ -1698,6 +1710,8 @@ function toDraft(c: Cascade, byId: Map<string, Node>, entryPolicyKnown: boolean)
           // Как и у направления, переносится В ТОМ ЖЕ ВИДЕ: `undefined` это
           // «сервер поля не отдаёт», `null` это «оператор ничего не выбрал».
           linkParams: p.linkParams,
+          // 23.3: те же три значения; `undefined` у панели без резервных линков.
+          backupLinks: p.backupLinks,
         })),
       directions: c.directions.map((d) => ({
         key: key(),

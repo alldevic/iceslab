@@ -6,18 +6,19 @@ import {
   LINK_CELLS,
   LINK_CELL_TRANSPORTS,
   LINK_CONGESTIONS,
+  backupLinkPort,
   type LinkCell,
   type LinkCongestion,
   type LinkUnderlay,
   type Transport,
 } from '@iceslab/shared';
 import { getLogger } from '../../lib/infra/logger.js';
-import { chainSocksPort, chainSocksUser } from './chain.ports.js';
+import { CHAIN_CLASH_API_PORT, chainSocksPort, chainSocksUser } from './chain.ports.js';
 import { dialFamilyOf, withXrayDialFamily } from './dial-family.js';
 import { xrayGeoEntry } from '../geo-sets/geo-names.js';
 import { splitPolicyEntries } from './policy-entries.js';
 import { generateLinkTls, type LinkTls } from './link-tls.js';
-import type { LegParams } from './direction-merge.js';
+import type { BackupLink, LegParams } from './direction-merge.js';
 import type { TopologyTunnel } from './cascade-tunnel.js';
 
 /**
@@ -658,6 +659,130 @@ export async function generateTopologyLinks(
   return links;
 }
 
+/** One backup leg of a v4 topology: a link of `rank` beside the primary of the same pair and direction. */
+export interface TopologyBackupLink extends TopologyLink {
+  /** 1..MAX_BACKUP_LINKS, the place in the step's `backupLinks`. */
+  rank: number;
+  /** The step the leg leaves from (the port is 24000 + 10 * rank + step). */
+  step: number;
+}
+
+/**
+ * 23.3: the backup links of a topology, one per (pair, direction, rank), beside
+ * the primaries `generateTopologyLinks` makes. A step's list is its position's;
+ * a direction names its own, or (null) takes the last position's.
+ *
+ * Credentials of a stored backup are kept under the same rule as the primary's
+ * (`reuseLinkCred`: same cell, same port, which is the same rank), the REALITY
+ * pair is one per receiving node AND rank (every backup is a listener of its
+ * own, with its own `private_key`), the short id per leg. A cascade with no
+ * backup returns an empty list and mints nothing.
+ */
+export async function generateBackupLinks(
+  positions: { nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  directions: { tag: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  existing?: ReadonlyMap<string, LinkCred>,
+  camouflage?: LinkCamouflage | null,
+): Promise<TopologyBackupLink[]> {
+  const plan: {
+    from: string;
+    to: string;
+    directionTag: number;
+    rank: number;
+    step: number;
+    protocol: LinkProtocol;
+    congestion?: LinkCongestion;
+  }[] = [];
+  const addAll = (
+    froms: string[],
+    tos: string[],
+    tag: number,
+    step: number,
+    backups: BackupLink[],
+  ): void => {
+    backups.forEach((b, i) => {
+      for (const from of froms) {
+        for (const to of tos) {
+          plan.push({
+            from,
+            to,
+            directionTag: tag,
+            rank: i + 1,
+            step,
+            protocol: normalizeLinkProtocol(b.linkProtocol),
+            congestion: b.linkParams?.congestion,
+          });
+        }
+      }
+    });
+  };
+  for (let step = 0; step < positions.length - 1; step++) {
+    const backups = positions[step]!.backupLinks ?? [];
+    if (backups.length === 0) continue;
+    for (const d of directions) addAll(positions[step]!.nodeIds, positions[step + 1]!.nodeIds, d.tag, step, backups);
+  }
+  const last = positions[positions.length - 1];
+  if (last) {
+    const step = positions.length - 1;
+    for (const d of directions) {
+      addAll(last.nodeIds, d.nodeIds, d.tag, step, d.backupLinks ?? last.backupLinks ?? []);
+    }
+  }
+
+  const keptFor = (p: (typeof plan)[number]): LinkCred | undefined =>
+    reuseLinkCred(
+      existing?.get(topologyBackupKey(p.from, p.to, p.directionTag, p.rank)),
+      p.protocol,
+      backupLinkPort(p.rank, p.step),
+      p.congestion,
+    );
+  const keyByListener = new Map<string, NonNullable<VlessLinkCred['reality']>>();
+  for (const p of plan) {
+    const k = `${p.to}|${p.rank}`;
+    if (p.protocol !== 'vless' || keyByListener.has(k)) continue;
+    const stored = plan
+      .filter((q) => q.to === p.to && q.rank === p.rank && q.protocol === 'vless')
+      .map((q) => keptFor(q))
+      .find((c): c is Extract<LinkCred, { protocol: 'vless' }> => c?.protocol === 'vless' && !!c.reality);
+    keyByListener.set(
+      k,
+      stored?.reality
+        ? OVERSIZED_LINK_CAMOUFLAGE.has(stored.reality.serverName)
+          ? { ...stored.reality, ...linkCamouflage(camouflage) }
+          : stored.reality
+        : newLinkReality(camouflage),
+    );
+  }
+  const links: TopologyBackupLink[] = [];
+  for (const p of plan) {
+    let cred = keptFor(p) ?? (await newLinkCred(p.protocol, backupLinkPort(p.rank, p.step), p.congestion));
+    if (cred.protocol === 'vless') {
+      const shortId = cred.reality?.shortId ?? newLinkReality(camouflage).shortId;
+      cred = { ...cred, reality: { ...keyByListener.get(`${p.to}|${p.rank}`)!, shortId } };
+    }
+    links.push({
+      fromNodeId: p.from,
+      toNodeId: p.to,
+      directionTag: p.directionTag,
+      protocol: p.protocol,
+      cred,
+      rank: p.rank,
+      step: p.step,
+    });
+  }
+  return links;
+}
+
+/** The identity of a backup leg across saves: the primary's key and its rank. */
+export function topologyBackupKey(
+  fromNodeId: string,
+  toNodeId: string,
+  directionTag: number,
+  rank: number,
+): string {
+  return `${topologyLinkKey(fromNodeId, toNodeId, directionTag)}|b${rank}`;
+}
+
 /**
  * The identity of a leg across saves: who dials whom, for which direction.
  *
@@ -714,13 +839,14 @@ function reuseLinkCred(
  * walk would ask the same question N times.
  */
 export function topologyReceivingPorts(
-  positions: { position?: number; nodeIds: string[]; linkProtocol?: string | null }[],
-  directions: { nodeIds: string[]; linkProtocol?: string | null }[],
+  positions: StepWalk[],
+  directions: DirectionWalk[],
 ): { nodeId: string; port: number; transport: Transport }[] {
   const seen = new Set<string>();
   const out: { nodeId: string; port: number; transport: Transport }[] = [];
   for (const leg of walkReceivingLegs(positions, directions)) {
-    const port = LINK_PORT_BASE + leg.step;
+    // 23.3: a backup leg is a listener of its own, 24000 + 10 * rank + step.
+    const port = leg.rank ? backupLinkPort(leg.rank, leg.step) : LINK_PORT_BASE + leg.step;
     // ⚠ The transport is the CELL'S, phase 5, and it is why this answer is not
     // a list of numbers any more. Two of the four cells are QUIC: a tuic leg on
     // 24000 shares nothing with a profile on 24000/TCP, and refusing that pair
@@ -735,6 +861,18 @@ export function topologyReceivingPorts(
     }
   }
   return out;
+}
+
+interface StepWalk {
+  position?: number;
+  nodeIds: string[];
+  linkProtocol?: string | null;
+  backupLinks?: BackupLink[] | null;
+}
+interface DirectionWalk {
+  nodeIds: string[];
+  linkProtocol?: string | null;
+  backupLinks?: BackupLink[] | null;
 }
 
 /**
@@ -752,9 +890,9 @@ export function topologyReceivingPorts(
  * Nothing is lost by skipping, because such a save is refused either way.
  */
 function walkReceivingLegs(
-  positions: { position?: number; nodeIds: string[]; linkProtocol?: string | null }[],
-  directions: { nodeIds: string[]; linkProtocol?: string | null }[],
-): { nodeId: string; step: number; cell: LinkProtocol }[] {
+  positions: StepWalk[],
+  directions: DirectionWalk[],
+): { nodeId: string; step: number; cell: LinkProtocol; rank?: number }[] {
   // Sorted here rather than trusting the caller: the port IS the step index and
   // the cell comes from the step BEFORE, so an array that arrived in another
   // order would answer about the wrong pairs. generateTopologyLinks runs on the
@@ -765,15 +903,22 @@ function walkReceivingLegs(
     positions.every((p) => typeof p.position === 'number')
       ? [...positions].sort((a, b) => a.position! - b.position!)
       : positions;
-  const out: { nodeId: string; step: number; cell: LinkProtocol }[] = [];
-  const add = (nodeId: string, step: number, cell: LinkProtocol | null): void => {
+  const out: { nodeId: string; step: number; cell: LinkProtocol; rank?: number }[] = [];
+  const add = (nodeId: string, step: number, cell: LinkProtocol | null, rank?: number): void => {
     if (!cell) return;
-    out.push({ nodeId, step, cell });
+    out.push({ nodeId, step, cell, ...(rank ? { rank } : {}) });
   };
 
   for (let step = 0; step < ordered.length - 1; step++) {
     const cell = linkCellFor(ordered[step]!.linkProtocol);
     for (const to of ordered[step + 1]!.nodeIds) add(to, step, cell);
+  }
+  // 23.3: the backup links of each step, after the primaries (a save without
+  // one reads exactly what it read before).
+  for (let step = 0; step < ordered.length - 1; step++) {
+    (ordered[step]!.backupLinks ?? []).forEach((b, i) => {
+      for (const to of ordered[step + 1]!.nodeIds) add(to, step, linkCellFor(b.linkProtocol), i + 1);
+    });
   }
   const lastStep = ordered.length - 1;
   const last = ordered[lastStep];
@@ -785,6 +930,11 @@ function walkReceivingLegs(
     for (const d of directions) {
       const cell = d.linkProtocol ? linkCellFor(d.linkProtocol) : fallback;
       for (const to of d.nodeIds) add(to, lastStep, cell);
+    }
+    for (const d of directions) {
+      (d.backupLinks ?? last.backupLinks ?? []).forEach((b, i) => {
+        for (const to of d.nodeIds) add(to, lastStep, linkCellFor(b.linkProtocol), i + 1);
+      });
     }
   }
   return out;
@@ -808,8 +958,8 @@ function walkReceivingLegs(
  * directions ride that leg.
  */
 export function topologyReceivingCells(
-  positions: { position?: number; nodeIds: string[]; linkProtocol?: string | null }[],
-  directions: { nodeIds: string[]; linkProtocol?: string | null }[],
+  positions: StepWalk[],
+  directions: DirectionWalk[],
 ): { nodeId: string; cell: LinkProtocol }[] {
   const seen = new Set<string>();
   const out: { nodeId: string; cell: LinkProtocol }[] = [];
@@ -820,6 +970,30 @@ export function topologyReceivingCells(
     out.push({ nodeId: leg.nodeId, cell: leg.cell });
   }
   return out;
+}
+
+/**
+ * 23.3: the nodes that will draw a clash_api, every sender of a step with a
+ * backup link, and the port it takes (CHAIN_CLASH_API_PORT, tcp). Asked like the
+ * link ports: before anything is generated.
+ */
+export function topologyClashPorts(
+  positions: StepWalk[],
+  directions: DirectionWalk[],
+): { nodeId: string; port: number; transport: Transport }[] {
+  const ordered =
+    positions.every((p) => typeof p.position === 'number')
+      ? [...positions].sort((a, b) => a.position! - b.position!)
+      : positions;
+  const senders = new Set<string>();
+  ordered.forEach((p, step) => {
+    if (step < ordered.length - 1 && (p.backupLinks ?? []).length > 0) for (const n of p.nodeIds) senders.add(n);
+  });
+  const last = ordered[ordered.length - 1];
+  if (last && directions.some((d) => (d.backupLinks ?? last.backupLinks ?? []).length > 0)) {
+    for (const n of last.nodeIds) senders.add(n);
+  }
+  return [...senders].map((nodeId) => ({ nodeId, port: CHAIN_CLASH_API_PORT, transport: 'tcp' as Transport }));
 }
 
 /**
@@ -1221,6 +1395,11 @@ export interface TopologyLinkRow {
   underlay?: LinkUnderlay;
 }
 
+/** 23.3: a backup leg as a stored row: the primary's shape and its rank. */
+export interface TopologyBackupRow extends TopologyLinkRow {
+  rank: number;
+}
+
 export interface TopologyNodeInput {
   nodeId: string;
   /** Public host other nodes dial to reach this one (no agent port). */
@@ -1242,6 +1421,12 @@ export interface TopologyInput {
     outbound?: { type: 'vless' | 'socks'; config: Record<string, unknown> };
   }[];
   links: TopologyLinkRow[];
+  /**
+   * 23.3: the backup links (rank 1..3) beside `links`. Only the chain renderer
+   * and the firewall answer read them: the legacy xray drawing has none, and a
+   * cascade without a backup leaves this absent.
+   */
+  backups?: TopologyBackupRow[];
   /** Public host per node id, for both dialling and firewall allow-lists. */
   hosts: Map<string, string>;
   /**

@@ -73,6 +73,24 @@ export interface LinkParams {
 export { DEFAULT_LINK_UNDERLAY, LINK_UNDERLAYS };
 export type { LinkUnderlay };
 
+/**
+ * 23.3: резервный линк шага, как его отдаёт сервер. Ранг это место в списке
+ * (1..3), порт сервер считает сам: 24000 + 10 * ранг + номер шага. Только
+ * ячейка и, у tuic, congestion: ключи, подложка и порт не задаются.
+ */
+export interface BackupLink {
+  linkProtocol: LinkCell;
+  linkParams: { congestion?: LinkCongestion } | null;
+  /** Только чтение: назначает сервер, обратно не уходит никогда. */
+  port: number;
+}
+
+/** Резервный линк в запросе: без порта. */
+export interface BackupLinkInput {
+  linkProtocol: LinkCell;
+  linkParams?: { congestion?: LinkCongestion } | null;
+}
+
 export interface CascadeHop {
   id: string;
   nodeId: string;
@@ -101,6 +119,12 @@ export interface CascadePosition {
   /** Настройки ноги этой позиции, фаза 5. Те же три значения, что у
    *  направления: `undefined` это «сервер не отдаёт», `null` это «пусто». */
   linkParams?: LinkParams | null;
+  /**
+   * 23.3: резервные линки ноги этой позиции, до трёх. `null` это «нет».
+   * `undefined` у сервера старше поля (CASCADE_DTO_FIELDS
+   * `positions[].backupLinks`): экран прячет блок и ничего не шлёт.
+   */
+  backupLinks?: BackupLink[] | null;
 }
 
 /**
@@ -140,6 +164,11 @@ export interface CascadeDirection {
    */
   linkProtocol?: LinkCell | null;
   linkParams?: LinkParams | null;
+  /**
+   * 23.3: резервные линки последней ноги. `null` это «как у последней
+   * позиции», `[]` это «у этого направления нет, что бы ни говорила позиция».
+   */
+  backupLinks?: BackupLink[] | null;
   /**
    * Порт ноги на ПРИНИМАЮЩЕЙ ноде направления.
    *
@@ -275,6 +304,11 @@ export interface CascadePositionInput {
    * «сбросить». Правило то же, что у направления.
    */
   linkParams?: LinkParams | null;
+  /**
+   * 23.3: резервные линки ноги этой позиции. Нет ключа: не трогать; `null` или
+   * `[]`: снять все. Номер позиции и есть ключ (как у `linkParams`).
+   */
+  backupLinks?: BackupLinkInput[] | null;
 }
 
 /**
@@ -309,6 +343,8 @@ export interface CascadeDirectionInput {
    */
   linkProtocol?: LinkCell | null;
   linkParams?: LinkParams | null;
+  /** 23.3: нет ключа: не трогать; `null`: как у последней позиции; `[]`: нет. */
+  backupLinks?: BackupLinkInput[] | null;
   /** Фаза 10: выход вместо пула. Нет ключа: не трогать; при переводе уходят
    *  оба ключа, у оставляемого `null` или `[]`. */
   outboundId?: string | null;

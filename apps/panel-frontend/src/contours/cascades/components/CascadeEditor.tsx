@@ -32,8 +32,11 @@ import {
   entryChipValues,
   entryList,
   isKnownProtocol,
+  addBackup,
   legParamFacts,
+  MAX_BACKUPS,
   poolRowFacts,
+  renumberBackups,
   statusTone,
   type CellGap,
   type EntryBystander,
@@ -47,7 +50,7 @@ import {
   type DirectionVia,
 } from '@/contours/cascades/lib/cascadeForm';
 import { outboundAddress, type NamedOutbound } from '@/lib/domain/namedOutbounds';
-import type { LinkCell, LinkCongestion, LinkParams, LinkUnderlay } from '@/lib/domain/cascades';
+import type { BackupLink, LinkCell, LinkCongestion, LinkParams, LinkUnderlay } from '@/lib/domain/cascades';
 import { cascadeNodeChips, type CascadeLegs } from '@/lib/domain/cascadeChips';
 import { CoreChips } from '@/ui/CoreChips';
 import { LoadFailedLine } from '@/ui/LoadFailed';
@@ -602,6 +605,116 @@ export function LegRow({
         </Note>
       </Box>
     ))}
+    </Stack>
+  );
+}
+
+/**
+ * 23.3: резервные линки ноги одного шага и список линков шага со статусом.
+ *
+ * Основной линк идёт первой строкой (его ячейка выбирается в строке ноги выше),
+ * резервные ниже: ячейка, у tuic congestion, порт (считает сервер, 24000 + 10 ×
+ * ранг + шаг, показан, не правится) и корзина. Строка статуса стоит под
+ * `status`: её наполняет 23.4, здесь пока тире. Резерв по умолчанию едет другим
+ * транспортом: сбой одного (фильтр на пути) редко затрагивает оба.
+ */
+export function BackupLinksRow({
+  links,
+  primary,
+  primaryPort,
+  step,
+  onChange,
+  status,
+}: {
+  links: BackupLink[];
+  /** Ячейка основного линка этого шага. */
+  primary: string;
+  primaryPort: number;
+  step: number;
+  onChange: (next: BackupLink[]) => void;
+  /** Статус линка по рангу (0 основной); нет, пока его некому отдать. */
+  status?: (rank: number) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const row = (rank: number, port: number, body: ReactNode, trash?: ReactNode) => (
+    <Box
+      key={rank}
+      data-testid={`backup-link-${rank}`}
+      style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', paddingLeft: 38 }}
+    >
+      <Text style={{ fontFamily: DISPLAY, fontSize: 12, lineHeight: '16px', color: rank === 0 ? SNOW : DIM, minWidth: 92 }}>
+        {rank === 0 ? t('cascadeEdit.backup.primary') : t('cascadeEdit.backup.rank', { n: rank })}
+      </Text>
+      <Box style={{ width: 190, flexShrink: 0 }}>{body}</Box>
+      <Text style={{ fontFamily: MONO, fontSize: 11, lineHeight: '14px', color: DIM, minWidth: 74 }}>
+        {t('cascadeCreate.legPort', { port })}
+      </Text>
+      <Text style={{ fontFamily: DISPLAY, fontSize: 11, lineHeight: '15px', color: FAINT, flex: 1 }}>
+        {status?.(rank) ?? t('cascadeEdit.backup.statusNone')}
+      </Text>
+      {trash}
+    </Box>
+  );
+  return (
+    <Stack gap={6} style={{ width: '100%' }}>
+      {links.length > 0 && (
+        <Stack gap={6}>
+          {row(
+            0,
+            primaryPort,
+            <Text style={{ fontFamily: DISPLAY, fontSize: 12, color: SNOW }}>{legCellName(primary)}</Text>,
+          )}
+          {links.map((b, i) => {
+            const facts = legParamFacts(b.linkProtocol);
+            return (
+              <Stack key={i} gap={4}>
+                {row(
+                  i + 1,
+                  b.port,
+                  <Select
+                    size="xs"
+                    aria-label={t('cascadeEdit.backup.cell', { n: i + 1 })}
+                    data={linkCellOptions(b.linkProtocol, t)}
+                    value={b.linkProtocol}
+                    allowDeselect={false}
+                    onChange={(v) => v && onChange(links.map((x, j) => (j === i ? { ...x, linkProtocol: v as LinkCell, linkParams: null } : x)))}
+                  />,
+                  <IconButton
+                    title={t('cascadeEdit.backup.remove')}
+                    onClick={() => onChange(renumberBackups(links.filter((_, j) => j !== i), step))}
+                  >
+                    <TrashIcon size={14} color={RED} />
+                  </IconButton>,
+                )}
+                {facts.kind === 'congestion' && (
+                  <Box style={{ paddingLeft: 140, width: 330 }}>
+                    <Select
+                      size="xs"
+                      aria-label={t('cascadeCreate.legCongestion')}
+                      data={facts.options}
+                      value={b.linkParams?.congestion ?? null}
+                      placeholder={t('cascadeCreate.legCongestionDefault', { value: facts.fallback })}
+                      allowDeselect={false}
+                      onChange={(v) =>
+                        v &&
+                        onChange(links.map((x, j) => (j === i ? { ...x, linkParams: { congestion: v as LinkCongestion } } : x)))
+                      }
+                    />
+                  </Box>
+                )}
+              </Stack>
+            );
+          })}
+        </Stack>
+      )}
+      <Box style={{ paddingLeft: 38 }}>
+        <DashedAdd
+          label={t('cascadeEdit.backup.add')}
+          note={links.length === 0 ? t('cascadeEdit.backup.addNote') : undefined}
+          disabled={links.length >= MAX_BACKUPS}
+          onClick={() => onChange(addBackup(links, primary, step))}
+        />
+      </Box>
     </Stack>
   );
 }

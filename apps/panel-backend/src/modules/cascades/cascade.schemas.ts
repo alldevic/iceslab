@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { LINE_LABEL_MAX_LENGTH, LINK_CELLS, LINK_CONGESTIONS, LINK_UNDERLAYS } from '@iceslab/shared';
+import {
+  LINE_LABEL_MAX_LENGTH,
+  LINK_CELLS,
+  LINK_CONGESTIONS,
+  LINK_UNDERLAYS,
+  MAX_BACKUP_LINKS,
+} from '@iceslab/shared';
 
 // Max hops in a single cascade. Each hop adds latency + an inter-hop link
 // (UFW port LINK_PORT_BASE+i), so the chain is capped. Enforced at the schema
@@ -97,6 +103,28 @@ const LinkParamsValue = z
   })
   .strict()
   .nullish();
+/**
+ * 23.3: the backup links of a step, up to three, rank = place in the list.
+ *
+ * A cell and, for tuic, the congestion controller; nothing else is accepted
+ * (`.strict()`): the port is 24000 + 10 * rank + step, the keys are minted, and
+ * a backup is always over the internet (no underlay). Three states on a position
+ * and a direction like the knobs: absent keeps what is stored, `null` on a
+ * position is none, `null` on a direction is "the last position's", `[]` on a
+ * direction is none.
+ */
+const BackupLinksValue = z
+  .array(
+    z
+      .object({
+        linkProtocol: LinkCellValue,
+        linkParams: z.object({ congestion: z.enum(LINK_CONGESTIONS).optional() }).strict().nullish(),
+      })
+      .strict(),
+  )
+  .max(MAX_BACKUP_LINKS)
+  .nullish();
+
 export const CascadeHopSchema = z.object({
   nodeId: z.uuid(),
   /** 0 = entry, highest = exit. Must be contiguous 0..N-1 across the cascade. */
@@ -159,6 +187,8 @@ export const CascadePositionSchema = z.object({
    * below: a payload that does not mention the knob is not asking to clear it.
    */
   linkParams: LinkParamsValue,
+  /** 23.3: the backup links of the leg out of this position. */
+  backupLinks: BackupLinksValue,
 });
 
 /**
@@ -245,6 +275,8 @@ export const CascadeDirectionSchema = z.object({
    * are minted by the panel and live in the credential.
    */
   linkParams: LinkParamsValue,
+  /** 23.3: the backup links of the last leg; null = the last position's. */
+  backupLinks: BackupLinksValue,
   /**
    * ⚠ NEVER READ FROM A REQUEST. The port is derived from the shape of the
    * cascade (LINK_PORT_BASE + the last step) and written by the server, so a

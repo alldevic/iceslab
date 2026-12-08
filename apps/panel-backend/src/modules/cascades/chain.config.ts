@@ -1,6 +1,6 @@
 import type { LinkCell } from '@iceslab/shared';
 import { LINK_PORT_BASE, type LinkCred } from './cascade.config.js';
-import { CHAIN_TPROXY_PORT, chainSocksPort, chainSocksUser } from './chain.ports.js';
+import { CHAIN_CLASH_API_PORT, CHAIN_TPROXY_PORT, chainSocksPort, chainSocksUser } from './chain.ports.js';
 import { chainMatchIsEmpty, type ChainPolicy } from './chain-policy.js';
 import type { SharedReceiver } from './link-receivers.js';
 import { LINK_TLS_SERVER_NAME, pemLines, type LinkTls } from './link-tls.js';
@@ -48,6 +48,16 @@ export type ChainRole = 'entry' | 'transit' | 'exit';
 export const CHAIN_PROBE_URL = 'https://www.gstatic.com/generate_204';
 export const CHAIN_PROBE_INTERVAL = '1m';
 export const CHAIN_PROBE_TOLERANCE_MS = 50;
+/** 23.3: the tolerance of a group that holds a backup link, so the choice does
+ *  not flap between links for a few milliseconds. A panel setting. */
+export const CHAIN_BACKUP_TOLERANCE_MS = 300;
+
+/** 23.3: the probe settings of the panel; absent fields are the constants above. */
+export interface ChainProbe {
+  interval?: string;
+  toleranceMs?: number;
+  backupToleranceMs?: number;
+}
 
 /** A leg out of this node, towards the next hop, carrying one direction. */
 export interface ChainLegOut {
@@ -70,6 +80,12 @@ export interface ChainLegOut {
    * form. Absent for every other leg, which dials with its own key alone.
    */
   serverPsk?: string;
+  /**
+   * 23.3: this leg is the backup of `rank` (1..3) beside the primary leg `of`
+   * (its index among this direction's primary legs, in input order). Absent on
+   * a primary. A direction with no backup renders as before.
+   */
+  backup?: { rank: number; of: number };
 }
 
 /**
@@ -132,6 +148,19 @@ export interface ChainRenderInput {
   foreign?: ChainForeignOut[];
   /** The leg arriving here. Absent on an entry. */
   in?: ChainLegIn;
+  /**
+   * 23.3: the backup links arriving here, one listener each (`link-in-b<rank>`)
+   * beside the primary one. Absent when none arrives.
+   */
+  backupIn?: { rank: number; leg: ChainLegIn }[];
+  /** 23.3: panel probe settings; absent = the constants, byte for byte. */
+  probe?: ChainProbe;
+  /**
+   * 23.3: the secret of the clash_api this node draws when one of its ways out
+   * is a group with a backup link (chainClashSecret). Without a backup group no
+   * clash_api is drawn whatever this holds.
+   */
+  clashSecret?: string;
   /**
    * The route policies (A4) this ENTRY carries out, phase 9.3, one per
    * ordinal >= 1. Each hands-off user `p<ordinal>` gets its block and direct
@@ -269,6 +298,16 @@ function poolLegTag(tag: number, idx: number): string {
   return `${outTag(tag)}-${idx}`;
 }
 
+/** 23.3: the backup of `rank` beside the primary leg `idx` of a direction. */
+function backupLegTag(tag: number, idx: number, rank: number): string {
+  return `${poolLegTag(tag, idx)}-b${rank}`;
+}
+
+/** 23.3: the inbound a backup link of `rank` arrives on. */
+function backupInTag(rank: number): string {
+  return `link-in-b${rank}`;
+}
+
 /** The Auto line's direction tag. Zero by construction: direction tags are
  *  issued from a counter starting at 1, so nothing else can claim it. */
 const AUTO_TAG = 0;
@@ -282,14 +321,19 @@ const AUTO_TAG = 0;
  * interchangeable nodes is fastest", and across directions it is the Auto line,
  * "fastest way out of here at all".
  */
-function urltestOutbound(tag: string, over: string[]): Json {
+function urltestOutbound(tag: string, over: string[], probe?: ChainProbe, backup = false): Json {
   return {
     type: 'urltest',
     tag,
     outbounds: over,
     url: CHAIN_PROBE_URL,
-    interval: CHAIN_PROBE_INTERVAL,
-    tolerance: CHAIN_PROBE_TOLERANCE_MS,
+    interval: probe?.interval ?? CHAIN_PROBE_INTERVAL,
+    tolerance: backup
+      ? (probe?.backupToleranceMs ?? CHAIN_BACKUP_TOLERANCE_MS)
+      : (probe?.toleranceMs ?? CHAIN_PROBE_TOLERANCE_MS),
+    // 23.3: a group with a backup moves its connections as soon as the choice
+    // changes, so a dead primary does not hold them until their own timeouts.
+    ...(backup ? { interrupt_exist_connections: true } : {}),
   };
 }
 
@@ -826,6 +870,12 @@ export function renderChainConfig(input: ChainRenderInput): Json {
       inbounds.push(i === 0 && listen === '0.0.0.0' ? base : { ...base, tag: i === 0 ? 'link-in' : `link-in-${i}`, listen });
     });
   }
+  // 23.3: a backup link is a listener of its own, one per rank, over the
+  // internet (never inside a tunnel), on the port its credential names.
+  for (const b of [...(isEntry ? [] : (input.backupIn ?? []))].sort((x, y) => x.rank - y.rank)) {
+    const base = linkInbound(b.leg);
+    inbounds.push({ ...base, tag: backupInTag(b.rank), listen: b.leg.dualStack ? '::' : '0.0.0.0' });
+  }
 
   /**
    * The ways out, one entry per DIRECTION whatever it takes to get there.
@@ -888,15 +938,34 @@ export function renderChainConfig(input: ChainRenderInput): Json {
   };
 
   const directionsWithLegs: number[] = [];
-  for (const [tag, legs] of [...legsByDirection.entries()].sort((a, b) => a[0] - b[0])) {
+  /** 23.3: the directions whose way out is a group holding a backup link. */
+  const backupGroups: number[] = [];
+  for (const [tag, allLegs] of [...legsByDirection.entries()].sort((a, b) => a[0] - b[0])) {
     directionsWithLegs.push(tag);
+    const legs = allLegs.filter((l) => !l.backup);
+    const backups = allLegs
+      .filter((l) => l.backup)
+      .sort((a, b) => a.backup!.rank - b.backup!.rank || a.backup!.of - b.backup!.of);
+    if (backups.length > 0) {
+      // 23.3: every primary under its pool name (a single one too) and every
+      // backup beside it, all under ONE group that is `out-d<tag>`, so the
+      // rules that name it do not change. No `direct` among the members: a
+      // group that failed over to it would leave from this node's own country.
+      backupGroups.push(tag);
+      const primaryTags = legs.map((_, i) => poolLegTag(tag, i));
+      legs.forEach((leg, i) => outbounds.push(renderLeg(primaryTags[i]!, leg)));
+      const backupTags = backups.map((b) => backupLegTag(tag, b.backup!.of, b.backup!.rank));
+      backups.forEach((leg, i) => outbounds.push(renderLeg(backupTags[i]!, leg)));
+      outbounds.push(urltestOutbound(outTag(tag), [...primaryTags, ...backupTags], input.probe, true));
+      continue;
+    }
     if (legs.length === 1) {
       outbounds.push(renderLeg(outTag(tag), legs[0]!));
       continue;
     }
     const legTags = legs.map((_, i) => poolLegTag(tag, i));
     legs.forEach((leg, i) => outbounds.push(renderLeg(legTags[i]!, leg)));
-    outbounds.push(urltestOutbound(outTag(tag), legTags));
+    outbounds.push(urltestOutbound(outTag(tag), legTags, input.probe));
   }
   // Phase 10: a named outbound is a way out like a leg, one per direction and
   // never pooled, so Auto spans it with the rest. Only vless and socks reach
@@ -917,7 +986,7 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     (input.directionTags ?? []).includes(AUTO_TAG) &&
     !legsByDirection.has(AUTO_TAG);
   if (wantsAuto && directionsWithLegs.length > 0) {
-    outbounds.push(urltestOutbound(outTag(AUTO_TAG), directionsWithLegs.map(outTag)));
+    outbounds.push(urltestOutbound(outTag(AUTO_TAG), directionsWithLegs.map(outTag), input.probe));
   }
   // The way out of the last hop, and the target of the policy's direct rules
   // everywhere else. No `block` and no `dns` outbound anywhere: those are the
@@ -987,6 +1056,21 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     }
   }
 
+  if (input.role === 'transit') {
+    const ways = new Set([...(input.out ?? []).map((l) => l.tag), ...(input.foreign ?? []).map((f) => f.tag)]);
+    // 23.3: a backup link of a cell with no credential per direction, into a
+    // transit with several ways out, is refused at save like the primary of
+    // such a cell (A-102); one stored anyway fails closed on its own listener.
+    const blind = (input.backupIn ?? []).filter((b) => b.leg.cred.protocol !== 'vless');
+    if (ways.size > 1 && blind.length > 0 && input.in?.cred.protocol === 'vless') {
+      rules.push({
+        inbound: blind.map((b) => backupInTag(b.rank)),
+        action: 'reject',
+        method: 'drop',
+      });
+    }
+  }
+
   // Only on an entry that has policies to read them. sing-box opens every
   // declared rule-set at start and refuses the config for a file it cannot
   // open, so a declaration nothing reads would be a way to fail for nothing.
@@ -996,6 +1080,16 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     (entryNodePolicy && entryNodePolicy.rules.length > 0)
       ? (input.ruleSets ?? [])
       : [];
+  // 23.3: a transit with one way out and no per-user rule takes its traffic
+  // through route's default, the FIRST outbound, which with a backup group (or a
+  // pool) is one of its legs and not the group. Named, so the group decides.
+  const transitFinal =
+    input.role === 'transit' &&
+    !exitPolicy &&
+    (backupGroups.length > 0 || (input.backupIn ?? []).length > 0) &&
+    directionsWithLegs.length === 1
+      ? directionsWithLegs[0]
+      : undefined;
   return {
     log: { level: 'warn' },
     // The resolver a pinned leg names (dial-family.ts): the system's, as an
@@ -1011,11 +1105,28 @@ export function renderChainConfig(input: ChainRenderInput): Json {
       // Named, not left to the engine, once the exit has a policy: with an
       // endpoint beside the outbounds, "the first outbound" is one reading
       // away from being WARP for everything the policy does not name.
-      ...(exitPolicy ? { final: 'direct' } : {}),
+      ...(exitPolicy
+        ? { final: 'direct' }
+        : transitFinal !== undefined
+          ? { final: outTag(transitFinal) }
+          : {}),
       ...(ruleSets.length > 0
         ? { rule_set: ruleSets.map((r) => ({ type: 'local', tag: r.tag, format: 'source', path: r.path })) }
         : {}),
     },
+    // 23.3: the clash_api only where a group holds a backup link, so the agent
+    // can ask which member is chosen and how the probes went. Loopback, with a
+    // secret derived from the node's chain secret.
+    ...(backupGroups.length > 0 && input.clashSecret
+      ? {
+          experimental: {
+            clash_api: {
+              external_controller: `127.0.0.1:${CHAIN_CLASH_API_PORT}`,
+              secret: input.clashSecret,
+            },
+          },
+        }
+      : {}),
   };
 }
 

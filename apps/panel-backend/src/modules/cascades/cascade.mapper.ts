@@ -1,6 +1,7 @@
 import { entryProtocolsOf } from './cascade.validation.js';
 import { DEFAULT_LINK_CAMOUFLAGE_SNI, parseLinkCamouflage, parseLinkCred } from './cascade.config.js';
-import { storedLinkParams } from './direction-merge.js';
+import { backupLinkPort } from '@iceslab/shared';
+import { storedBackupLinks, storedLinkParams } from './direction-merge.js';
 import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { legUnderlay, linkInListen, tunnelAddresses, tunnelIface } from './cascade-tunnel.js';
 
@@ -65,6 +66,18 @@ export interface CascadePositionDto {
    * second reading would hide the control for good. `null` is the defaults.
    */
   linkParams: { congestion?: string; underlay?: string } | null;
+  /**
+   * 23.3: the backup links of the leg out of this position, rank = place in the
+   * list, each with the port its receiving node listens on. `null` = none.
+   */
+  backupLinks: BackupLinkDto[] | null;
+}
+
+/** 23.3: a backup link as the screen sees it; the port is derived, never read. */
+export interface BackupLinkDto {
+  linkProtocol: string;
+  linkParams: { congestion?: string } | null;
+  port: number;
 }
 
 /**
@@ -110,6 +123,9 @@ export interface CascadeDirectionDto {
   /** What the operator chose about that leg beyond the cell: the congestion
    *  controller of a tuic leg, and nothing else today. Never a secret. */
   linkParams: { congestion?: string; underlay?: string } | null;
+  /** 23.3: the backup links of the last leg. `null` = the last position's;
+   *  `[]` = none for this direction, whatever the last position says. */
+  backupLinks: BackupLinkDto[] | null;
   /**
    * The port the receiving side of that leg listens on.
    *
@@ -144,10 +160,12 @@ export const CASCADE_DTO_FIELDS = [
   'linkCamouflageDefault',
   'linkTargets',
   'positions[].linkParams',
+  'positions[].backupLinks',
   'directions[].label',
   'directions[].lineLabel',
   'directions[].linkProtocol',
   'directions[].linkParams',
+  'directions[].backupLinks',
   'directions[].linkPort',
   'directions[].outboundId',
 ] as const;
@@ -259,6 +277,8 @@ interface CascadeRow {
     /** Whatever jsonb holds; read, not trusted. Optional on the ROW so a narrow
      *  select still type-checks, while the DTO key stays mandatory. */
     linkParams?: unknown;
+    /** 23.3: whatever jsonb holds. */
+    backupLinks?: unknown;
     nodes: { nodeId: string }[];
   }[];
   directions?: {
@@ -271,6 +291,7 @@ interface CascadeRow {
     linkProtocol?: string | null;
     /** Whatever jsonb holds. Read, not trusted: see `legParams`. */
     linkParams?: unknown;
+    backupLinks?: unknown;
     linkPort?: number | null;
     outboundId?: string | null;
     /** Present where the caller included them; without, `lineLabel` falls back
@@ -346,6 +367,19 @@ function tunnelsOf(c: CascadeRow): CascadeTunnelDto[] {
  */
 const legParams = storedLinkParams;
 
+/** 23.3: a stored list as the screen sees it, with the port of each rank at `step`. */
+function backupLinksDto(raw: unknown, step: number): BackupLinkDto[] | null {
+  const list = storedBackupLinks(raw);
+  if (list === null) return null;
+  return list.map((b, i) => ({
+    linkProtocol: b.linkProtocol,
+    linkParams: b.linkParams ?? null,
+    port: backupLinkPort(i + 1, step),
+  }));
+}
+
+const nonEmpty = <T>(l: T[] | null): T[] | null => (l && l.length > 0 ? l : null);
+
 export function mapCascade(c: CascadeRow): CascadeDto {
   return {
     id: c.id,
@@ -378,6 +412,8 @@ export function mapCascade(c: CascadeRow): CascadeDto {
         entryProtocols: entryProtocolsOf(p),
         linkProtocol: p.linkProtocol,
         linkParams: legParams(p.linkParams),
+        // An empty list is none on a position: the same answer as no column.
+        backupLinks: nonEmpty(backupLinksDto(p.backupLinks, p.position)),
       })),
     directions: (c.directions ?? [])
       .slice()
@@ -401,6 +437,7 @@ export function mapCascade(c: CascadeRow): CascadeDto {
         // would otherwise read a narrow select as a feature that never shipped.
         linkProtocol: d.linkProtocol ?? null,
         linkParams: legParams(d.linkParams),
+        backupLinks: backupLinksDto(d.backupLinks, Math.max(0, (c.positions ?? []).length - 1)),
         linkPort: d.linkPort ?? null,
       })),
     nextDirectionTag: c.nextDirectionTag ?? 1,

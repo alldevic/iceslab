@@ -18,9 +18,33 @@
  */
 export const MAX_CASCADE_LINKS = 64;
 
+/** 23.3: backup links of one step of a cascade, at most this many. */
+export const MAX_BACKUP_LINKS = 3;
+
+/**
+ * 23.3: the port the receiving node listens on for the backup link of `rank`
+ * (1..MAX_BACKUP_LINKS) on `step`: 24000 + 10 * rank + step. Clear of the
+ * primary links (24000 + step), the chain's clash_api (25001), the socks
+ * hand-offs (26000+) and the tunnels (27000+).
+ */
+export function backupLinkPort(rank: number, step: number): number {
+  return 24000 + 10 * rank + step;
+}
+
+/** 23.3: the probe interval of the chain's groups, a duration like `30s`, `1m`, `5m` (a panel setting). */
+export const CHAIN_PROBE_INTERVAL_PATTERN = /^[1-9]\d{0,3}[smh]$/;
+/** 23.3: ceiling of the chain's probe tolerances, ms. */
+export const CHAIN_TOLERANCE_MAX_MS = 5000;
+
 /** The only part of a step this counter reads. */
 export interface CascadeStepNodes {
   nodeIds: readonly (string | null | undefined)[];
+  /**
+   * 23.3: the backup links of the leg out of this step. Each one is one more
+   * link per pair of nodes. A direction that names none (null/absent) takes the
+   * last position's, as it takes its cell.
+   */
+  backupLinks?: readonly unknown[] | null | undefined;
 }
 
 /**
@@ -36,14 +60,15 @@ export function countCascadeLinks(
   directions: readonly CascadeStepNodes[],
 ): number {
   const size = (s: CascadeStepNodes): number => s.nodeIds.filter(Boolean).length;
+  const perPair = (b: readonly unknown[] | null | undefined): number => 1 + (b?.length ?? 0);
 
   let total = 0;
   for (let i = 0; i < positions.length - 1; i += 1) {
-    total += size(positions[i]!) * size(positions[i + 1]!);
+    total += size(positions[i]!) * size(positions[i + 1]!) * perPair(positions[i]!.backupLinks);
   }
   const last = positions[positions.length - 1];
   if (last) {
-    for (const d of directions) total += size(last) * size(d);
+    for (const d of directions) total += size(last) * size(d) * perPair(d.backupLinks ?? last.backupLinks);
   }
   return total;
 }

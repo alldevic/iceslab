@@ -101,7 +101,7 @@ export async function portClaimsOnNode(
   if (ports.length === 0) return { owners: [], certainty: 'full' };
   const wanted = [...new Set(ports)];
 
-  const [bindings, links, tunnels, legacy, node] = await Promise.all([
+  const [bindings, links, backupLinks, tunnels, legacy, node] = await Promise.all([
     prisma.profileNodeBinding.findMany({
       where: {
         nodeId,
@@ -114,6 +114,11 @@ export async function portClaimsOnNode(
       where: { toNodeId: nodeId, port: { in: wanted } },
       // The cred comes with it since phase 5: the cell inside it is what says
       // whether this leg holds a TCP or a UDP socket.
+      select: { port: true, config: true, cascade: { select: { name: true } } },
+    }),
+    // 23.3: the backup links hold ports of their own on the receiving node.
+    prisma.cascadeBackupLink.findMany({
+      where: { toNodeId: nodeId, port: { in: wanted } },
       select: { port: true, config: true, cascade: { select: { name: true } } },
     }),
     // Phase 8: the UDP port a leg's AWG tunnel listens on at its receiving end.
@@ -144,7 +149,7 @@ export async function portClaimsOnNode(
   // as though it were the only one.
   const seen = new Set<string>();
   for (const l of [
-    ...links.flatMap((l) =>
+    ...[...links, ...backupLinks].flatMap((l) =>
       legTransports(l.config).map((transport) => ({ port: l.port, name: l.cascade.name, transport })),
     ),
     // Always UDP: AmneziaWG is.

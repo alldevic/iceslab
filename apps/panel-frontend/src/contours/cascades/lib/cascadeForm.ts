@@ -1,5 +1,5 @@
-import { CHAIN_ENTRY_PROTOCOLS as SHARED_CHAIN_ENTRY_PROTOCOLS, derivedAutoLineLabel, derivedDirectionLineLabel, MAX_CASCADE_HOPS, MAX_CASCADE_LINKS, normaliseLineLabel, SINGBOX_ENTRY_PROTOCOLS, type XraySubprotocol } from '@iceslab/shared';
-import type { CascadeDirectionInput, CascadeProtocol } from '@/lib/domain/cascades';
+import { backupLinkPort, CHAIN_ENTRY_PROTOCOLS as SHARED_CHAIN_ENTRY_PROTOCOLS, derivedAutoLineLabel, derivedDirectionLineLabel, MAX_BACKUP_LINKS, MAX_CASCADE_HOPS, MAX_CASCADE_LINKS, normaliseLineLabel, SINGBOX_ENTRY_PROTOCOLS, type XraySubprotocol } from '@iceslab/shared';
+import type { BackupLink, BackupLinkInput, CascadeDirectionInput, CascadeProtocol } from '@/lib/domain/cascades';
 import { linkCellPair, nativeEngineOfIntent, type EnginePair, type EngineName } from '@/lib/domain/engines';
 import { DEFAULT_LINK_CONGESTION, DEFAULT_LINK_UNDERLAY, LINK_CONGESTIONS } from '@/lib/domain/cascades';
 import type { LinkCell, LinkCongestion, LinkParams, LinkUnderlay } from '@/lib/domain/cascades';
@@ -424,6 +424,15 @@ export interface PositionDraft {
   /** Правил ли оператор ногу этой позиции. Без флага сохранение экрана, на
    *  котором поля никто не трогал, отправило бы `null` и сбросило бы выбор. */
   linkTouched?: boolean;
+  /**
+   * 23.3: резервные линки ноги этой позиции. Три значения, как у ноги:
+   * `undefined` это «сервер поля не отдаёт» (блок спрятан, ничего не шлётся),
+   * `null` и `[]` это «нет».
+   */
+  backupLinks?: BackupLink[] | null;
+  /** Правил ли оператор резервные линки. Уходят только тогда (и когда позиция
+   *  сменила номер: сервер подставляет их по номеру, как `linkParams`). */
+  backupTouched?: boolean;
 }
 
 export interface DirectionDraft {
@@ -539,6 +548,9 @@ export function refusedPositionMoved(err: unknown): { position: number; stored: 
 export function reorderedPositions(before: PositionDraft[], after: PositionDraft[]): PositionDraft[] {
   return after.map((p, i) =>
     before[i]?.key !== p.key && p.linkParams !== undefined && !p.linkTouched ? { ...p, linkTouched: true } : p,
+  ).map((p, i) =>
+    // 23.3: the same by number for the backup links.
+    before[i]?.key !== p.key && p.backupLinks !== undefined && !p.backupTouched ? { ...p, backupTouched: true } : p,
   );
 }
 
@@ -557,7 +569,10 @@ export function movePosition(pools: PositionDraft[], idx: number, dir: -1 | 1): 
  * B, add C" that is B's AWG underlay handed to C.
  */
 export function appendPosition(pools: PositionDraft[], key: number): PositionDraft[] {
-  return [...pools, { key, nodeIds: [''], entryProtocol: 'xray', linkProtocol: 'xray', linkParams: null, linkTouched: true }];
+  return [
+    ...pools,
+    { key, nodeIds: [''], entryProtocol: 'xray', linkProtocol: 'xray', linkParams: null, linkTouched: true, backupLinks: null, backupTouched: true },
+  ];
 }
 
 export function removePosition(pools: PositionDraft[], idx: number): PositionDraft[] {
@@ -592,7 +607,42 @@ export function toPositionInputs(pools: PositionDraft[]) {
     ...(i === 0 ? entryInput(p) : {}),
     linkProtocol: p.linkProtocol,
     ...(p.linkTouched ? { linkParams: p.linkParams ?? null } : {}),
+    // 23.3: only what the operator edited, and only when the server speaks it.
+    ...(p.backupTouched && p.backupLinks !== undefined ? { backupLinks: backupLinkInputs(p.backupLinks) } : {}),
   }));
+}
+
+/** 23.3: at most this many backup links on one step, the server's cap. */
+export const MAX_BACKUPS = MAX_BACKUP_LINKS;
+
+/**
+ * 23.3: the cell a new backup link takes by default: the OTHER transport. A
+ * primary on TCP (vless, shadowsocks) gets hy2 (QUIC, salamander); one on UDP
+ * (hy2, tuic) gets vless with REALITY. A filter that drops one transport on
+ * the path rarely drops both.
+ */
+export function defaultBackupCell(primary: string): LinkCell {
+  return primary === 'hy2' || primary === 'tuic' ? 'vless' : 'hy2';
+}
+
+/** The list with one more backup, or as it was at the cap. */
+export function addBackup(list: BackupLink[] | null | undefined, primary: string, step: number): BackupLink[] {
+  const cur = list ?? [];
+  if (cur.length >= MAX_BACKUPS) return cur;
+  return [...cur, { linkProtocol: defaultBackupCell(primary), linkParams: null, port: backupLinkPort(cur.length + 1, step) }];
+}
+
+/** The list as it goes in a request: no port (the server derives it), the knob only when set. */
+export function backupLinkInputs(list: BackupLink[] | null | undefined): BackupLinkInput[] {
+  return (list ?? []).slice(0, MAX_BACKUPS).map((b) => ({
+    linkProtocol: b.linkProtocol,
+    ...(b.linkParams?.congestion ? { linkParams: { congestion: b.linkParams.congestion } } : {}),
+  }));
+}
+
+/** Ports follow rank and step, so after a removal the list is numbered again. */
+export function renumberBackups(list: BackupLink[], step: number): BackupLink[] {
+  return list.map((b, i) => ({ ...b, port: backupLinkPort(i + 1, step) }));
 }
 
 /**

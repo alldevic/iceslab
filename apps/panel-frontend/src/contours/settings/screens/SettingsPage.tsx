@@ -282,6 +282,8 @@ function CustomizationCard() {
 
       <GeoCategorySourceField />
 
+      <ChainProbeFields />
+
       <Stack gap={6}>
         <FieldLabel>{t('settings.language.title')}</FieldLabel>
         <Box
@@ -1641,6 +1643,72 @@ function GeoCategorySourceField() {
         />
       ))}
       <Hint>{t('settings.geoCategorySource.desc')}</Hint>
+    </Stack>
+  );
+}
+
+/**
+ * 23.3: how the chain's groups probe and choose. Three optional values; empty
+ * is the built-in one. They reach a node with its next chain push.
+ */
+function ChainProbeFields() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
+  const data = settingsQuery.data;
+  const [draft, setDraft] = useState<{ interval?: string; tolerance?: string; backup?: string }>({});
+  const interval = draft.interval ?? data?.chainProbeInterval ?? '';
+  const tolerance = draft.tolerance ?? (data?.chainProbeTolerance ?? '').toString();
+  const backup = draft.backup ?? (data?.chainBackupTolerance ?? '').toString();
+  const ms = (v: string): number | null => (v.trim() === '' ? null : Number(v));
+  const bad = [tolerance, backup].some((v) => v.trim() !== '' && !/^\d{1,4}$/.test(v.trim()));
+  const save = useMutation({
+    mutationFn: () =>
+      updateSettings({
+        chainProbeInterval: interval.trim() === '' ? null : interval.trim(),
+        chainProbeTolerance: ms(tolerance),
+        chainBackupTolerance: ms(backup),
+      }),
+    onSuccess: () => {
+      setDraft({});
+      qc.invalidateQueries({ queryKey: ['settings'] });
+      notifications.show({ color: 'green', message: t('settingsNotify.savedOk') });
+    },
+    onError: (err) =>
+      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) }),
+  });
+  return (
+    <Stack gap={6}>
+      <FieldLabel>{t('settings.chainProbe.title')}</FieldLabel>
+      <TextInput
+        label={t('settings.chainProbe.interval')}
+        placeholder="1m"
+        value={interval}
+        disabled={!data}
+        onChange={(e) => setDraft({ ...draft, interval: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.chainProbe.tolerance')}
+        placeholder="50"
+        value={tolerance}
+        disabled={!data}
+        error={bad ? t('settings.chainProbe.badNumber') : undefined}
+        onChange={(e) => setDraft({ ...draft, tolerance: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.chainProbe.backupTolerance')}
+        placeholder="300"
+        value={backup}
+        disabled={!data}
+        error={bad ? t('settings.chainProbe.badNumber') : undefined}
+        onChange={(e) => setDraft({ ...draft, backup: e.currentTarget.value })}
+      />
+      <Box>
+        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate()}>
+          {t('common.save')}
+        </Action>
+      </Box>
+      <Hint>{t('settings.chainProbe.desc')}</Hint>
     </Stack>
   );
 }

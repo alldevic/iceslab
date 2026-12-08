@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { DEFAULT_FORMAT_NAMES, GEO_SET_NAME, ROUTING_PRESET_IDS } from '@iceslab/shared';
+import {
+  CHAIN_PROBE_INTERVAL_PATTERN,
+  CHAIN_TOLERANCE_MAX_MS,
+  DEFAULT_FORMAT_NAMES,
+  GEO_SET_NAME,
+  ROUTING_PRESET_IDS,
+} from '@iceslab/shared';
 import { headerSafeUrl } from '../../lib/util/header-url.js';
 import { isValidTimeZone } from '../../lib/util/time-zone.js';
 import { DnsRulesSchema } from '../routing-presets/routing-presets.dns.js';
@@ -133,6 +139,16 @@ export const UpdateSettingsSchema = z.object({
     })
     .nullable()
     .optional(),
+  // 23.3: how the chain's groups probe and choose. Unset = the built-in values
+  // (1m, 50 ms, and 300 ms for a group with a backup link); null clears one.
+  // Reaches a node with its next chain push.
+  chainProbeInterval: z
+    .string()
+    .regex(CHAIN_PROBE_INTERVAL_PATTERN, { message: 'a duration like 30s, 1m or 5m' })
+    .nullable()
+    .optional(),
+  chainProbeTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
+  chainBackupTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
   subscriptionPublicHost: z
     .string()
     .max(253)

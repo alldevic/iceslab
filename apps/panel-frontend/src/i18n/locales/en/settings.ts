@@ -121,6 +121,14 @@ export const settings = {
       timezone: 'Panel time zone',
       timezoneDesc: 'The clock the time windows are read by, for example the window of an automatic geo rollout. Default UTC.',
     },
+    chainProbe: {
+      title: 'Chain link probing',
+      interval: 'Probe interval (30s, 1m, 5m)',
+      tolerance: 'Tolerance of a group without a backup link, ms',
+      backupTolerance: 'Tolerance of a group with a backup link, ms',
+      badNumber: 'A whole number from 0 to 5000.',
+      desc: 'Empty = the built-in value: 1m, 50 ms, 300 ms for a group with a backup link. A backup can carry traffic when it is faster than the primary by more than the tolerance. The values reach a node with the next push of its chain.',
+    },
     geoCategorySource: {
       title: 'Source of geosite and geoip categories',
       geosite: 'geosite: (domains)',

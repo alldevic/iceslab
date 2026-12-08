@@ -195,6 +195,15 @@ export const cascades = {
   // here is what only a LIVE cascade has: a push to report, subscribers already
   // holding its config, and a delete.
   cascadeEdit: {
+    backup: {
+      add: 'Backup link: add',
+      addNote: 'A second link between the same nodes over another transport: the chain picks the one that works.',
+      remove: 'Remove the backup link',
+      primary: 'Primary',
+      rank: 'Backup {{n}}',
+      cell: 'Cell of backup link {{n}}',
+      statusNone: '—',
+    },
     gone: 'This cascade no longer exists.',
     positionMoved: 'Position {{position}} moved from place {{stored}} without its leg settings, and the server would not guess them by number. Save again.',
     // The node was deleted after the cascade had been saved. An empty picker
