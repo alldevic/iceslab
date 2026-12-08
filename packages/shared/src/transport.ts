@@ -1633,8 +1633,10 @@ export interface NodeChain {
   /**
    * 24.1: seconds the agent waits for a new chain config to come up (its
    * process alive, its socks ports listening) before it puts the previous
-   * accepted one back. Absent or 0 = the agent's 15. Sent only to an agent that
-   * reports `features: ['chain-rollback']`; an older one ignores it.
+   * accepted one back (the setting `chainRollbackSec`, 5..120). Present ONLY
+   * when the setting is set; absent or 0 = the agent's 15. An older agent
+   * ignores it; one with `chain-failover-2` applies a change of it without
+   * restarting sing-box.
    */
   rollbackSec?: number;
 }
@@ -2457,9 +2459,11 @@ export type StoredChainStatus = Omit<ChainStatus, 'links'> & {
 
 export interface HealthcheckResponse {
   /**
-   * 24.1: what this agent can do that the panel may depend on (`chain-rollback`;
-   * 24.2 adds `chain-failover-2`). Absent from an older agent: nothing is
-   * promised, and a setting that needs an entry is not sent to it.
+   * 24.1: what this agent can do that the panel may depend on, by name
+   * (`chain-rollback`; `chain-failover-2` from 24.2: a change of the chain
+   * block's `failover` and `rollbackSec` alone is applied without restarting
+   * sing-box). Absent from an older agent: nothing is promised. The panel keeps
+   * the last list per node (`nodes.agent_features`).
    */
   features?: string[];
   status: 'ok' | 'degraded';

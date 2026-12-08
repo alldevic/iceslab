@@ -66,6 +66,12 @@ export interface AdminSettings extends PublicSettings {
   chainBackupTolerance?: number | null;
   /** 23.8: seconds a primary must be healthy before the agent returns a group to it; null/absent = 180. */
   linkReturnAfter?: number | null;
+  /** 24.3: healthy probes in a row toward the return (1..20); null/absent = the agent's 3. */
+  linkReturnProbes?: number | null;
+  /** 24.3: cap of the back-off between returns, in probe intervals (1..16); null/absent = the agent's 4. */
+  linkReturnBackoffMax?: number | null;
+  /** 24.3: seconds the agent waits for a changed chain before the rollback (5..300); null/absent = not sent, the agent's 15. */
+  chainRollbackSec?: number | null;
   /** 23.4: оповещения о линках (включены, пока не false) и пороги «недоступен». */
   linkAlerts?: boolean | null;
   linkDownDials?: number | null;
@@ -186,6 +192,12 @@ export interface UpdateSettingsInput {
   chainBackupTolerance?: number | null;
   /** 23.8: seconds a primary must be healthy before the agent returns a group to it; null/absent = 180. */
   linkReturnAfter?: number | null;
+  /** 24.3: healthy probes in a row toward the return (1..20); null/absent = the agent's 3. */
+  linkReturnProbes?: number | null;
+  /** 24.3: cap of the back-off between returns, in probe intervals (1..16); null/absent = the agent's 4. */
+  linkReturnBackoffMax?: number | null;
+  /** 24.3: seconds the agent waits for a changed chain before the rollback (5..300); null/absent = not sent, the agent's 15. */
+  chainRollbackSec?: number | null;
   /** 23.5: consent to the chain restart a change of the three above causes (409 CHAIN_RESTART_REQUIRED). */
   confirmChainRestart?: boolean;
   linkAlerts?: boolean;

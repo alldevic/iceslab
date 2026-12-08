@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import {
   CHAIN_PROBE_INTERVAL_PATTERN,
+  CHAIN_PROBE_INTERVAL_MAX_SEC,
+  CHAIN_PROBE_INTERVAL_MIN_SEC,
+  CHAIN_ROLLBACK_SEC_MAX,
+  CHAIN_ROLLBACK_SEC_MIN,
+  LINK_RETURN_BACKOFF_MAX_MAX,
+  LINK_RETURN_PROBES_MAX,
+  chainProbeIntervalSeconds,
   CHAIN_TOLERANCE_MAX_MS,
   LINK_RETURN_AFTER_MAX,
   LINK_DOWN_DIALS_MAX,
@@ -148,6 +155,13 @@ export const UpdateSettingsSchema = z.object({
   chainProbeInterval: z
     .string()
     .regex(CHAIN_PROBE_INTERVAL_PATTERN, { message: 'a duration like 30s, 1m or 5m' })
+    .refine(
+      (v) => {
+        const sec = chainProbeIntervalSeconds(v);
+        return sec >= CHAIN_PROBE_INTERVAL_MIN_SEC && sec <= CHAIN_PROBE_INTERVAL_MAX_SEC;
+      },
+      { message: 'between 5s and 1h' },
+    )
     .nullable()
     .optional(),
   chainProbeTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
@@ -156,6 +170,13 @@ export const UpdateSettingsSchema = z.object({
   // returns a group with a backup to it (180). Part of the chain block, so a
   // change restarts the chain of a node that has such a group.
   linkReturnAfter: z.number().int().min(1).max(LINK_RETURN_AFTER_MAX).nullable().optional(),
+  // 24.3: what the agent counts for the return: healthy probes in a row (3) and
+  // the cap of the back-off between returns, in probe intervals (4); and the
+  // seconds it waits for a changed chain before the rollback (not sent = the
+  // agent's own, 15). null = unset. The agent decides what each number means.
+  linkReturnProbes: z.number().int().min(1).max(LINK_RETURN_PROBES_MAX).nullable().optional(),
+  linkReturnBackoffMax: z.number().int().min(1).max(LINK_RETURN_BACKOFF_MAX_MAX).nullable().optional(),
+  chainRollbackSec: z.number().int().min(CHAIN_ROLLBACK_SEC_MIN).max(CHAIN_ROLLBACK_SEC_MAX).nullable().optional(),
   // 23.5: not a setting: the consent to the chain restart the three above cause
   // (409 CHAIN_RESTART_REQUIRED), for one request. Never stored, never listed.
   confirmChainRestart: z.boolean().optional(),

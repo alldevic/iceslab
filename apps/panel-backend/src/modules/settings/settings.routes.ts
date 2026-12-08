@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { connect as tlsConnect } from 'node:tls';
 import { request } from 'undici';
+import { LINK_RETURN_AFTER_DEFAULT, linkReturnAfterTooShort } from '@iceslab/shared';
 import { requireAuth } from '../auth/auth.hook.js';
 import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
@@ -20,6 +21,7 @@ import { DEFAULT_PRESET_KEY, readDefaultPresetId } from '../routing-presets/rout
 import { checkDnsRules, RoutingPresetRulesError } from '../routing-presets/routing-presets.rules.js';
 import { ChainRestartRequiredError } from '../cascades/chain-restart.js';
 import { chainRestartBySettings } from '../cascades/cascade.service.js';
+import { CHAIN_PROBE_SETTING_KEYS } from '../cascades/chain-probe-settings.js';
 import { audit } from '../audit/audit.hook.js';
 import { getCategorySource, parseCategorySource } from '../geo-sets/geo-category-source.js';
 import { assertCategorySource, GeoCategorySourceError, nodesTouchedBySource } from '../geo-sets/geo-category-check.js';
@@ -129,7 +131,13 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *                                                   on, 100 failed dials in 2 min, 3 failed probes.
  *   - `linkReturnAfter` (seconds, 1..86400)        - how long a primary link must be healthy in a row
  *                                                   before the agent returns a group with a backup
- *                                                   to it (23.8). Default 180.
+ *                                                   to it (23.8). Default 180. At least twice
+ *                                                   `chainProbeInterval` (5 s .. 1 h), 24.3.
+ *   - `linkReturnProbes` (1..20), `linkReturnBackoffMax` (1..16), `chainRollbackSec` (5..120) - what
+ *                                                   the agent counts for a return, how far it
+ *                                                   backs off, how long it waits for a changed
+ *                                                   chain before the rollback (24.3). Sent only
+ *                                                   when set; the agent takes 3, 4 and 15.
  *   - `geoCategorySource` ({geosite, geoip} set names) - which geo sets `geosite:<tag>` and
  *                                                   `geoip:<tag>` mean, for the split presets
  *                                                   and for rules of nodes (22.2). Default the
@@ -139,7 +147,7 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  */
 
 const PUBLIC_KEYS = new Set(['brandName']);
-const CHAIN_PROBE_KEYS = new Set(['chainProbeInterval', 'chainProbeTolerance', 'chainBackupTolerance', 'linkReturnAfter']);
+const CHAIN_PROBE_KEYS = new Set<string>(CHAIN_PROBE_SETTING_KEYS);
 
 /**
  * Read-only values the delivery screen has to show and must not offer to edit.
@@ -211,21 +219,42 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     admin.put('/api/settings', async (req, reply) => {
       const input = UpdateSettingsSchema.parse(req.body);
       const entries = Object.entries(input).filter(([k, v]) => v !== undefined && k !== 'confirmChainRestart');
+      // 24.3: the return time is at least twice the probe interval, on the
+      // values the save leaves in force (a key not sent is the stored one).
+      if (input.chainProbeInterval !== undefined || input.linkReturnAfter !== undefined) {
+        const rows = await prisma.appSetting.findMany({ where: { key: { in: ['chainProbeInterval', 'linkReturnAfter'] } }, select: { key: true, value: true } });
+        const stored = new Map(rows.map((r) => [r.key, r.value]));
+        const interval = input.chainProbeInterval !== undefined ? input.chainProbeInterval : (stored.get('chainProbeInterval') as string | null | undefined);
+        const back = input.linkReturnAfter !== undefined ? input.linkReturnAfter : (stored.get('linkReturnAfter') as number | null | undefined);
+        const least = linkReturnAfterTooShort(interval, back);
+        if (least !== null) {
+          return reply.code(400).send({
+            error: 'LINK_RETURN_TOO_SHORT',
+            message: `linkReturnAfter must be at least twice chainProbeInterval: ${least} s with an interval of ${least / 2} s (now ${back ?? LINK_RETURN_AFTER_DEFAULT} s).`,
+            minReturnAfterSec: least,
+            field: input.linkReturnAfter !== undefined ? 'linkReturnAfter' : 'chainProbeInterval',
+          });
+        }
+      }
       // 23.5: a change of the chain probe settings reaches every chain with its
       // next push and restarts it; asked first, before anything is written.
+      // 24.3: the same forecast names the nodes whose block changes, and they
+      // are pushed right after the save instead of at the hourly drift check.
       const probeSent = entries.filter(([k]) => CHAIN_PROBE_KEYS.has(k));
-      if (probeSent.length > 0 && input.confirmChainRestart === false) {
+      let chainPush: string[] = [];
+      if (probeSent.length > 0) {
         const was = new Map(
           (await prisma.appSetting.findMany({ where: { key: { in: probeSent.map(([k]) => k) } }, select: { key: true, value: true } })).map(
             (r) => [r.key, stableJson(r.value)],
           ),
         );
         const probeEntries = probeSent.filter(([k, v]) => (was.get(k) ?? stableJson(null)) !== stableJson(v));
-        const nodes = probeEntries.length > 0 ? await chainRestartBySettings(probeEntries) : [];
-        if (nodes.length > 0) {
-          const err = new ChainRestartRequiredError(nodes);
+        const forecast = probeEntries.length > 0 ? await chainRestartBySettings(probeEntries) : { restart: [], changed: [] };
+        if (forecast.restart.length > 0 && input.confirmChainRestart === false) {
+          const err = new ChainRestartRequiredError(forecast.restart);
           return reply.code(409).send({ error: err.code, message: err.message, nodes: err.nodes, estimatedDropSeconds: err.estimatedDropSeconds });
         }
+        chainPush = forecast.changed.map((n) => n.id);
       }
       if (input.subscriptionDnsRules) {
         try {
@@ -344,6 +373,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
           update: { value: jsonValue, isPublic: PUBLIC_KEYS.has(key) },
         });
       }
+      await pushDnsNodes(chainPush);
       await pushDnsNodes(defaultPush);
       await pushDnsNodes(sourceNodes);
       if (dnsPlan.length > 0) await pushDnsNodes(await prisma.$transaction((tx) => writeDnsPlan(tx, dnsPlan)));

@@ -19,7 +19,7 @@ import { mtprotoBackstop } from '../users/mtproto-backstop.js';
 import { wgCredentialsOf } from '../amneziawg/awg-addresses.js';
 import { tunnelAddressing, tunnelIpv6OfNode, type TunnelInterface, type TunnelIpv6 } from '../amneziawg/awg-ipv6.js';
 import { reachOfUsers } from '../users/user-reach.js';
-import { chainHashOf } from '../cascades/chain-restart.js';
+import { chainHashesOf } from '../cascades/chain-restart.js';
 import { getCascadeFragmentsForNode, getChainForNode, giveCascadeLegsReality } from '../cascades/cascade.service.js';
 import { resolvePolicyForNode } from '../node-policies/node-policies.service.js';
 import { cascadeXrayDrawingOf, type CascadeXrayDrawing } from '../cascades/cascade.config.js';
@@ -735,7 +735,7 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
            */
           chainSentAt: req.chain ? new Date() : null,
           // 23.5: and what it was, as the agent compares it (see chainHashOf).
-          chainSentHash: chainHashOf(req.chain),
+          ...chainHashesOf(req.chain),
         },
       })
       .catch(() => null);
@@ -800,7 +800,7 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
            * stamp as it was.
            */
           ...(err instanceof NodeRequestError && err.status === 500 && err.body?.error === 'ADAPTER_FAILED'
-            ? { chainSentAt: sentChain ? new Date() : null, chainSentHash: sentChain ? chainHashOf(built?.chain) : null }
+            ? { chainSentAt: sentChain ? new Date() : null, ...(sentChain ? chainHashesOf(built?.chain) : { chainSentHash: null, chainSentRestartHash: null }) }
             : {}),
         },
       })

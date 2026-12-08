@@ -62,7 +62,18 @@ import {
   updateRecipeSource,
   deleteRecipeSource,
 } from '@/lib/domain/recipes';
-import type { RecipeSource } from '@iceslab/shared';
+import {
+  CHAIN_PROBE_INTERVAL_MAX_SEC,
+  CHAIN_PROBE_INTERVAL_MIN_SEC,
+  CHAIN_PROBE_INTERVAL_PATTERN,
+  CHAIN_ROLLBACK_SEC_MAX,
+  CHAIN_ROLLBACK_SEC_MIN,
+  LINK_RETURN_BACKOFF_MAX_MAX,
+  LINK_RETURN_PROBES_MAX,
+  chainProbeIntervalSeconds,
+  linkReturnAfterTooShort,
+  type RecipeSource,
+} from '@iceslab/shared';
 import { AMBER, CARD, CYAN, DIM, EDGE, FAINT, HAIRLINE, MIST, MOSS, RED, SNOW, VIOLET, WELL } from '@/lib/ui/tokens';
 
 /**
@@ -1650,6 +1661,12 @@ function GeoCategorySourceField() {
   );
 }
 
+/** 24.3: the minimum return time out of a 400 LINK_RETURN_TOO_SHORT, or null for any other error. */
+function linkReturnTooShortOf(err: unknown): number | null {
+  const data = (err as { response?: { data?: { error?: string; minReturnAfterSec?: number } } })?.response?.data;
+  return data?.error === 'LINK_RETURN_TOO_SHORT' && typeof data.minReturnAfterSec === 'number' ? data.minReturnAfterSec : null;
+}
+
 /**
  * 23.3: how the chain's groups probe and choose. Three optional values; empty
  * is the built-in one. They reach a node with its next chain push.
@@ -1659,13 +1676,33 @@ function ChainProbeFields() {
   const qc = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
   const data = settingsQuery.data;
-  const [draft, setDraft] = useState<{ interval?: string; tolerance?: string; backup?: string; back?: string }>({});
+  const [draft, setDraft] = useState<{ interval?: string; tolerance?: string; backup?: string; back?: string; probes?: string; backoff?: string; rollback?: string }>({});
   const interval = draft.interval ?? data?.chainProbeInterval ?? '';
   const tolerance = draft.tolerance ?? (data?.chainProbeTolerance ?? '').toString();
   const backup = draft.backup ?? (data?.chainBackupTolerance ?? '').toString();
   const back = draft.back ?? (data?.linkReturnAfter ?? '').toString();
+  const probes = draft.probes ?? (data?.linkReturnProbes ?? '').toString();
+  const backoff = draft.backoff ?? (data?.linkReturnBackoffMax ?? '').toString();
+  const rollback = draft.rollback ?? (data?.chainRollbackSec ?? '').toString();
   const ms = (v: string): number | null => (v.trim() === '' ? null : Number(v));
+  const within = (v: string, lo: number, hi: number) => v.trim() === '' || (/^\d{1,3}$/.test(v.trim()) && Number(v) >= lo && Number(v) <= hi);
+  const badProbes = !within(probes, 1, LINK_RETURN_PROBES_MAX);
+  const badBackoff = !within(backoff, 1, LINK_RETURN_BACKOFF_MAX_MAX);
+  const badRollback = !within(rollback, CHAIN_ROLLBACK_SEC_MIN, CHAIN_ROLLBACK_SEC_MAX);
   const badBack = back.trim() !== '' && !(/^\d{1,5}$/.test(back.trim()) && Number(back) >= 1 && Number(back) <= 86400);
+  const intervalTrim = interval.trim();
+  const badInterval =
+    intervalTrim !== '' &&
+    !(
+      CHAIN_PROBE_INTERVAL_PATTERN.test(intervalTrim) &&
+      chainProbeIntervalSeconds(intervalTrim) >= CHAIN_PROBE_INTERVAL_MIN_SEC &&
+      chainProbeIntervalSeconds(intervalTrim) <= CHAIN_PROBE_INTERVAL_MAX_SEC
+    );
+  // 24.3: the return time is at least twice the interval, on what the form holds now.
+  const tooShort =
+    badInterval || badBack || (back.trim() !== '' && !/^\d{1,5}$/.test(back.trim()))
+      ? null
+      : linkReturnAfterTooShort(intervalTrim === '' ? null : intervalTrim, ms(back));
   const bad = [tolerance, backup].some((v) => v.trim() !== '' && !/^\d{1,4}$/.test(v.trim()));
   const save = useMutation({
     // `confirmed`: the operator agreed to the chain restart the save causes (23.5).
@@ -1675,6 +1712,9 @@ function ChainProbeFields() {
         chainProbeTolerance: ms(tolerance),
         chainBackupTolerance: ms(backup),
         linkReturnAfter: ms(back),
+        linkReturnProbes: ms(probes),
+        linkReturnBackoffMax: ms(backoff),
+        chainRollbackSec: ms(rollback),
         confirmChainRestart: confirmed === true,
       }),
     onSuccess: () => {
@@ -1698,7 +1738,12 @@ function ChainProbeFields() {
         });
         return;
       }
-      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) });
+      const tooShortMin = linkReturnTooShortOf(err);
+      notifications.show({
+        color: 'red',
+        title: t('settingsNotify.saveErrorTitle'),
+        message: tooShortMin !== null ? t('settings.chainProbe.returnTooShort', { min: tooShortMin }) : apiErrorMessage(err),
+      });
     },
   });
   return (
@@ -1709,6 +1754,7 @@ function ChainProbeFields() {
         placeholder="1m"
         value={interval}
         disabled={!data}
+        error={badInterval ? t('settings.chainProbe.badInterval') : undefined}
         onChange={(e) => setDraft({ ...draft, interval: e.currentTarget.value })}
       />
       <TextInput
@@ -1732,11 +1778,36 @@ function ChainProbeFields() {
         placeholder="180"
         value={back}
         disabled={!data}
-        error={badBack ? t('settings.chainProbe.badReturn') : undefined}
+        description={t('settings.chainProbe.returnRule')}
+        error={badBack ? t('settings.chainProbe.badReturn') : tooShort !== null ? t('settings.chainProbe.returnTooShort', { min: tooShort }) : undefined}
         onChange={(e) => setDraft({ ...draft, back: e.currentTarget.value })}
       />
+      <TextInput
+        label={t('settings.chainProbe.returnProbes')}
+        placeholder="3"
+        value={probes}
+        disabled={!data}
+        error={badProbes ? t('settings.chainProbe.badProbes', { max: LINK_RETURN_PROBES_MAX }) : undefined}
+        onChange={(e) => setDraft({ ...draft, probes: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.chainProbe.returnBackoff')}
+        placeholder="4"
+        value={backoff}
+        disabled={!data}
+        error={badBackoff ? t('settings.chainProbe.badBackoff', { max: LINK_RETURN_BACKOFF_MAX_MAX }) : undefined}
+        onChange={(e) => setDraft({ ...draft, backoff: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.chainProbe.rollback')}
+        placeholder="15"
+        value={rollback}
+        disabled={!data}
+        error={badRollback ? t('settings.chainProbe.badRollback', { min: CHAIN_ROLLBACK_SEC_MIN, max: CHAIN_ROLLBACK_SEC_MAX }) : undefined}
+        onChange={(e) => setDraft({ ...draft, rollback: e.currentTarget.value })}
+      />
       <Box>
-        <Action icon="tick" disabled={!data || bad || badBack || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(false)}>
+        <Action icon="tick" disabled={!data || bad || badBack || badInterval || badProbes || badBackoff || badRollback || tooShort !== null || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(false)}>
           {t('common.save')}
         </Action>
       </Box>

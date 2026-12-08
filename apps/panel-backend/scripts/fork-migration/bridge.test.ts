@@ -156,9 +156,9 @@ describe('the move of the filled installation', () => {
 
   const target = (): string => withDatabase(URL, state.target!);
 
-  it('applies 48 + 11 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
+  it('applies 48 + 12 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
     const steps = Object.fromEntries(state.report!.report.steps.map((s) => [s.step, s]));
-    expect(steps['migrate-deploy']!.summary).toBe('59 migrations applied (expected 59)');
+    expect(steps['migrate-deploy']!.summary).toBe('60 migrations applied (expected 60)');
     expect(steps['journal']!.details).toMatchObject({ analogs: Object.keys(ANALOGS), removed: OLD_ONLY_MIGRATIONS });
     const names = (await q<{ migration_name: string }>(target(), `SELECT migration_name FROM _prisma_migrations ORDER BY migration_name`)).map((r) => r.migration_name);
     expect(names).toEqual(omegaMigrationNames());

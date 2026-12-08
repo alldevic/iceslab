@@ -39,6 +39,39 @@ export const CHAIN_TOLERANCE_MAX_MS = 5000;
 /** 23.8: seconds a primary link must be healthy in a row before the agent returns the group to it (`linkReturnAfter`). */
 export const LINK_RETURN_AFTER_DEFAULT = 180;
 export const LINK_RETURN_AFTER_MAX = 86400;
+/** 24.3: how many probes in a row the agent counts toward the return (`linkReturnProbes`, 1..20, 3 when unset), and the cap of its back-off, in intervals (`linkReturnBackoffMax`, 1..16, 4). */
+export const LINK_RETURN_PROBES_DEFAULT = 3;
+export const LINK_RETURN_PROBES_MAX = 20;
+export const LINK_RETURN_BACKOFF_MAX_DEFAULT = 4;
+export const LINK_RETURN_BACKOFF_MAX_MAX = 16;
+/** 24.3: seconds the agent waits for a changed chain before it rolls back (`chainRollbackSec`, 5..120, the agent caps it as its Apply blocks the push while it verifies; unset: not sent, the agent takes 15). */
+export const CHAIN_ROLLBACK_SEC_MIN = 5;
+export const CHAIN_ROLLBACK_SEC_MAX = 120;
+export const CHAIN_ROLLBACK_SEC_AGENT_DEFAULT = 15;
+/** 24.3: the probe interval is 5 s .. 1 h, and the return time at least twice of it. */
+export const CHAIN_PROBE_INTERVAL_MIN_SEC = 5;
+export const CHAIN_PROBE_INTERVAL_MAX_SEC = 3600;
+export const CHAIN_PROBE_INTERVAL_DEFAULT_SEC = 60;
+/** 24.3: the feature an agent reports in /healthz `features` when it applies `failover` and `rollbackSec` without restarting sing-box. */
+export const AGENT_FEATURE_CHAIN_FAILOVER_2 = 'chain-failover-2';
+
+/** 24.3: a probe interval (`30s`, `1m`, `2h`) in seconds; NaN when it is not one. */
+export function chainProbeIntervalSeconds(interval: string): number {
+  const m = /^([1-9]\d{0,3})([smh])$/.exec(interval);
+  if (!m) return Number.NaN;
+  return Number(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1);
+}
+
+/**
+ * 24.3: `linkReturnAfter >= 2 x chainProbeInterval`, on the EFFECTIVE values (null/undefined = the default).
+ * Returns the smallest return time the interval allows when the pair breaks the rule, otherwise null.
+ */
+export function linkReturnAfterTooShort(interval: string | null | undefined, returnAfterSec: number | null | undefined): number | null {
+  const sec = interval ? chainProbeIntervalSeconds(interval) : CHAIN_PROBE_INTERVAL_DEFAULT_SEC;
+  const every = Number.isFinite(sec) ? sec : CHAIN_PROBE_INTERVAL_DEFAULT_SEC;
+  const back = returnAfterSec ?? LINK_RETURN_AFTER_DEFAULT;
+  return back < 2 * every ? 2 * every : null;
+}
 /** 23.8: how long a probe of a member may take, ms, before the agent counts it failed. */
 export const CHAIN_FAILOVER_PROBE_TIMEOUT_MS = 5000;
 

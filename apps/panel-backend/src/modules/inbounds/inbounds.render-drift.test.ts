@@ -196,6 +196,25 @@ describe('the check', () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it('24.3: a matching fingerprint stamps the chain hashes of a node that has none or another form; no chain, no stamp', async () => {
+    const { ru } = await stand();
+    vi.spyOn(NodeTransport.prototype, 'applyInbounds').mockResolvedValue({ applied: 1, skipped: 0 } as never);
+    for (const { id } of await prisma.node.findMany({ select: { id: true } })) await applyInboundsForNode(id);
+    const held = () => prisma.node.findUniqueOrThrow({ where: { id: ru }, select: { chainSentHash: true, chainSentRestartHash: true } });
+    const right = await held();
+    // The cascade's entry has a chain block, so the push stamped both forms.
+    expect(right.chainSentHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(right.chainSentRestartHash).toMatch(/^[0-9a-f]{64}$/);
+    await prisma.node.update({ where: { id: ru }, data: { chainSentHash: null, chainSentRestartHash: null } });
+    const push = vi.fn(async () => {});
+    expect(await run(push)).toBe(0);
+    expect(await held()).toEqual(right);
+    await prisma.node.update({ where: { id: ru }, data: { chainSentHash: 'f'.repeat(64) } });
+    expect(await run(push)).toBe(0);
+    expect(await held()).toEqual(right);
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it('a drawing changed without an event (a rule edited in the database) is pushed', async () => {
     const { ru } = await stand();
     vi.spyOn(NodeTransport.prototype, 'applyInbounds').mockResolvedValue({ applied: 1, skipped: 0 } as never);

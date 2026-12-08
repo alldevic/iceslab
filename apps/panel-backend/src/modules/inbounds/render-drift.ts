@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ApplyInboundsRequest } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
+import { chainHashesOf } from '../cascades/chain-restart.js';
 import { redis } from '../../lib/infra/redis.js';
 import { getLogger } from '../../lib/infra/logger.js';
 
@@ -53,6 +54,20 @@ export async function recordPushed(nodeId: string, req: ApplyInboundsRequest): P
 }
 
 /**
+ * 24.3: the drawing is what the node was last sent, so the chain block drawn
+ * now is the one it holds: a node whose fingerprints are empty (a push from
+ * before the columns) or of another form is stamped with them, or the restart
+ * forecast would compare a settings change with a render, not with the node.
+ */
+async function stampChainHashes(nodeId: string, req: ApplyInboundsRequest): Promise<void> {
+  if (!req.chain) return;
+  const want = chainHashesOf(req.chain);
+  const row = await prisma.node.findUnique({ where: { id: nodeId }, select: { chainSentHash: true, chainSentRestartHash: true } });
+  if (!row || (row.chainSentHash === want.chainSentHash && row.chainSentRestartHash === want.chainSentRestartHash)) return;
+  await prisma.node.update({ where: { id: nodeId }, data: want });
+}
+
+/**
  * Queue a push for each node whose drawing is not what it was last sent.
  *
  * Online and degraded nodes only, and only those not already behind their
@@ -75,7 +90,10 @@ export async function checkRenderDrift(
       if (!req) continue;
       const now = requestFingerprint(req);
       const sent = await redis.get(keyOf(n.id));
-      if (sent === now) continue;
+      if (sent === now) {
+        await stampChainHashes(n.id, req);
+        continue;
+      }
       getLogger().info(
         { node: n.name, recorded: sent !== null },
         '[inbound-sync] the drawing differs from the last push: queued',

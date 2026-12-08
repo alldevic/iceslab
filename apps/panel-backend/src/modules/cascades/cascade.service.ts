@@ -22,7 +22,7 @@ import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
-import { assertChainUnchanged, chainBaseline, chainRestartNodesOf, type ChainRestartNode } from './chain-restart.js';
+import { assertChainUnchanged, chainBaseline, chainRestartNodesOf, type ChainForecast } from './chain-restart.js';
 import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
 import { xrayGeoEntry } from '../geo-sets/geo-refs.js';
 import { chainNodePolicyOf, chainPoliciesOf } from './chain-policy.js';
@@ -3149,11 +3149,14 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
 /**
  * 23.5: the nodes whose chain the panel settings `chainProbe*` / `chainBackupTolerance`
  * would restart if `entries` were saved: what the nodes hold now against the chain
- * drawn with the new values, on a write that is rolled back.
+ * drawn with the new values, on a write that is rolled back. `restart` is what the 409
+ * names (24.3: for a node with `chain-failover-2` a change of `failover`/`rollbackSec`
+ * alone is no restart); `changed` is every node whose block differs, which a save sends
+ * at once.
  */
-export async function chainRestartBySettings(entries: [string, unknown][]): Promise<ChainRestartNode[]> {
+export async function chainRestartBySettings(entries: [string, unknown][]): Promise<ChainForecast> {
   const nodes = await prisma.node.findMany({ where: { chainSentAt: { not: null } }, select: { id: true } });
-  if (nodes.length === 0) return [];
+  if (nodes.length === 0) return { restart: [], changed: [] };
   const baseline = await chainBaseline(getChainForNode, nodes.map((n) => n.id));
   return chainRestartNodesOf(getChainForNode, baseline, async (tx) => {
     for (const [key, value] of entries) {
@@ -3326,6 +3329,8 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
         probeUrl: CHAIN_PROBE_URL,
         probeIntervalSec: probeIntervalSeconds(probe?.interval ?? CHAIN_PROBE_INTERVAL),
         probeTimeoutMs: CHAIN_FAILOVER_PROBE_TIMEOUT_MS,
+        ...(probe?.returnProbes !== undefined ? { returnProbes: probe.returnProbes } : {}),
+        ...(probe?.returnBackoffMax !== undefined ? { returnBackoffMax: probe.returnBackoffMax } : {}),
       }
     : undefined;
   // One listener per way out this node offers its user core. Only an entry has
@@ -3352,6 +3357,7 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
     ...(tunnels.length > 0 ? { tunnels } : {}),
     ...(linkIngress.length > 0 ? { linkIngress } : {}),
     ...(failover ? { failover } : {}),
+    ...(probe?.rollbackSec !== undefined ? { rollbackSec: probe.rollbackSec } : {}),
   };
 }
 

@@ -78,6 +78,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       certNotAfter: true,
       certFromHandshake: true,
       policyDrawn: true,
+      agentFeatures: true,
     },
   });
 
@@ -194,6 +195,9 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       // The geo directory, same rule: undefined keeps what is stored. Compared
       // without its stamp, so an unchanged directory is not a write a tick;
       // `observedAt` is therefore when this content was first seen.
+      // 24.3: the features the agent reports, kept as sent (same rule: undefined keeps).
+      const featuresChanged =
+        result.features !== undefined && result.features.join('\n') !== node.agentFeatures.join('\n');
       const storedGeo = (node.geo as NodeGeoFact | null) ?? null;
       const geoChanged =
         result.geo !== undefined &&
@@ -225,6 +229,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
         coresChanged ||
         chainChanged ||
         geoChanged ||
+        featuresChanged ||
         intended
       ) {
         await prisma.node.update({
@@ -253,6 +258,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
               ? { coreRestarts: result.coreRestarts as unknown as Prisma.InputJsonValue }
               : {}),
             ...(coresChanged ? { cores: result.cores as unknown as Prisma.InputJsonValue } : {}),
+            ...(featuresChanged ? { agentFeatures: result.features } : {}),
             ...(singboxPinMoved ? { linkChangedAt: new Date() } : {}),
             ...(chainChanged
               ? {
@@ -421,6 +427,8 @@ interface PollResult {
   // node-level policy and resolver. Undefined = the node was unreachable, keep
   // what is stored.
   cores?: NodeCores;
+  /** 24.3: the agent's `features`; [] for one that reports none, undefined when unreachable (keep the stored). */
+  features?: string[];
 }
 
 /**
@@ -725,6 +733,7 @@ async function checkOne(node: {
       // an unreachable node returns from the catch below.
       chain: res.chain ?? null,
       geo: res.geo ?? null,
+      features: res.features ?? [],
       declaredEngines: res.declaredEngines,
       ...(await certEndOf(transport, node, res.certNotAfter)),
       ...(res.policy ? { policyDrawn: res.policy } : {}),

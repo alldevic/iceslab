@@ -59,6 +59,10 @@ export interface ChainProbe {
   backupToleranceMs?: number;
   /** 23.8: seconds the primary must be healthy before the agent returns a group to it (`linkReturnAfter`). */
   returnAfterSec?: number;
+  /** 24.3: set only when the operator set them (`linkReturnProbes`, `linkReturnBackoffMax`, `chainRollbackSec`). */
+  returnProbes?: number;
+  returnBackoffMax?: number;
+  rollbackSec?: number;
 }
 
 /** 23.8: a probe interval (`30s`, `1m`, `2h`) in seconds. */

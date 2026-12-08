@@ -143,6 +143,13 @@ model Node {
   // agent compares it in), so a save can tell whether it would restart the chain.
   // NULL = no block sent yet (or a node from before the column).
   chainSentHash         String?   @map("chain_sent_hash") @db.VarChar(64)
+  // 24.3: the same block without what an agent with `chain-failover-2` applies
+  // in place (`failover`, `rollbackSec`): what decides a restart for such a node.
+  // NULL = not stamped yet; a save then falls back to the whole-block hash.
+  chainSentRestartHash  String?   @map("chain_sent_restart_hash") @db.VarChar(64)
+  // 24.3: the `features` of the agent's last /healthz ({} = an agent that
+  // reports none). Read by the chain-restart forecast.
+  agentFeatures         String[]  @default([]) @map("agent_features")
   // Phase 9.2: the geo directory as the agent's healthcheck reported it,
   // NodeGeoFact in shared. NULL = the node has not said (an agent older than
   // geo, or not polled yet).
