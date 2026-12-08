@@ -69,6 +69,53 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: agent rollback and upgrade, after the review of m25 (milestones 26.1–26.4)
+
+Updating the panel from `51fc3d9c` (the production version) changes nothing on
+the nodes: no migrations in this stage, the chain of a cascade without a backup
+renders as on `51fc3d9c`. The first agent `--upgrade` from `51fc3d9c` restarts the
+node's client cores and, once, the chain (it ran in the old agent's cgroup); the
+chain config file stays byte for byte the same.
+
+- **`--upgrade` waits for the agent's restore** (26.1, 26.2): the new agent writes
+  `/run/iceslab-node/restore.json` when it has restored its cores from the store;
+  the installer waits for it up to `UPGRADE_VERIFY_SEC` (120 s), then watches the
+  unit for `UPGRADE_WATCH_SEC` (30 s). A core that was up before and did not come
+  back rolls the upgrade back; on the first upgrade from an agent that writes no
+  marker (`51fc3d9c`) such cores are only named in a warning.
+- **The automatic rollback of `--upgrade` stops the chain's scope** when it puts
+  back an agent that does not know it (before 23.6, such as `51fc3d9c`): one chain
+  process afterwards, not two on the same ports.
+- **logrotate on Debian** (26.2): `logrotate.service` runs with `ProtectSystem=full`;
+  the installer adds a drop-in (`ReadWritePaths=-/etc/iceslab-node/chain`) so the
+  chain's log rotates instead of failing the service every day. A machine without
+  the logrotate package (the Debian 13 cloud image) has only the agent's own cut
+  of `chain.log` above 64 MiB.
+- **Chain rollback after an agent restart** (26.1, 26.3): the agent reports its
+  rollback in `/healthz` right after a restart, keeps up to 8 refused blocks, and
+  `POST /chain/retry` lifts a refusal; the panel keeps the rollback on the node
+  card until a new block is sent, announces it once, and offers «Повторить конфиг
+  цепочки» on the node page. The 409 question promises a rollback only for agents
+  that have one; the panel waits for a push with a chain at least the rollback
+  window plus 60 s.
+- **A restarted agent re-probes an unconfirmed primary after 8 s** (26.1), not 2 s,
+  so a CPU spike while the cores restart does not move the group to the backup.
+- **Smaller:** the dry run's awg query runs in order inside the transaction; the
+  panel's Telegram bot warns on any refused `getUpdates` (401 included) and waits
+  at most 2 minutes after a 409; `deploy-backend.sh` builds with `ICESLAB_COMMIT`
+  on the first run from an old checkout.
+- **Stand (26.4, two VMs, production shape, from `51fc3d9c`, a client curling
+  through the entry every 0.2 s):** panel update: chain untouched (sha, pid, start,
+  cgroup; link rows the same), 0 client failures in 830. A first `--upgrade` of the
+  exit to an agent that dies 5 s after start: rolled back to `51fc3d9c`, one chain
+  process, no scope left, 3 failed requests (longest 2.2 s). The real upgrade: the
+  marker 1.2 s (exit) and 5.4 s (entry) after the restart; client 1 of 313 failed
+  on the exit (1.2 s), 9 of 336 on the entry (1.6 s); one scope and one chain
+  process on each node; config file sha unchanged. A held backup port: rollback,
+  the card keeps it across an agent restart, one alert; after the port was freed,
+  «Повторить» applied the block. logrotate with the drop-in: rotated, service ok
+  (without it: failed).
+
 ### Fixed: after the review of m24 and of the move from 51fc3d9c (milestones 25.1–25.7)
 
 What changes on the nodes. **Updating the panel** sends nothing new: the chain
