@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseCommand, formatStatusMessage, formatUserMessage } from './telegram-bot.js';
 
 describe('parseCommand', () => {
@@ -74,5 +74,75 @@ describe('formatUserMessage', () => {
       onlineAt: null,
     });
     expect(msg).toContain('a\\_b\\*c');
+  });
+});
+
+describe('startTelegramBot getUpdates refusals', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+    vi.doUnmock('../../config.js');
+  });
+
+  async function boot(responses: Array<Record<string, unknown>>) {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const warn = vi.fn();
+    vi.doMock('../../config.js', () => ({
+      config: { TELEGRAM_BOT_TOKEN: 't', TELEGRAM_CHAT_ID: '1' },
+    }));
+    vi.doMock('../infra/logger.js', () => ({ getLogger: () => ({ info: vi.fn(), warn }) }));
+    vi.doMock('../../prisma.js', () => ({ prisma: {} }));
+    vi.doMock('../../modules/dashboard/dashboard.service.js', () => ({ getOverview: vi.fn() }));
+    let i = 0;
+    const fetchMock = vi.fn(async () => {
+      // past the script: a real long poll that never answers
+      if (i >= responses.length) return new Promise<Response>(() => {});
+      const body = responses[i++]!;
+      return { status: Number(body.error_code ?? 200), json: async () => body } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const mod = await import('./telegram-bot.js');
+    return { stop: mod.startTelegramBot(), fetchMock, warn };
+  }
+
+  const conflict = { ok: false, error_code: 409, description: 'Conflict: webhook is active' };
+
+  it('409 pauses with growing backoff (no hot loop) and warns once', async () => {
+    const { stop, fetchMock, warn } = await boot(Array(100).fill(conflict));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200); // 5 s
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(9_800);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(200); // +10 s
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('409 warning repeats no more than once an hour; backoff caps at 10 min', async () => {
+    const { stop, fetchMock, warn } = await boot(Array(100).fill(conflict));
+    await vi.advanceTimersByTimeAsync(59 * 60_000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.length).toBeLessThan(20);
+    stop();
+  });
+
+  it('429 waits retry_after', async () => {
+    const { stop, fetchMock } = await boot([
+      { ok: false, error_code: 429, parameters: { retry_after: 42 } },
+    ]);
+    await vi.advanceTimersByTimeAsync(41_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    stop();
   });
 });

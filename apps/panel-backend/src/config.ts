@@ -391,7 +391,9 @@ export const ConfigSchema = z.object({
   //   - node self-destruct trigger
   //   - node bootstrap token issued
   // Optional, when either is unset, calls to `notifyTelegram` are no-ops.
-  // Get a bot token from @BotFather; chat_id from @userinfobot.
+  // Get a bot token from @BotFather (a separate bot, never the storefront's:
+  // the panel long-polls getUpdates with it); chat_id from @userinfobot (a
+  // personal chat - in a group anyone can run /status and /user).
   TELEGRAM_BOT_TOKEN: z
     .string()
     .optional()

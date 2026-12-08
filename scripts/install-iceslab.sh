@@ -744,7 +744,8 @@ LOGIN_LOCKOUT_WINDOW_MIN=10
 ACME_DEFAULT_EMAIL=${ACME_DEFAULT_EMAIL}
 
 # Telegram alerts (Tier-1). Empty = disabled, set both to enable. See
-# .env.production.example for what fires.
+# .env.production.example for what fires. Use a separate BotFather bot (not the
+# storefront bot) and a personal chat id, not a group.
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 
