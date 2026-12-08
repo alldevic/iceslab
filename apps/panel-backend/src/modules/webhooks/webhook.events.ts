@@ -52,6 +52,8 @@ export function registerWebhookEventHandlers(): void {
   // still has its exits, so the event above does not fire, but one of its ways
   // is dead (or the only one is).
   forward('cascade.link-changed');
+  // An agent gave up a new chain config and runs the previous one (25.3).
+  forward('cascade.chain-rolled-back');
   // The automatic geo rollout stopped on a version that breaks rules (22.4):
   // nobody is looking at the panel when it runs at night.
   forward('geo.autoRolloutBlocked');

@@ -11,6 +11,7 @@ import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
 import { NodeTransport, NodeRequestError } from './nodes.transport.js';
 import { pushEntriesIfExitIpv6Moved } from '../cascades/cascade.exit-ipv6-push.js';
+import { announceChainRollback } from './chain-rollback.js';
 import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, plainGroupsOf, storedChainOf } from './chain-links.js';
 import { getChainForNode } from '../cascades/cascade.service.js';
 import { intendedFromReport } from './node-intended-engines.js';
@@ -290,6 +291,8 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
           },
         });
       }
+      // 25.3: a rollback the node row did not hold yet (the push answer may have stored it already): said once.
+      if (nextChain?.rolledBack) await announceChainRollback(node, nextChain.rolledBack, storedChain?.rolledBack?.at).catch(() => null);
       // 23.4: a link went down or came back. After the write, so a handler
       // that reads the node sees the state it is told about.
       if (linkCfg.alerts && linkDerivation && linkDerivation.changes.length > 0) {

@@ -433,6 +433,9 @@ export const common = {
     linkDown: 'Link unavailable: {{tags}}',
     onBackup: 'Running on the backup link',
     onBackupSince: 'since {{when}}',
+    // 25.3: the agent gave up the new chain config and runs the previous one.
+    rolledBack: 'The new chain config did not come up, the previous one is running: {{reason}}',
+    rolledBackSince: '({{when}})',
     up: 'Chain running',
     upVersion: 'Chain running · {{version}}',
     staleUp: 'By the last report the chain was running',

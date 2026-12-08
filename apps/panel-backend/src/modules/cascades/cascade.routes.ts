@@ -107,12 +107,7 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
   if (err instanceof ChainRestartRequiredError) {
     // 409 and not 400: well-formed, and acceptable with one more field. The
     // screen lists the nodes and repeats the save with confirmChainRestart.
-    return reply.code(409).send({
-      error: err.code,
-      message: err.message,
-      nodes: err.nodes,
-      estimatedDropSeconds: err.estimatedDropSeconds,
-    });
+    return reply.code(409).send(err.toBody());
   }
   if (err instanceof svc.CascadeNameTakenError) {
     return reply.code(409).send({ error: 'CONFLICT', message: err.message });

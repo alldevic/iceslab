@@ -1,4 +1,4 @@
-import { prisma } from '../../prisma.js';
+import { prisma, insideTransactionScope } from '../../prisma.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import { notifyTelegramAsync, escapeMarkdown } from '../../lib/notify/telegram-notify.js';
 import { blindTransitSteps } from './cascade.validation.js';
@@ -145,6 +145,9 @@ export function invalidateDeadCascadeCache(): void {
 }
 
 export async function deadCascadeIds(): Promise<Set<string>> {
+  // 25.3: inside a dry run (chain-restart.ts) the answer is about uncommitted rows: it is neither taken from the
+  // shared cache, which holds the committed state, nor stored in it, where the next request would find it.
+  if (insideTransactionScope()) return deadCascadeIdsNow();
   if (deadCache && Date.now() < deadCache.expiresAt) return deadCache.ids;
   const ids = new Set((await ownershipPairs()).map((p) => p.deadId));
   deadCache = { ids, expiresAt: Date.now() + DEAD_TTL_MS };
@@ -162,6 +165,32 @@ export async function nodesOfCascades(ids: Iterable<string>): Promise<string[]> 
   if (list.length === 0) return [];
   const rows = await prisma.cascade.findMany({ where: { id: { in: list } }, select: memberSelect });
   return [...new Set(rows.flatMap((r) => [...membersOf(r)]))];
+}
+
+/**
+ * 25.3: the nodes of the OTHER enabled cascades a save can move: the cascades that share a node with `seed`,
+ * and, as an owner that dies frees its nodes for the next, the ones sharing with those, until no more join.
+ * A cascade's "dead" (deadCascadeIds) changes only through shared nodes, so this holds every node whose
+ * chain a save can start or stop without naming it. `excludeId`: the cascade being saved.
+ */
+export async function nodesOfOverlappingCascades(seed: Iterable<string>, excludeId: string | null): Promise<string[]> {
+  const rows = await prisma.cascade.findMany({
+    where: { enabled: true, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    select: memberSelect,
+  });
+  const members = rows.map((r) => membersOf(r));
+  const reach = new Set(seed);
+  const joined = new Set<number>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    members.forEach((m, i) => {
+      if (joined.has(i) || ![...m].some((n) => reach.has(n))) return;
+      joined.add(i);
+      for (const n of m) reach.add(n);
+      grew = true;
+    });
+  }
+  return [...new Set([...joined].flatMap((i) => [...members[i]!]))];
 }
 
 /** Every node stored in more than one enabled cascade, by the ownership order. */

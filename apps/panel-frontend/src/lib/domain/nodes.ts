@@ -230,6 +230,8 @@ export interface Node {
     running: boolean;
     version?: string;
     error?: string;
+    /** 25.3: агент отказался от нового конфига цепи и держит прежний: почему и когда (ISO). */
+    rolledBack?: { reason: string; at: string };
     /** 23.4: состояние линков цепи, см. `lib/domain/chainLinks.ts`. */
     linkStates?: {
       tag: string;

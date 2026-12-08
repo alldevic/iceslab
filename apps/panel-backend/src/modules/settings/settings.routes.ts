@@ -255,10 +255,9 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
           ),
         );
         const probeEntries = probeSent.filter(([k, v]) => (was.get(k) ?? stableJson(null)) !== stableJson(v));
-        const forecast = probeEntries.length > 0 ? await chainRestartBySettings(probeEntries) : { restart: [], changed: [] };
+        const forecast = probeEntries.length > 0 ? await chainRestartBySettings(probeEntries) : { restart: [], changed: [], rollbackWindowSeconds: 0 };
         if (forecast.restart.length > 0 && input.confirmChainRestart === false) {
-          const err = new ChainRestartRequiredError(forecast.restart);
-          return reply.code(409).send({ error: err.code, message: err.message, nodes: err.nodes, estimatedDropSeconds: err.estimatedDropSeconds });
+          return reply.code(409).send(new ChainRestartRequiredError(forecast.restart, forecast.rollbackWindowSeconds).toBody());
         }
         chainPush = forecast.changed.map((n) => n.id);
       }

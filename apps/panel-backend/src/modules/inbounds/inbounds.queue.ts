@@ -20,6 +20,7 @@ import { wgCredentialsOf } from '../amneziawg/awg-addresses.js';
 import { tunnelAddressing, tunnelIpv6OfNode, type TunnelInterface, type TunnelIpv6 } from '../amneziawg/awg-ipv6.js';
 import { reachOfUsers } from '../users/user-reach.js';
 import { chainHashesOf } from '../cascades/chain-restart.js';
+import { recordPushedRollback, rollbackOf } from '../nodes/chain-rollback.js';
 import { getCascadeFragmentsForNode, getChainForNode, giveCascadeLegsReality } from '../cascades/cascade.service.js';
 import { resolvePolicyForNode } from '../node-policies/node-policies.service.js';
 import { cascadeXrayDrawingOf, type CascadeXrayDrawing } from '../cascades/cascade.config.js';
@@ -67,6 +68,11 @@ const QUEUE_NAME = 'inbound-sync';
  * attempts, and the revision moved meanwhile, it is queued again from the
  * worker's event, where the old job no longer holds the jobId.
  */
+/** 25.3: the 500 ADAPTER_FAILED of an agent that refused the chain block it was sent (`chainRefused`, 25.1). */
+function chainRefusedBy(err: NodeRequestError): boolean {
+  return err.status === 500 && err.body?.error === 'ADAPTER_FAILED' && err.body.chainRefused === true;
+}
+
 export async function enqueueNodePush(nodeId: string): Promise<void> {
   // The panel's clock, not the database's now(): lastInboundSyncAt beside it
   // is stamped by the panel too, and the node card puts the two side by side.
@@ -800,7 +806,17 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
            * stamp as it was.
            */
           ...(err instanceof NodeRequestError && err.status === 500 && err.body?.error === 'ADAPTER_FAILED'
-            ? { chainSentAt: sentChain ? new Date() : null, ...(sentChain ? chainHashesOf(built?.chain) : { chainSentHash: null, chainSentRestartHash: null }) }
+            ? {
+                chainSentAt: sentChain ? new Date() : null,
+                // 25.3: a block the agent REFUSED (`chainRefused`, an agent from 25.1) is not the one in
+                // force: what ran before still runs, and its hashes stay, so the forecast of the next save
+                // is made against what is really there. An agent without the field: as before.
+                ...(chainRefusedBy(err)
+                  ? {}
+                  : sentChain
+                    ? chainHashesOf(built?.chain)
+                    : { chainSentHash: null, chainSentRestartHash: null }),
+              }
             : {}),
         },
       })
@@ -816,6 +832,9 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
      * is not marked applied, and BullMQ's retry pushes again.
      */
     if (err instanceof NodeRequestError && err.status === 500 && err.body?.error === 'ADAPTER_FAILED') {
+      // 25.3: the agent put the previous chain back: keep that on the node and say it, once.
+      const rolledBack = chainRefusedBy(err) ? rollbackOf(err.body?.chainRolledBack) : undefined;
+      if (rolledBack) await recordPushedRollback(node, rolledBack).catch(() => null);
       partial = err;
     } else {
       throw err;

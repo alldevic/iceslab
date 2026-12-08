@@ -63,6 +63,12 @@ export function ChainStatusLine({ facts, compact = false }: { facts: ChainFacts;
     return <Dot color={RED} text={t('chain.linkDown', { tags: facts.downLinks.join(', ') })} compact={compact} />;
   }
 
+  // 25.3: новый конфиг цепочки не поднялся, агент вернул прежний (он и работает): это не «работает», а «работает не то».
+  if (facts.rolledBack) {
+    const when = relativeTime(facts.rolledBack.at, t).text;
+    return <Dot color={AMBER} text={`${t('chain.rolledBack', { reason: facts.rolledBack.reason })} ${t('chain.rolledBackSince', { when })}`} compact={compact} />;
+  }
+
   // 23.8: линки живы, но группа ушла с основного: трафик несёт резерв.
   if (facts.onBackup) {
     const when = facts.onBackup.switchedAt ? relativeTime(facts.onBackup.switchedAt, t).text : null;

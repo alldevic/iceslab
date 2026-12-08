@@ -77,3 +77,16 @@ describe('chainFacts', () => {
     expect(f).toEqual({ state: 'up', sentAt: SENT, version: null });
   });
 });
+
+describe('chainFacts: a rolled-back config (25.3)', () => {
+  const base = { chainSentAt: '2026-12-08T10:00:00Z', status: 'online' as const };
+  it('carries the rollback of a running chain', () => {
+    const f = chainFacts({ ...base, chainStatus: { running: true, rolledBack: { reason: 'r', at: '2026-12-08T10:01:00Z' } } });
+    expect(f).toMatchObject({ state: 'up', rolledBack: { reason: 'r', at: '2026-12-08T10:01:00Z' } });
+  });
+  it('has none without it, and ignores a malformed one', () => {
+    expect(chainFacts({ ...base, chainStatus: { running: true } })).not.toHaveProperty('rolledBack');
+    expect(chainFacts({ ...base, chainStatus: { running: true, rolledBack: { reason: 1, at: 2 } as never } })).not.toHaveProperty('rolledBack');
+  });
+});
+

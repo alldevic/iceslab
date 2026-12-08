@@ -19,6 +19,7 @@ import {
 import { useDisclosure } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { refusedChainRestart } from '@/lib/domain/cascades';
+import { ChainRestartQuestion } from '@/ui/ChainRestartQuestion';
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -1727,11 +1728,7 @@ function ChainProbeFields() {
       if (restart) {
         modals.openConfirmModal({
           title: t('cascadeEdit.chainRestartTitle'),
-          children: (
-            <Text size="sm">
-              {t('cascadeEdit.chainRestartBody', { nodes: restart.nodes.map((n) => n.name).join(', '), seconds: restart.seconds })}
-            </Text>
-          ),
+          children: <ChainRestartQuestion asked={restart} />,
           labels: { confirm: t('cascadeEdit.chainRestartConfirm'), cancel: t('common.cancel') },
           confirmProps: { color: 'red' },
           onConfirm: () => save.mutate(true),

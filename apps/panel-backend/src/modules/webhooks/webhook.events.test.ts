@@ -60,6 +60,7 @@ const FORWARDED = [
   'node.deleted',
   'cascade.exits-changed',
   'cascade.link-changed',
+  'cascade.chain-rolled-back',
   'geo.autoRolloutBlocked',
   'profile.created',
   'profile.updated',

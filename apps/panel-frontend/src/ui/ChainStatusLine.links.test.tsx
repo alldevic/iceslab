@@ -34,3 +34,22 @@ describe('ChainStatusLine, a down link (23.4)', () => {
     expect(screen.queryByText(/backup link/i)).toBeNull();
   });
 });
+
+describe('ChainStatusLine, a rolled-back config (25.3)', () => {
+  const at = new Date(Date.now() - 5 * 60_000).toISOString();
+  it('says the new config did not come up and the previous one runs, with the reason', () => {
+    renderWithProviders(
+      <ChainStatusLine facts={{ state: 'up', sentAt: at, version: '1.13.14', rolledBack: { reason: 'bind: address already in use', at } }} />,
+    );
+    expect(screen.getByText(/did not come up, the previous one is running: bind: address already in use/)).toBeTruthy();
+    expect(screen.queryByText(/Chain running/)).toBeNull();
+  });
+  it('a down link is still the louder line', () => {
+    renderWithProviders(
+      <ChainStatusLine facts={{ state: 'up', sentAt: at, version: '1', downLinks: ['out-d1'], rolledBack: { reason: 'x', at } }} />,
+    );
+    expect(screen.getByText(/out-d1/)).toBeTruthy();
+    expect(screen.queryByText(/did not come up/)).toBeNull();
+  });
+});
+

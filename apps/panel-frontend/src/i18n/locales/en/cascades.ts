@@ -250,10 +250,14 @@ export const cascades = {
     entryNodesRow: '{{node}}: {{profiles}}',
     entryNodesConfirm: 'Take them out anyway',
     chainRestartTitle: 'Saving restarts or stops the chain',
-    chainRestartBody:
-      'Saving restarts or stops the chain on {{nodes}}: connections through it drop for about {{seconds}} seconds.',
+    // 25.3: each node is either restarted or stopped, and the two cost differently.
+    chainRestartBodyRestart:
+      'The chain restarts on {{nodes}}: connections through it drop for about {{seconds}} s. If the new config does not come up they stay down until the agent gives it up (up to {{window}} s), then the previous config returns.',
+    chainRestartBodyStop:
+      'The chain stops on {{nodes}} for good: connections through it end and nothing starts it again.',
+    chainRestartMoved: 'another cascade',
     chainRestartRow: '{{node}}',
-    chainRestartConfirm: 'Save and restart',
+    chainRestartConfirm: 'Save and apply',
     entryQuestionRepeated:
       'The server asked again a question you already agreed to. The save stopped; reload the page and check the cascade.',
     attemptApplied: 'Last attempt {{when}} · all took it',

@@ -37,6 +37,7 @@ import { chainFacts } from '@/lib/domain/chainStatus';
 import { linkCellEngines, nodeCarriesCell } from '@/lib/domain/linkCells';
 import { isRealisedLinkCell } from '@/lib/domain/engines';
 import { SyncRefusalStrip } from '@/ui/SyncRefusalStrip';
+import { ChainRestartQuestion } from '@/ui/ChainRestartQuestion';
 import { ChainStatusLine } from '@/ui/ChainStatusLine';
 import { watchCascadeProvisioning } from '@/contours/cascades/lib/cascadeProvision';
 import { cascadeStatusView, hopBroken } from '@/lib/domain/cascadeStatus';
@@ -309,11 +310,7 @@ export function CascadeEditPage() {
   function confirmChainRestart(asked: ChainRestartRefusal) {
     modals.openConfirmModal({
       title: t('cascadeEdit.chainRestartTitle'),
-      children: (
-        <Text size="sm">
-          {t('cascadeEdit.chainRestartBody', { nodes: asked.nodes.map((n) => n.name).join(', '), seconds: asked.seconds })}
-        </Text>
-      ),
+      children: <ChainRestartQuestion asked={asked} />,
       labels: { confirm: t('cascadeEdit.chainRestartConfirm'), cancel: t('common.cancel') },
       confirmProps: { color: 'red' },
       onConfirm: () => consent(CHAIN_RESTART),

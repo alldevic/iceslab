@@ -382,22 +382,40 @@ export type UpdateCascadeV4Input = Partial<CreateCascadeV4Input> & {
   confirmChainRestart?: boolean;
 };
 
-/** 23.5: 409 `CHAIN_RESTART_REQUIRED` of a cascade or a settings save: whose chain restarts. */
+/**
+ * 23.5: 409 `CHAIN_RESTART_REQUIRED` of a cascade or a settings save: whose chain restarts.
+ * 25.3: per node `restart` (a few seconds of dropped connections) or `stop` (the chain is withdrawn for good);
+ * `moved`: a node of another cascade the save moves; `rollbackSeconds`: how long a config that does not come
+ * up keeps the connections down before the agent gives it up.
+ */
+export interface ChainRestartNode {
+  id: string;
+  name: string;
+  action: 'restart' | 'stop';
+  moved?: boolean;
+}
+
 export interface ChainRestartRefusal {
-  nodes: { id: string; name: string }[];
+  nodes: ChainRestartNode[];
   seconds: number;
+  rollbackSeconds: number;
 }
 
 export function refusedChainRestart(err: unknown): ChainRestartRefusal | null {
   if (!err || typeof err !== 'object') return null;
   const res = (err as { response?: { status?: number; data?: unknown } }).response;
   if (!res || res.status !== 409) return null;
-  const data = res.data as { error?: string; nodes?: unknown; estimatedDropSeconds?: unknown } | undefined;
+  const data = res.data as { error?: string; nodes?: unknown; estimatedDropSeconds?: unknown; rollbackWindowSeconds?: unknown } | undefined;
   if (!data || data.error !== 'CHAIN_RESTART_REQUIRED' || !Array.isArray(data.nodes)) return null;
   const nodes = data.nodes
-    .filter((n): n is { id: string; name: string } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
-    .map((n) => ({ id: String(n.id), name: n.name }));
-  return { nodes, seconds: typeof data.estimatedDropSeconds === 'number' ? data.estimatedDropSeconds : 5 };
+    .filter((n): n is { id: string; name: string; action?: unknown; moved?: unknown } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
+    // A server before 25.3 names no action: a restart, as it always said.
+    .map((n) => ({ id: String(n.id), name: n.name, action: n.action === 'stop' ? ('stop' as const) : ('restart' as const), ...(n.moved === true ? { moved: true } : {}) }));
+  return {
+    nodes,
+    seconds: typeof data.estimatedDropSeconds === 'number' ? data.estimatedDropSeconds : 5,
+    rollbackSeconds: typeof data.rollbackWindowSeconds === 'number' && data.rollbackWindowSeconds > 0 ? data.rollbackWindowSeconds : 45,
+  };
 }
 
 /** The API's own sentence when it refuses a shape it cannot store. Input

@@ -1,0 +1,181 @@
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import type { ChainRollback, HealthcheckResponse, StoredChainStatus } from '@iceslab/shared';
+import { buildApp } from '../../app.js';
+import { prisma } from '../../prisma.js';
+import { closeRedis } from '../../lib/infra/redis.js';
+import { cleanDatabase } from '../../../tests/helpers/db.js';
+import { registerAndLogin } from '../../../tests/helpers/auth.js';
+import { stubNodeRoster } from '../../../tests/helpers/node-roster.js';
+import { eventBus } from '../../lib/infra/event-bus.js';
+import { notifyTelegramAsync } from '../../lib/notify/telegram-notify.js';
+import { registerCascadeEventHandlers } from '../cascades/cascade.events.js';
+import { applyInboundsForNode, inboundSyncQueue } from '../inbounds/inbounds.queue.js';
+import { chainHashOf } from '../cascades/chain-restart.js';
+import { getChainForNode } from '../cascades/cascade.service.js';
+import { NodeRequestError, NodeTransport } from './nodes.transport.js';
+import { pollNodeStatuses } from './nodes.cron.js';
+
+vi.mock('../../lib/notify/telegram-notify.js', async (orig) => ({
+  ...(await orig<typeof import('../../lib/notify/telegram-notify.js')>()),
+  notifyTelegramAsync: vi.fn(),
+}));
+
+/**
+ * 25.3: an agent that refused a chain block (500 ADAPTER_FAILED, chainRefused) and put the previous one back.
+ * The panel does not record the refused block as sent, keeps the rollback on the node (from the push answer
+ * and from /healthz), and says it once.
+ */
+let app: FastifyInstance;
+let token: string;
+const auth = () => ({ authorization: `Bearer ${token}` });
+const events: { nodeId: string; reason: string; at: string; cascades: { name: string }[] }[] = [];
+eventBus.on('cascade.chain-rolled-back', (e) => {
+  events.push(e);
+});
+const settle = () => new Promise((r) => setTimeout(r, 150));
+
+beforeEach(async () => {
+  app = await buildApp();
+  await cleanDatabase();
+  token = await registerAndLogin(app);
+  events.length = 0;
+  vi.mocked(notifyTelegramAsync).mockClear();
+  registerCascadeEventHandlers();
+  vi.spyOn(NodeTransport.prototype, 'listAssets').mockRejectedValue(new NodeRequestError('404', 404, null));
+  stubNodeRoster();
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app.close();
+});
+afterAll(async () => {
+  await inboundSyncQueue.close();
+  await prisma.$disconnect();
+  await closeRedis();
+});
+
+async function makeNode(name: string, seq: number): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/api/nodes', headers: auth(), payload: { name, address: `rb-${seq}.test`, protocol: 'xray' } });
+  expect(res.statusCode, res.body).toBe(201);
+  return JSON.parse(res.body).id as string;
+}
+
+async function setup() {
+  const [a, z] = [await makeNode('ru-01', 1), await makeNode('nl-01', 2)];
+  await prisma.node.updateMany({ data: { agentFeatures: ['chain-failover-2'] } });
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/cascades',
+    headers: auth(),
+    payload: {
+      name: 'ru-nl',
+      enabled: true,
+      positions: [{ position: 0, nodeIds: [a], entryProtocol: 'xray', linkProtocol: 'vless' }],
+      directions: [{ countryCode: 'NL', nodeIds: [z] }],
+    },
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  return { a, z, c: JSON.parse(res.body) as { id: string; directions: { id: string }[] } };
+}
+
+const hashes = async (id: string) =>
+  prisma.node.findUniqueOrThrow({ where: { id }, select: { chainSentHash: true, chainSentRestartHash: true, chainSentAt: true, chainStatus: true } });
+
+const refusal = (extra: Record<string, unknown>) =>
+  new NodeRequestError('Node returned 500: core rejected the config', 500, { error: 'ADAPTER_FAILED', message: 'core rejected the config', ...extra } as never);
+
+function pushWith(outcome: 'ok' | NodeRequestError) {
+  vi.spyOn(NodeTransport.prototype, 'applyInbounds').mockImplementation(async () => {
+    if (outcome !== 'ok') throw outcome;
+    return { ok: true, applied: 0, skipped: 0 };
+  });
+}
+
+/** The cascade is changed (a backup link is added), so the chain block that is drawn now differs from the first. */
+async function changeChain(c: { id: string; directions: { id: string }[] }, a: string, z: string) {
+  const res = await app.inject({
+    method: 'PUT',
+    url: `/api/cascades/${c.id}`,
+    headers: auth(),
+    payload: {
+      positions: [{ position: 0, nodeIds: [a], entryProtocol: 'xray', linkProtocol: 'vless', backupLinks: [{ linkProtocol: 'hy2' }] }],
+      directions: [{ id: c.directions[0]!.id, countryCode: 'NL', nodeIds: [z] }],
+    },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+}
+
+const rolled: ChainRollback = { reason: 'chain did not start in 45s: bind: address already in use', at: '2026-12-08T10:00:00Z' };
+
+describe('a chain block the agent refused (25.3)', () => {
+  it('does not record its hashes as sent, keeps the rollback on the node, says it once', async () => {
+    const { a, z, c } = await setup();
+    pushWith('ok');
+    await applyInboundsForNode(a);
+    const first = await hashes(a);
+    expect(first.chainSentHash).toBe(chainHashOf(await getChainForNode(a)));
+    await prisma.node.update({ where: { id: a }, data: { chainStatus: { running: true, version: '1.13' } } });
+
+    await changeChain(c, a, z);
+    expect(chainHashOf(await getChainForNode(a))).not.toBe(first.chainSentHash);
+    pushWith(refusal({ chainRefused: true, chainRolledBack: rolled }));
+    await expect(applyInboundsForNode(a)).rejects.toThrow();
+
+    const after = await hashes(a);
+    // What runs is the first block: its hashes stay, so the next forecast is made against it.
+    expect(after.chainSentHash).toBe(first.chainSentHash);
+    expect(after.chainSentRestartHash).toBe(first.chainSentRestartHash);
+    expect((after.chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+    await settle();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ nodeId: a, reason: rolled.reason, at: rolled.at, cascades: [{ name: 'ru-nl' }] });
+    expect(vi.mocked(notifyTelegramAsync).mock.calls.filter((x) => String(x[0]).includes('did not come up'))).toHaveLength(1);
+
+    // The retry meets the same refusal: the same rollback is not announced again.
+    await expect(applyInboundsForNode(a)).rejects.toThrow();
+    await settle();
+    expect(events).toHaveLength(1);
+  });
+
+  it('an agent without chainRefused: the hashes are recorded as before', async () => {
+    const { a, z, c } = await setup();
+    pushWith('ok');
+    await applyInboundsForNode(a);
+    await changeChain(c, a, z);
+    pushWith(refusal({}));
+    await expect(applyInboundsForNode(a)).rejects.toThrow();
+    expect((await hashes(a)).chainSentHash).toBe(chainHashOf(await getChainForNode(a)));
+    await settle();
+    expect(events).toHaveLength(0);
+  });
+
+  it('the poll of /healthz stores and announces a rollback the push answer did not carry, once', async () => {
+    const n = await prisma.node.create({
+      data: { name: 'polled', address: `rb-${randomBytes(3).toString('hex')}.example.com:1337`, heartbeatSecret: randomBytes(32), status: 'online', chainSentAt: new Date() },
+    });
+    vi.spyOn(NodeTransport.prototype, 'presentedCert').mockRejectedValue(new Error('no handshake in tests'));
+    let answer: ChainRollback | undefined = rolled;
+    vi.spyOn(NodeTransport.prototype, 'healthcheck').mockImplementation(
+      async () => ({ status: 'ok', cores: [], chain: { running: true, version: '1.13.14', reservedPorts: [], ...(answer ? { rolledBack: answer } : {}) } }) as HealthcheckResponse,
+    );
+    await pollNodeStatuses();
+    await settle();
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+    expect(events).toHaveLength(1);
+    await pollNodeStatuses();
+    await settle();
+    expect(events).toHaveLength(1);
+    // A second, later rollback is a new fact.
+    answer = { reason: 'again', at: '2026-12-08T11:00:00Z' };
+    await pollNodeStatuses();
+    await settle();
+    expect(events.map((e) => e.at)).toEqual([rolled.at, '2026-12-08T11:00:00Z']);
+    // And once a block comes up the agent drops it, so does the row.
+    answer = undefined;
+    await pollNodeStatuses();
+    await settle();
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toBeUndefined();
+  });
+});

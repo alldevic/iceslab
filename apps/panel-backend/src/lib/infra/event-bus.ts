@@ -140,6 +140,18 @@ export interface DomainEventMap {
     /** `step` (24.5): the node the link leaves and the node(s) it leads to. */
     cascades: { id: string; name: string; step?: string }[];
   };
+  // cascade.chain-rolled-back → an agent gave up a new chain config that did not come up and went back to
+  // the previous one (25.3). Once per rollback (keyed on the agent's `at`), from the push answer or from
+  // the poll of /healthz, whichever sees it first. Forwarded to webhooks (webhook.events.ts).
+  'cascade.chain-rolled-back': {
+    nodeId: string;
+    nodeName: string;
+    /** Why the new config was given up, in the agent's words. */
+    reason: string;
+    /** When the agent did (RFC3339). */
+    at: string;
+    cascades: { id: string; name: string }[];
+  };
   // geo.rolledOut → a rollout moved these nodes' pins of one geo set (phase
   // 9.2). Their next push lays out the new file and names it, so they need
   // one now; nobody else's push carries a new list.

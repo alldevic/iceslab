@@ -25,7 +25,15 @@ export type ChainFacts =
   | { state: 'unknown'; sentAt: string }
   | { state: 'down'; sentAt: string; error: string | null }
   /** `downLinks` (23.4): теги недоступных линков, поле есть только когда они есть. */
-  | { state: 'up'; sentAt: string; version: string | null; downLinks?: string[]; onBackup?: { switchedAt?: string } }
+  | {
+      state: 'up';
+      sentAt: string;
+      version: string | null;
+      downLinks?: string[];
+      onBackup?: { switchedAt?: string };
+      /** 25.3: новый конфиг цепи не поднялся, работает прежний. */
+      rolledBack?: { reason: string; at: string };
+    }
   /**
    * E57: связи с нодой нет (offline, unreachable), а отчёт о цепи остался от
    * последнего опроса. Это не текущее знание: серым, «по последнему отчёту»,
@@ -67,12 +75,15 @@ export function chainFacts(
     const v = typeof chain.version === 'string' ? chain.version.trim() : '';
     const downLinks = downLinkTags(node);
     const onBackup = failoverOf(node);
+    const rb = chain.rolledBack;
+    const rolledBack = rb && typeof rb.reason === 'string' && typeof rb.at === 'string' ? { reason: rb.reason, at: rb.at } : null;
     return {
       state: 'up',
       sentAt,
       version: v === '' ? null : v,
       ...(downLinks.length > 0 ? { downLinks } : {}),
       ...(onBackup ? { onBackup } : {}),
+      ...(rolledBack ? { rolledBack } : {}),
     };
   }
 

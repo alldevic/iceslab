@@ -124,4 +124,14 @@ export function registerCascadeEventHandlers(): void {
       notifyTelegramAsync(`✅ *Cascade link up again*${where}${link}`);
     }
   });
+  // 25.3: the agent gave up a new chain config and runs the previous one. The state is stored on the node
+  // and shown on its card and the cascade's; this is the one message per rollback.
+  eventBus.on('cascade.chain-rolled-back', (e) => {
+    const where = e.cascades.length > 0 ? `\ncascade: \`${escapeMarkdown(e.cascades.map((c) => c.name).join(', '))}\`` : '';
+    getLogger().warn(`[cascade] the new chain config on ${e.nodeName} did not come up, the previous one runs: ${e.reason}`);
+    notifyTelegramAsync(
+      `⚠️ *New chain config did not come up*${where}\nnode: \`${escapeMarkdown(e.nodeName)}\`\n` +
+        `the previous config keeps running\nreason: ${escapeMarkdown(e.reason.slice(0, 500))}`,
+    );
+  });
 }

@@ -2831,6 +2831,14 @@ export interface ConnLogClearResponse {
 export interface NodeErrorResponse {
   error: string;
   message: string;
+  /**
+   * 25.1/25.3: on a 500 `ADAPTER_FAILED` for a push with a chain block: the agent refused the block
+   * (an agent with `chain-rollback-2`). What it was running before is still running; the panel must
+   * not record the block as sent.
+   */
+  chainRefused?: boolean;
+  /** 25.1/25.3: with `chainRefused`, when the agent put the previous block back: why and when. */
+  chainRolledBack?: ChainRollback;
 }
 
 /**

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { AGENT_FEATURE_CHAIN_FAILOVER_2 } from '@iceslab/shared';
 import { prisma, onTransactionClient } from '../../prisma.js';
 import type { Prisma } from '../../generated/prisma/client.js';
-import { invalidateDeadCascadeCache } from './cascade-exclusive.js';
+import { chainProbeSettings } from './chain-probe-settings.js';
 
 /**
  * 23.5: does a save restart a node's chain?
@@ -42,21 +42,74 @@ export function chainHashesOf(chain: unknown): { chainSentHash: string | null; c
 /** What a chain restart costs, said to the operator: a few seconds of dropped connections. */
 export const CHAIN_RESTART_DROP_SECONDS = 5;
 
+/**
+ * 25.3: how long a chain that does not come up is held before the agent gives it up (`chain-rollback-2`
+ * agents: 45 s; the setting `chainRollbackSec` moves it). Said in the 409, since this is how long the
+ * connections stay down when the new config is bad.
+ */
+export const CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS = 45;
+
+/**
+ * `restart`: the chain is stopped and started again with the new block (a few seconds of dropped
+ * connections; a block that does not come up is given up after the rollback window).
+ * `stop`: the save withdraws the chain from the node, and it stays stopped.
+ */
+export type ChainRestartAction = 'restart' | 'stop';
+
 export interface ChainRestartNode {
   id: string;
   name: string;
+  /** 25.3: absent only in what a caller built by hand. */
+  action?: ChainRestartAction;
+  /** 25.3: the node belongs to another cascade that this save moves (it shares a node with this one). */
+  moved?: true;
 }
 
 /** 409: the save would restart the chain on these nodes; repeat it with `confirmChainRestart: true`. */
 export class ChainRestartRequiredError extends Error {
   readonly code = 'CHAIN_RESTART_REQUIRED';
   readonly estimatedDropSeconds = CHAIN_RESTART_DROP_SECONDS;
-  constructor(public readonly nodes: ChainRestartNode[]) {
+  constructor(
+    public readonly nodes: ChainRestartNode[],
+    public readonly rollbackWindowSeconds: number = CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS,
+  ) {
+    const names = (action: ChainRestartAction) =>
+      nodes
+        .filter((n) => (n.action ?? 'restart') === action)
+        .map((n) => n.name)
+        .join(', ');
+    const restart = names('restart');
+    const stop = names('stop');
     super(
-      `Saving restarts the chain on ${nodes.map((n) => n.name).join(', ')}: connections through it drop for about ` +
-        `${CHAIN_RESTART_DROP_SECONDS} seconds. Repeat the save with confirmChainRestart: true to go on.`,
+      [
+        restart
+          ? `Saving restarts the chain on ${restart}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds, ` +
+            `and if the new config does not come up they stay down until the agent gives it up (up to ${rollbackWindowSeconds} seconds).`
+          : '',
+        stop ? `Saving stops the chain on ${stop} for good: connections through it end and nothing restarts them.` : '',
+        'Repeat the save with confirmChainRestart: true to go on.',
+      ]
+        .filter(Boolean)
+        .join(' '),
     );
     this.name = 'ChainRestartRequiredError';
+  }
+
+  /** The body of the 409, shared by every route that sends it. Old fields kept, new ones added. */
+  toBody(): {
+    error: string;
+    message: string;
+    nodes: ChainRestartNode[];
+    estimatedDropSeconds: number;
+    rollbackWindowSeconds: number;
+  } {
+    return {
+      error: this.code,
+      message: this.message,
+      nodes: this.nodes,
+      estimatedDropSeconds: this.estimatedDropSeconds,
+      rollbackWindowSeconds: this.rollbackWindowSeconds,
+    };
   }
 }
 
@@ -107,32 +160,44 @@ export async function chainBaseline(render: ChainRender, nodeIds: string[]): Pro
 
 /**
  * The nodes whose block, drawn now, differs from the baseline (a withdrawn
- * chain counts: it stops). `restart`: the agent restarts the chain for it; the
- * rest only receive a block they apply in place.
+ * chain counts: it stops). `restart`: the agent restarts or stops the chain for
+ * it; the rest only receive a block they apply in place. `own`: the nodes the
+ * save names; a changed node outside it belongs to another cascade the save moves.
  */
 async function nodesChanged(
   render: ChainRender,
   baseline: ChainBaseline,
-): Promise<{ restart: ChainRestartNode[]; changed: ChainRestartNode[] }> {
+  own?: ReadonlySet<string>,
+): Promise<ChainForecast> {
   const changed: string[] = [];
-  const restart = new Set<string>();
+  const restart = new Map<string, ChainRestartAction>();
+  // One after another: this runs on a transaction's connection, where a parallel read is a queue at best.
   for (const [id, before] of baseline) {
     if (before === null) continue;
     const drawn = await render(id);
     if (chainHashOf(drawn) === before.full) continue;
     changed.push(id);
-    if (!before.aware || chainRestartHashOf(drawn) !== before.restart) restart.add(id);
+    if (!before.aware || chainRestartHashOf(drawn) !== before.restart) restart.set(id, drawn ? 'restart' : 'stop');
   }
-  if (changed.length === 0) return { restart: [], changed: [] };
+  if (changed.length === 0) return { restart: [], changed: [], rollbackWindowSeconds: CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS };
   const rows = await prisma.node.findMany({ where: { id: { in: changed } }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
-  return { restart: rows.filter((r) => restart.has(r.id)), changed: rows };
+  const windowSec = (await chainProbeSettings())?.rollbackSec ?? CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS;
+  return {
+    restart: rows
+      .filter((r) => restart.has(r.id))
+      .map((r) => ({ ...r, action: restart.get(r.id)!, ...(own && !own.has(r.id) ? { moved: true as const } : {}) })),
+    changed: rows,
+    rollbackWindowSeconds: windowSec,
+  };
 }
 
 export interface ChainForecast {
-  /** Their chain restarts: what the 409 names. */
+  /** Their chain restarts or stops: what the 409 names. */
   restart: ChainRestartNode[];
   /** Their block changes (a superset of `restart`): what a save sends at once. */
   changed: ChainRestartNode[];
+  /** 25.3: the window in which a chain that does not come up is given up. */
+  rollbackWindowSeconds: number;
 }
 
 class DryRunRollback extends Error {
@@ -153,9 +218,10 @@ export async function assertChainUnchanged(
   tx: Prisma.TransactionClient,
   render: ChainRender,
   baseline: ChainBaseline,
+  own?: ReadonlySet<string>,
 ): Promise<void> {
-  const { restart } = await dryRun(tx, () => nodesChanged(render, baseline));
-  if (restart.length > 0) throw new ChainRestartRequiredError(restart);
+  const { restart, rollbackWindowSeconds } = await dryRun(tx, () => nodesChanged(render, baseline, own));
+  if (restart.length > 0) throw new ChainRestartRequiredError(restart, rollbackWindowSeconds);
 }
 
 /** Same, for a change that is only a write the caller hands over (the settings save): always rolled back. */
@@ -176,16 +242,11 @@ export async function chainRestartNodesOf(
     if (err instanceof DryRunRollback) return err.nodes;
     throw err;
   }
-  return { restart: [], changed: [] };
+  return { restart: [], changed: [], rollbackWindowSeconds: CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS };
 }
 
 async function dryRun<T>(tx: Prisma.TransactionClient, fn: () => Promise<T>): Promise<T> {
-  // The ownership cache is a minute long and would hand the dry run the state
-  // from before it, then hand the state of the dry run to everyone after it.
-  invalidateDeadCascadeCache();
-  try {
-    return await onTransactionClient(tx, fn);
-  } finally {
-    invalidateDeadCascadeCache();
-  }
+  // 25.3: the ownership cache (deadCascadeIds) is not touched here: inside the scope it reads the
+  // uncommitted rows uncached and stores nothing, so nothing of this run is left for the next request.
+  return onTransactionClient(tx, fn);
 }

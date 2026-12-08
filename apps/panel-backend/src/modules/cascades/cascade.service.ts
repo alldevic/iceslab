@@ -22,7 +22,7 @@ import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
-import { assertChainUnchanged, chainBaseline, chainRestartNodesOf, type ChainForecast } from './chain-restart.js';
+import { assertChainUnchanged, chainBaseline, chainRestartNodesOf, CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS, type ChainForecast } from './chain-restart.js';
 import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
 import { xrayGeoEntry } from '../geo-sets/geo-refs.js';
 import { chainNodePolicyOf, chainPoliciesOf } from './chain-policy.js';
@@ -31,6 +31,7 @@ import {
   CASCADE_OWNERSHIP_ORDER,
   deadCascadeIds,
   deadCascadeIdsNow,
+  nodesOfOverlappingCascades,
   invalidateDeadCascadeCache,
   nodesOfCascades,
 } from './cascade-exclusive.js';
@@ -3166,15 +3167,20 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
   // 23.5: what the nodes hold now, read before the write; asked only of a
   // caller that opted in with `confirmChainRestart: false` (absent = as before, true = agreed). Last of the gates: a refusal no
   // consent lifts must come before a question that would be asked for nothing.
-  const chainBefore =
+  const chainOwn =
     input.confirmChainRestart !== false
       ? null
-      : await chainBaseline(getChainForNode, [
+      : new Set([
           ...oldNodeIds,
           ...(hops ?? []).map((h) => h.nodeId),
           ...(positions ?? []).flatMap((p) => p.nodeIds),
           ...(directions ?? []).flatMap((d) => d.nodeIds),
         ]);
+  // 25.3: and the nodes of the other cascades this save moves (one that shares a node with it comes alive or
+  // dies with it), which the push after the save reaches too.
+  const chainBefore = chainOwn
+    ? await chainBaseline(getChainForNode, [...chainOwn, ...(await nodesOfOverlappingCascades(chainOwn, id))])
+    : null;
 
   try {
     const c = await prisma.$transaction(async (tx) => {
@@ -3238,7 +3244,7 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
       }
       // 23.5: the chain the saved state draws, on the saved state itself and
       // before it is committed; a chain that would restart rolls this back.
-      if (chainBefore) await assertChainUnchanged(tx, getChainForNode, chainBefore);
+      if (chainBefore) await assertChainUnchanged(tx, getChainForNode, chainBefore, chainOwn ?? undefined);
       return tx.cascade.findUniqueOrThrow({ where: { id }, include: hopInclude });
     }, { timeout: 30_000 });
     // Re-push old + new members (deduped): old-only nodes drop their fragments,
@@ -3284,7 +3290,7 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
  */
 export async function chainRestartBySettings(entries: [string, unknown][]): Promise<ChainForecast> {
   const nodes = await prisma.node.findMany({ where: { chainSentAt: { not: null } }, select: { id: true } });
-  if (nodes.length === 0) return { restart: [], changed: [] };
+  if (nodes.length === 0) return { restart: [], changed: [], rollbackWindowSeconds: CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS };
   const baseline = await chainBaseline(getChainForNode, nodes.map((n) => n.id));
   return chainRestartNodesOf(getChainForNode, baseline, async (tx) => {
     for (const [key, value] of entries) {
@@ -4326,62 +4332,63 @@ async function readTopologyForNode(nodeId: string): Promise<TopologyInput | null
   if (!link) return null;
 
   const categories = await getCategorySource();
-  const [cascadeRow, positions, directions, links, backupRows, policyRows, tunnelRows] = await Promise.all([
-    prisma.cascade.findUnique({
-      where: { id: link.cascadeId },
-      select: { autoProfile: true, entryPolicy: { select: { ordinal: true } } },
-    }),
-    prisma.cascadePosition.findMany({
-      where: { cascadeId: link.cascadeId },
-      orderBy: { position: 'asc' },
-      // entryProtocol since phase 6: it decides WHICH core of the entry is told
-      // to hand its users to the chain, and the two answers are different
-      // payloads (xray fragments, or one socks hand-off for hysteria).
-      // linkParams since phase 8: the underlay of each leg is read off them.
-      // A-293: every list below in an order of its own full key. The node's
-      // drawing is built from them in the order they come (outbounds, link
-      // clients, the pool's tags: which tag dials which exit), and its sha is
-      // compared with the last push (render-drift.ts): an order left to the
-      // table drew the same cascade two ways and pushed it again for nothing.
-      select: {
-        position: true,
-        entryProtocol: true,
-        entryProtocols: true,
-        linkParams: true,
-        nodes: { select: { nodeId: true }, orderBy: { nodeId: 'asc' } },
-      },
-    }),
-    prisma.cascadeDirection.findMany({
-      where: { cascadeId: link.cascadeId },
-      orderBy: { tag: 'asc' },
-      select: {
-        tag: true,
-        linkParams: true,
-        nodes: { select: { nodeId: true }, orderBy: { nodeId: 'asc' } },
-        outbound: { select: { type: true, config: true } },
-      },
-    }),
-    prisma.cascadeLink.findMany({
-      where: { cascadeId: link.cascadeId },
-      orderBy: [{ directionTag: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
-      select: { fromNodeId: true, toNodeId: true, directionTag: true, config: true },
-    }),
-    // 23.3: in the order of the primaries, then by rank.
-    prisma.cascadeBackupLink.findMany({
-      where: { cascadeId: link.cascadeId },
-      orderBy: [{ directionTag: 'asc' }, { rank: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
-      select: { fromNodeId: true, toNodeId: true, directionTag: true, rank: true, config: true },
-    }),
-    prisma.routePolicy.findMany({
-      orderBy: { ordinal: 'asc' },
-      select: { ordinal: true, directDomains: true, blockDomains: true },
-    }),
-    prisma.cascadeTunnel.findMany({
-      where: { cascadeId: link.cascadeId },
-      orderBy: { index: 'asc' },
-      select: { fromNodeId: true, toNodeId: true, index: true, port: true, config: true },
-    }),
-  ]);
+  // 25.3: one after another, not Promise.all: the dry run of a save (chain-restart.ts) reads this on a
+  // transaction's connection, where parallel reads only queue on it.
+  const cascadeRow = await prisma.cascade.findUnique({
+    where: { id: link.cascadeId },
+    select: { autoProfile: true, entryPolicy: { select: { ordinal: true } } },
+  });
+  const positions = await prisma.cascadePosition.findMany({
+    where: { cascadeId: link.cascadeId },
+    orderBy: { position: 'asc' },
+    // entryProtocol since phase 6: it decides WHICH core of the entry is told
+    // to hand its users to the chain, and the two answers are different
+    // payloads (xray fragments, or one socks hand-off for hysteria).
+    // linkParams since phase 8: the underlay of each leg is read off them.
+    // A-293: every list below in an order of its own full key. The node's
+    // drawing is built from them in the order they come (outbounds, link
+    // clients, the pool's tags: which tag dials which exit), and its sha is
+    // compared with the last push (render-drift.ts): an order left to the
+    // table drew the same cascade two ways and pushed it again for nothing.
+    select: {
+      position: true,
+      entryProtocol: true,
+      entryProtocols: true,
+      linkParams: true,
+      nodes: { select: { nodeId: true }, orderBy: { nodeId: 'asc' } },
+    },
+  });
+  const directions = await prisma.cascadeDirection.findMany({
+    where: { cascadeId: link.cascadeId },
+    orderBy: { tag: 'asc' },
+    select: {
+      tag: true,
+      linkParams: true,
+      nodes: { select: { nodeId: true }, orderBy: { nodeId: 'asc' } },
+      outbound: { select: { type: true, config: true } },
+    },
+  });
+  const links = await prisma.cascadeLink.findMany({
+    where: { cascadeId: link.cascadeId },
+    orderBy: [{ directionTag: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
+    select: { fromNodeId: true, toNodeId: true, directionTag: true, config: true },
+  });
+  // 23.3: in the order of the primaries, then by rank.
+  const backupRows = await prisma.cascadeBackupLink.findMany({
+    where: { cascadeId: link.cascadeId },
+    orderBy: [{ directionTag: 'asc' }, { rank: 'asc' }, { fromNodeId: 'asc' }, { toNodeId: 'asc' }, { id: 'asc' }],
+    select: { fromNodeId: true, toNodeId: true, directionTag: true, rank: true, config: true },
+  });
+  const policyRows = await prisma.routePolicy.findMany({
+    orderBy: { ordinal: 'asc' },
+    select: { ordinal: true, directDomains: true, blockDomains: true },
+  });
+  const tunnelRows = await prisma.cascadeTunnel.findMany({
+    where: { cascadeId: link.cascadeId },
+    orderBy: { index: 'asc' },
+    select: { fromNodeId: true, toNodeId: true, index: true, port: true, config: true },
+  });
+
   const positionParams = positions.map((p) => ({
     position: p.position,
     nodeIds: p.nodes.map((n) => n.nodeId),
