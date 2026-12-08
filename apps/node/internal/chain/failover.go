@@ -12,8 +12,8 @@ package chain
 //     GET /proxies/<member>/delay?url=&timeout= (sing-box probes on demand,
 //     whether or not traffic flows);
 //   - a member is down after 2 failed probes in a row (one that has not
-//     answered since the controller started is probed again failoverOOBRetry
-//     after its first failure, 25.1), or while it has 20 or
+//     answered since the controller started is probed again
+//     failoverUnconfirmedRetry (8 s) after its first failure, 25.1/26.1), or while it has 20 or
 //     more failed dials in the last 30 s (dials the chain log reports, those
 //     through the group counted for the member it had selected: 23.4), and up
 //     again after one successful probe (and, for dials, once they age out);
@@ -70,6 +70,11 @@ const (
 	// round.
 	failoverOOBGap   = 5 * time.Second
 	failoverOOBRetry = 2 * time.Second
+	// failoverUnconfirmedRetry (26.1) is the pause before the second probe of a
+	// selected member that has never answered since the controller started: a
+	// restarted agent's first probe may meet a core that is still warming up,
+	// and 2 s was too short for "two failures in a row" to mean anything.
+	failoverUnconfirmedRetry = 8 * time.Second
 	// failoverBurstGap is that gap while the failed dials of the member reach
 	// failoverDials: the group is judged at once, probe or no probe.
 	failoverBurstGap = time.Second
@@ -415,7 +420,7 @@ func (f *failover) tick(ctx context.Context) error {
 		noteProbe(r.m, r.delay, now)
 	}
 	// 25.1: a selected member that has never answered a probe and failed the
-	// first one is probed again failoverOOBRetry later, and judged only then:
+	// first one is probed again failoverUnconfirmedRetry later, and judged only then:
 	// after an agent restart (or the first switching on of a backup) a single
 	// lost probe of a healthy primary must not take the group to the backup.
 	var again []*foMember
@@ -426,7 +431,7 @@ func (f *failover) tick(ctx context.Context) error {
 	}
 	f.mu.Unlock()
 	if len(again) > 0 {
-		f.sleep(ctx, failoverOOBRetry)
+		f.sleep(ctx, failoverUnconfirmedRetry)
 		if ctx.Err() != nil {
 			return nil
 		}

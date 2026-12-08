@@ -2370,6 +2370,62 @@ export interface ChainStatus {
    * `chain-rollback`.
    */
   rolledBack?: ChainRollback;
+  /**
+   * 26.1: the chain blocks the agent gave up on and does not try again until
+   * they change or `POST /chain/retry` lifts them, oldest first (at most 8).
+   * Absent when there are none. Needs `features` `chain-retry`.
+   */
+  refused?: ChainRefused[];
+}
+
+/** 26.1: one entry of ChainStatus.refused. */
+export interface ChainRefused {
+  /** sha256 hex of the part of the block that restarts the process; what `/chain/retry` takes. */
+  key: string;
+  /** When it was given up on (RFC3339). */
+  at: string;
+  /** Why, in the agent's words. */
+  reason: string;
+}
+
+/** 26.1: body of `POST /chain/retry` (mTLS API); `key` is a ChainRefused.key or `"all"`. */
+export interface ChainRetryRequest {
+  key: string;
+}
+
+/** 26.1: answer of `POST /chain/retry`: how many refusals were lifted (0 for a key that is not refused). */
+export interface ChainRetryResponse {
+  ok: true;
+  cleared: number;
+}
+
+/**
+ * 26.1: `/run/iceslab-node/restore.json`, written by the agent once its start-up restore
+ * from the store is done (read by the installer's `--upgrade`, not by the panel).
+ */
+export interface RestoreMarker {
+  /** RFC3339Nano UTC: when this agent run started; a marker of an earlier run has another value. */
+  agentStartedAt: string;
+  /** RFC3339Nano UTC: when the restore finished. */
+  finishedAt: string;
+  version: string;
+  /** The cores the store gave inbounds to; empty when there was nothing to restore. */
+  cores: RestoreMarkerCore[];
+  chain: RestoreMarkerChain;
+}
+
+export interface RestoreMarkerCore {
+  /** `<protocol>@<engine>`. */
+  name: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface RestoreMarkerChain {
+  /** False when the stored chain block did not come up. */
+  ok: boolean;
+  /** A live process of an earlier agent was taken over, not restarted. */
+  adopted: boolean;
 }
 
 /** 24.1: see ChainStatus.rolledBack. */

@@ -190,11 +190,14 @@ type Manager struct {
 
 	// 24.1, see rollback.go: spawns counts every process start (a respawn of a
 	// dying process is how the verification sees it die), rolledBack is what
-	// the healthcheck says of the last rollback, rejected is the block the
-	// rollback gave up on, which is not tried again until the block changes.
+	// the healthcheck says of the last rollback, refused (26.1) the blocks the
+	// rollback gave up on (several, mirrored in chain.refused on disk), which
+	// are not tried again until the block changes or Retry lifts them.
 	spawns     atomic.Int64
 	rolledBack *dto.ChainRollback
-	rejected   []byte
+	refused    []refusedRecord
+	// adoptedLive: the last Apply took over a live process of an earlier agent.
+	adoptedLive bool
 }
 
 func New(cfg Config) *Manager {
@@ -247,6 +250,14 @@ func (m *Manager) Accepted() *dto.NodeChain {
 	return m.accepted
 }
 
+// Adopted says whether the last Apply took over a live process an earlier agent
+// left (nothing restarted), for the restore marker.
+func (m *Manager) Adopted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.adoptedLive
+}
+
 // NoteCascadeIgnored writes the one line the incident review starts from, and
 // writes it once per process.
 func (m *Manager) NoteCascadeIgnored() {
@@ -277,6 +288,7 @@ func (m *Manager) Status() *dto.ChainStatusDto {
 		ReservedPorts: m.reservedPortsLocked(),
 		Links:         m.stats.snapshot(),
 		RolledBack:    m.rolledBack,
+		Refused:       m.refusedStatusLocked(),
 	}
 	if !st.Running {
 		st.Error = m.lastErr
@@ -487,6 +499,9 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		return m.fail(fmt.Errorf("raise the leg tunnels: %w", err))
 	}
 
+	m.mu.Lock()
+	m.adoptedLive = adoptIt
+	m.mu.Unlock()
 	if adoptIt {
 		m.mu.Lock()
 		m.proc = leftover
@@ -592,9 +607,10 @@ func (m *Manager) stop(why string) error {
 	m.tproxyPort = 0
 	m.held = false
 	m.lastErr = ""
-	m.rolledBack, m.rejected = nil, nil
-	m.mu.Unlock()
+	m.rolledBack, m.refused = nil, nil
+	m.adoptedLive = false
 	_ = os.Remove(m.refusedFile())
+	m.mu.Unlock()
 	m.stats.stop()
 
 	if proc != nil {

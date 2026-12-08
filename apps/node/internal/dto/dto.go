@@ -467,11 +467,20 @@ const FeatureChainFailover2 = "chain-failover-2"
 // body chainRefused / chainRolledBack.
 const FeatureChainRollback2 = "chain-rollback-2"
 
+// FeatureChainRetry (26.1) is the entry of an agent that keeps several refused
+// chain blocks (chain.refused in /healthz, at most ChainRefusedMax) and lifts
+// them on POST /chain/retry.
+const FeatureChainRetry = "chain-retry"
+
+// ChainRefusedMax is how many refused blocks the agent remembers; the oldest
+// is dropped for a new one.
+const ChainRefusedMax = 8
+
 // AgentFeatures is what this agent reports in HealthcheckResponse.Features: the
 // panel gates a setting on the entry, so an older agent that lacks it is not
 // sent what it would silently ignore.
 func AgentFeatures() []string {
-	return []string{FeatureChainRollback, FeatureChainFailover2, FeatureChainRollback2}
+	return []string{FeatureChainRollback, FeatureChainFailover2, FeatureChainRollback2, FeatureChainRetry}
 }
 
 // ChainFailover mirrors ChainFailover in shared/transport.ts: the agent's
@@ -1077,6 +1086,59 @@ type ChainStatusDto struct {
 	// until it happens and again once a block comes up (or the same block as
 	// the running one is pushed).
 	RolledBack *ChainRollback `json:"rolledBack,omitempty"`
+	// Refused (26.1): the chain blocks the agent gave up on and does not try
+	// again until they change or POST /chain/retry lifts them, oldest first.
+	// Absent when there are none.
+	Refused []ChainRefused `json:"refused,omitempty"`
+}
+
+// ChainRefused mirrors ChainRefused in shared/transport.ts: one refused block.
+type ChainRefused struct {
+	// Key identifies the block (sha256 hex of the part of it that restarts the
+	// process); it is what /chain/retry takes.
+	Key string `json:"key"`
+	// At is when it was given up on (RFC3339).
+	At string `json:"at"`
+	// Reason is why, in the agent's words.
+	Reason string `json:"reason"`
+}
+
+// ChainRetryRequest is the body of POST /chain/retry: Key is a ChainRefused.Key
+// or "all".
+type ChainRetryRequest struct {
+	Key string `json:"key"`
+}
+
+// ChainRetryResponse is its answer: how many refusals were lifted (0 for a key
+// that is not refused: the call is idempotent).
+type ChainRetryResponse struct {
+	OK      bool `json:"ok"`
+	Cleared int  `json:"cleared"`
+}
+
+// RestoreMarker is /run/iceslab-node/restore.json: what the agent wrote when
+// its start-up restore from the store finished (26.1), for the installer's
+// --upgrade check. A marker of an earlier run has another AgentStartedAt.
+type RestoreMarker struct {
+	AgentStartedAt string              `json:"agentStartedAt"` // RFC3339Nano UTC
+	FinishedAt     string              `json:"finishedAt"`     // RFC3339Nano UTC
+	Version        string              `json:"version"`
+	Cores          []RestoreMarkerCore `json:"cores"`
+	Chain          RestoreMarkerChain  `json:"chain"`
+}
+
+// RestoreMarkerCore is one core the restore brought (or failed to bring) up.
+type RestoreMarkerCore struct {
+	Name  string `json:"name"` // "<protocol>@<engine>"
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// RestoreMarkerChain: OK is false when the stored chain block did not come up;
+// Adopted when a live process of an earlier agent was taken over, not restarted.
+type RestoreMarkerChain struct {
+	OK      bool `json:"ok"`
+	Adopted bool `json:"adopted"`
 }
 
 // ChainRollback mirrors ChainRollback in shared/transport.ts.

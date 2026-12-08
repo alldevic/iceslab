@@ -47,16 +47,16 @@ func TestARestartedAgentDuringAPrimaryOutageLeavesAtOnceAndDoesNotReturnEarly(t 
 	fo := newTestFailover(t, f, clk, newDialRing(clk.now), nil)
 
 	// The first probe round: the unconfirmed primary failed, was probed again
-	// failoverOOBRetry later (25.1) and failed again, the backup answered: the
+	// failoverUnconfirmedRetry (8 s, 26.1) later and failed again, the backup answered: the
 	// group leaves the primary now, not a probe interval later.
 	t0 := clk.now()
 	if err := fo.tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if d := clk.now().Sub(t0); d != failoverOOBRetry {
-		t.Errorf("the second probe came %v after the first, want %v", d, failoverOOBRetry)
+	if d := clk.now().Sub(t0); d != failoverUnconfirmedRetry {
+		t.Errorf("the second probe came %v after the first, want %v", d, failoverUnconfirmedRetry)
 	}
-	clk.add(30*time.Second - failoverOOBRetry)
+	clk.add(30*time.Second - failoverUnconfirmedRetry)
 	if got := f.putList(); len(got) != 1 || got[0] != "b" {
 		t.Fatalf("puts after the two failed probes: %v", got)
 	}
@@ -399,8 +399,8 @@ func TestARestartedAgentWhoseFirstProbeOfAHealthyPrimaryTimesOutKeepsTheGroupAnd
 	if err := fo.tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if d := clk.now().Sub(t0); d != failoverOOBRetry {
-		t.Errorf("the retry came %v after the first probe, want %v", d, failoverOOBRetry)
+	if d := clk.now().Sub(t0); d != failoverUnconfirmedRetry {
+		t.Errorf("the retry came %v after the first probe, want %v", d, failoverUnconfirmedRetry)
 	}
 	clk.add(30 * time.Second)
 	if got := f.putList(); len(got) != 0 || f.selected() != "p" {

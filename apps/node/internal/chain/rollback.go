@@ -30,7 +30,6 @@ package chain
 // waited for: the push returns and the verification is only logged.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,9 +126,55 @@ type refusedRecord struct {
 	At     string `json:"at"`
 }
 
-// saveRefused writes the block given up on to disk; m.mu is not held.
-func (m *Manager) saveRefused(key, prev []byte, rb dto.ChainRollback) {
-	body, _ := json.Marshal(refusedRecord{Key: shaHex(key), Prev: shaHex(prev), Reason: rb.Reason, At: rb.At})
+// 26.1: the file holds a list of records (at most dto.ChainRefusedMax, the
+// oldest dropped), so a second bad block does not make the first one forgotten.
+// A 25.1 file holds one record as a bare object; it is read as a list of one.
+
+// refusedLocked is the refused blocks, read from disk when the agent holds none
+// in memory (a restarted agent, or a file an operator put back). m.mu is held.
+func (m *Manager) refusedLocked() []refusedRecord {
+	if len(m.refused) == 0 {
+		m.refused = m.loadRefused()
+	}
+	return m.refused
+}
+
+func (m *Manager) loadRefused() []refusedRecord {
+	b, err := os.ReadFile(m.refusedFile())
+	if err != nil {
+		return nil
+	}
+	var list []refusedRecord
+	if json.Unmarshal(b, &list) != nil {
+		var one refusedRecord
+		if json.Unmarshal(b, &one) != nil {
+			return nil
+		}
+		list = []refusedRecord{one}
+	}
+	out := list[:0]
+	for _, r := range list {
+		if r.Key != "" {
+			r.Reason = stripANSI(r.Reason)
+			out = append(out, r)
+		}
+	}
+	if len(out) > dto.ChainRefusedMax {
+		out = out[len(out)-dto.ChainRefusedMax:]
+	}
+	return out
+}
+
+// persistRefusedLocked writes m.refused (or removes the file when it is empty).
+// m.mu is held.
+func (m *Manager) persistRefusedLocked() {
+	if len(m.refused) == 0 {
+		if err := os.Remove(m.refusedFile()); err != nil && !os.IsNotExist(err) {
+			m.cfg.Logger.Warn("chain: cannot remove the refused-block file", "err", err)
+		}
+		return
+	}
+	body, _ := json.Marshal(m.refused)
 	if err := os.MkdirAll(filepath.Dir(m.refusedFile()), 0o755); err == nil {
 		err = atomicfile.Write(m.refusedFile(), body, 0o600)
 		if err != nil {
@@ -138,55 +183,110 @@ func (m *Manager) saveRefused(key, prev []byte, rb dto.ChainRollback) {
 	}
 }
 
-func (m *Manager) loadRefused() (refusedRecord, bool) {
-	b, err := os.ReadFile(m.refusedFile())
-	if err != nil {
-		return refusedRecord{}, false
+// saveRefused adds the block given up on to the list, on disk too.
+func (m *Manager) saveRefused(key, prev []byte, rb dto.ChainRollback) {
+	rec := refusedRecord{Key: shaHex(key), Prev: shaHex(prev), Reason: rb.Reason, At: rb.At}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := make([]refusedRecord, 0, len(m.refusedLocked())+1)
+	for _, r := range m.refused {
+		if r.Key != rec.Key {
+			list = append(list, r)
+		}
 	}
-	var r refusedRecord
-	if json.Unmarshal(b, &r) != nil || r.Key == "" {
-		return refusedRecord{}, false
+	list = append(list, rec)
+	if len(list) > dto.ChainRefusedMax {
+		list = list[len(list)-dto.ChainRefusedMax:]
 	}
-	return r, true
+	m.refused = list
+	m.persistRefusedLocked()
+}
+
+// Retry (26.1) lifts the refusal of the block with this key ("all": every one),
+// so the next push of that block is tried again. It returns how many were
+// lifted; a key that is not refused lifts none. The rollback shown in /healthz
+// stays until a block comes up: the running config is still the one it went
+// back to.
+func (m *Manager) Retry(key string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.refusedLocked()
+	kept := make([]refusedRecord, 0, len(list))
+	for _, r := range list {
+		if key != "all" && r.Key != key {
+			kept = append(kept, r)
+		}
+	}
+	cleared := len(list) - len(kept)
+	if cleared > 0 {
+		m.refused = kept
+		m.persistRefusedLocked()
+		m.cfg.Logger.Info("chain: refused blocks lifted by the panel's retry", "key", key, "count", cleared)
+	}
+	return cleared
+}
+
+// refusedStatusLocked is the list /healthz reports. m.mu is held.
+func (m *Manager) refusedStatusLocked() []dto.ChainRefused {
+	list := m.refusedLocked()
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]dto.ChainRefused, 0, len(list))
+	for _, r := range list {
+		out = append(out, dto.ChainRefused{Key: r.Key, At: r.At, Reason: r.Reason})
+	}
+	return out
 }
 
 // refusedBefore is the answer for a block the rollback gave up on, in this
 // process or in an earlier one of the agent, nil for any other.
 func (m *Manager) refusedBefore(block *dto.NodeChain) error {
-	key := blockKey(block)
+	key := shaHex(blockKey(block))
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.rejected == nil || m.rolledBack == nil {
-		if rec, ok := m.loadRefused(); ok && rec.Key == shaHex(key) {
-			m.rejected, m.rolledBack = key, &dto.ChainRollback{Reason: stripANSI(rec.Reason), At: rec.At}
+	var rec *refusedRecord
+	for _, r := range m.refusedLocked() {
+		if r.Key == key {
+			r := r
+			rec = &r
 		}
 	}
-	if m.rejected == nil || m.rolledBack == nil || !bytes.Equal(m.rejected, key) {
+	if rec == nil {
 		return nil
 	}
+	rb := dto.ChainRollback{Reason: stripANSI(rec.Reason), At: rec.At}
+	m.rolledBack = &rb
 	err := fmt.Errorf("this chain config did not come up at %s (%s) and the previous one runs again: "+
-		"not tried again until it changes", m.rolledBack.At, m.rolledBack.Reason)
+		"not tried again until it changes", rb.At, rb.Reason)
 	if m.accepted == nil {
 		// A restarted agent: nothing runs on its authority, and it says why.
 		m.held = true
 		m.lastErr = err.Error()
 	}
-	return &RolledBackError{Err: err, Rollback: *m.rolledBack}
+	return &RolledBackError{Err: err, Rollback: rb}
 }
 
 // forgetRollbackFor is forgetRollback for a block that was just put in force
 // by an Apply that is not a repeat of the running one. A restarted agent that
-// restores the block the rollback had gone back to keeps the file: the panel's
-// next push of the refused block is still refused.
+// restores the block the rollback had gone back to keeps the list (the panel's
+// next push of a refused block is still refused) and, 26.1, takes the rollback
+// up at once, so /healthz says it before any push: the card does not lose it
+// and the panel does not announce it again.
 func (m *Manager) forgetRollbackFor(block *dto.NodeChain) {
 	m.mu.Lock()
-	live := m.rolledBack != nil
-	m.mu.Unlock()
-	if !live {
-		if rec, ok := m.loadRefused(); ok && rec.Prev == shaHex(blockKey(block)) {
-			return
+	if m.rolledBack == nil {
+		prev := shaHex(blockKey(block))
+		list := m.refusedLocked()
+		for i := len(list) - 1; i >= 0; i-- {
+			if list[i].Prev == prev {
+				m.rolledBack = &dto.ChainRollback{Reason: list[i].Reason, At: list[i].At}
+				m.mu.Unlock()
+				return
+			}
 		}
 	}
+	m.mu.Unlock()
 	m.forgetRollback()
 }
 
@@ -194,11 +294,9 @@ func (m *Manager) forgetRollbackFor(block *dto.NodeChain) {
 // the one asked for.
 func (m *Manager) forgetRollback() {
 	m.mu.Lock()
-	m.rolledBack, m.rejected = nil, nil
+	m.rolledBack, m.refused = nil, nil
+	m.persistRefusedLocked()
 	m.mu.Unlock()
-	if err := os.Remove(m.refusedFile()); err != nil && !os.IsNotExist(err) {
-		m.cfg.Logger.Warn("chain: cannot remove the refused-block file", "err", err)
-	}
 }
 
 // settle holds the process Apply just started to coming up, and rolls back to
@@ -348,10 +446,9 @@ func (m *Manager) rollback(ctx context.Context, failed engine, block, prev *dto.
 	m.tproxyPort = tproxyPortOf(prev)
 	m.lastErr = ""
 	rb := dto.ChainRollback{Reason: reason, At: time.Now().UTC().Format(time.RFC3339)}
-	m.rejected = blockKey(block)
 	m.rolledBack = &rb
 	m.mu.Unlock()
-	m.saveRefused(m.rejected, blockKey(prev), rb)
+	m.saveRefused(blockKey(block), blockKey(prev), rb)
 	m.stats.reconfigure(m.cfg.Lifetime, prev.Config, m.clashErr)
 	m.stats.reconfigureFailover(m.cfg.Lifetime, prev.Config, prev.Failover, m.cfg.Logger, m.clashErr)
 	m.cfg.Logger.Warn("chain rolled back to the previous config", "reason", reason, "config", m.cfg.ConfigPath)

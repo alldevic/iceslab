@@ -279,7 +279,10 @@ describe('the chain block against the agent that will decode it', () => {
       'reservedPorts',
       'links',
       'rolledBack',
+      'refused',
     ]);
+    // 26.1: the blocks the agent will not try again, oldest first.
+    expect(jsonKeysOf('ChainRefused')).toEqual(['key', 'at', 'reason']);
     // 24.1: what the agent says of a rollback, and the feature list it opens with.
     expect(jsonKeysOf('ChainRollback')).toEqual(['reason', 'at']);
     expect(jsonKeysOf('HealthcheckResponse')).toContain('features');

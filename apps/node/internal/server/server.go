@@ -122,6 +122,11 @@ type Config struct {
 	Certs *certstore.Store
 	// AgentVersion is main.version, reported on /healthz.
 	AgentVersion string
+	// RestoreMarkerPath (26.1) is where the agent writes, once its start-up
+	// restore from the store is done, the marker the installer's --upgrade
+	// waits for. main wires /run/iceslab-node/restore.json; empty writes none,
+	// which is what tests get.
+	RestoreMarkerPath string
 	// ConnLog finds and clears the connection lines a previous agent left in
 	// the host's logs (A-265). Nil answers 404 on /connLog, as an older agent.
 	ConnLog *connlog.Checker
@@ -212,7 +217,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// And the cores themselves, from the same file. See restoreFromStore: until
 	// 2026-09-22 a restarted agent brought back the firewall and nothing else,
 	// and waited for a panel that could not always speak.
-	s.restoreFromStore(ctx)
+	s.restoreAndMark(ctx)
 
 	certs, err := s.certs()
 	if err != nil {
@@ -423,6 +428,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/assets/", s.handleAssetPut)
 	mux.HandleFunc("/rotateCert", s.handleRotateCert)
 	mux.HandleFunc("/rotateCert/confirm", s.handleConfirmCert)
+	mux.HandleFunc("/chain/retry", s.handleChainRetry)
 	mux.HandleFunc("/connLog", s.handleConnLog)
 	mux.HandleFunc("/connLog/clear", s.handleConnLogClear)
 	return mux
@@ -1371,6 +1377,9 @@ type pushOutcome struct {
 	reasons         []string
 	// refused holds indexes into req.Inbounds whose adapter returned an error.
 	refused map[int]bool
+	// coreFailed (26.1): the first error of each core (coreKey) whose inbound
+	// or hand-off was refused, for the restore marker.
+	coreFailed map[string]string
 	// chainRefused: the chain block did not apply (or this agent runs no
 	// chain). chainInForce is then the block the chain runs on and the cores
 	// were drawn to: the previously accepted one, or the refused one when
@@ -1424,6 +1433,7 @@ func (s *Server) applyPushKept(
 		kept = &keptBlocks{}
 	}
 	o.refused = make(map[int]bool)
+	o.coreFailed = make(map[string]string)
 	var applied, failed int
 	var reasons []string
 
@@ -1700,6 +1710,9 @@ func (s *Server) applyPushKept(
 			// hand-off. It is drawn closed (an adapter that can be), and the
 			// push says so instead of counting as done.
 			if addressee {
+				if _, seen := o.coreFailed[coreKey(adapter)]; !seen {
+					o.coreFailed[coreKey(adapter)] = "cascade: " + err.Error()
+				}
 				failed++
 				reasons = append(reasons, fmt.Sprintf("cascade (%s): %v", adapter.Name(), err))
 			}
@@ -1799,6 +1812,9 @@ func (s *Server) applyPushKept(
 			s.logger.Error("adapter ApplyInbound failed",
 				"core", matched.Name(), "inboundId", ib.ID, "err", err)
 			o.refused[i] = true
+			if _, seen := o.coreFailed[coreKey(matched)]; !seen {
+				o.coreFailed[coreKey(matched)] = err.Error()
+			}
 			failed++
 			if len(reasons) < 3 {
 				// The name, not the id: the operator reads this in the panel,
@@ -2092,7 +2108,8 @@ A push that fails here is logged and the agent carries on: refusing to start
 because one inbound cannot be applied would turn a partial outage into a total
 one, and the panel's next push is still coming.
 */
-func (s *Server) restoreFromStore(ctx context.Context) {
+func (s *Server) restoreFromStore(ctx context.Context) (rep restoreReport) {
+	rep.chainOK = true
 	if s.cfg.InboundsStorePath == "" {
 		return
 	}
@@ -2118,8 +2135,10 @@ func (s *Server) restoreFromStore(ctx context.Context) {
 				s.ensureChainFirewall(ctx, req.Chain)
 			}
 			s.pushMu.Unlock()
+			rep.chainAdopted = s.cfg.Chain.Adopted()
 			if err != nil {
 				s.logger.Error("restore from disk: the chain block did not come up", "err", err)
+				rep.chainOK = false
 				return
 			}
 			s.logger.Info("restored the chain from disk", "path", s.cfg.InboundsStorePath)
@@ -2140,6 +2159,19 @@ func (s *Server) restoreFromStore(ctx context.Context) {
 	s.pushMu.Lock()
 	o := s.applyPushKept(ctx, req, &keptBlocks{policy: st.PolicyByCore, dns: st.DnsByCore})
 	s.pushMu.Unlock()
+	rep.chainOK = !o.chainRefused
+	rep.chainAdopted = s.cfg.Chain != nil && s.cfg.Chain.Adopted()
+	seen := make(map[string]bool)
+	for _, ib := range req.Inbounds {
+		if a := s.adapterFor(ib); a != nil && !seen[coreKey(a)] {
+			seen[coreKey(a)] = true
+			c := dto.RestoreMarkerCore{Name: coreKey(a), OK: true}
+			if msg, bad := o.coreFailed[coreKey(a)]; bad {
+				c.OK, c.Error = false, msg
+			}
+			rep.cores = append(rep.cores, c)
+		}
+	}
 	applied, failed, reasons := o.applied, o.failed, o.reasons
 	if failed > 0 {
 		s.logger.Error("restored from disk with failures",
@@ -2149,6 +2181,78 @@ func (s *Server) restoreFromStore(ctx context.Context) {
 	}
 	s.logger.Info("restored from disk",
 		"applied", applied, "total", len(req.Inbounds), "path", s.cfg.InboundsStorePath)
+	return
+}
+
+// restoreReport is what the restore did, for the marker.
+type restoreReport struct {
+	cores        []dto.RestoreMarkerCore
+	chainOK      bool
+	chainAdopted bool
+}
+
+// restoreAndMark is the start-up restore followed by the restore marker
+// (26.1): /run/iceslab-node/restore.json, written atomically when the restore
+// is done, whatever it found (no store, nothing to restore, failures). The
+// installer's --upgrade waits for it. A marker of an earlier run is removed
+// first, so its presence says this run finished; AgentStartedAt tells the runs
+// apart anyway.
+func (s *Server) restoreAndMark(ctx context.Context) {
+	path := s.cfg.RestoreMarkerPath
+	if path != "" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.logger.Warn("restore marker: cannot remove the earlier one", "err", err, "path", path)
+		}
+	}
+	rep := s.restoreFromStore(ctx)
+	if path == "" {
+		return
+	}
+	cores := rep.cores
+	if cores == nil {
+		cores = []dto.RestoreMarkerCore{}
+	}
+	body, err := json.Marshal(dto.RestoreMarker{
+		AgentStartedAt: s.startedAt.UTC().Format(time.RFC3339Nano),
+		FinishedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		Version:        s.cfg.AgentVersion,
+		Cores:          cores,
+		Chain:          dto.RestoreMarkerChain{OK: rep.chainOK, Adopted: rep.chainAdopted},
+	})
+	if err == nil {
+		// /run/iceslab-node is tmpfs; the file holds no secret, so the installer
+		// (and an operator) may read it whoever they are.
+		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			err = atomicfile.Write(path, body, 0o644)
+		}
+	}
+	if err != nil {
+		s.logger.Warn("restore marker: cannot write it", "err", err, "path", path)
+	}
+}
+
+// handleChainRetry answers POST /chain/retry {key} (26.1): lifts the refusal of
+// that chain block ("all": every refused block), so the panel's next push of it
+// is tried again. 200 {"ok":true,"cleared":n}; a key that is not refused clears
+// none and is still 200 (the call is repeatable).
+func (s *Server) handleChainRetry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
+		return
+	}
+	if s.cfg.Chain == nil {
+		writeError(w, http.StatusNotFound, "NO_CHAIN", "this agent runs no chain process")
+		return
+	}
+	var req dto.ChainRetryRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		return
+	}
+	if req.Key == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_BODY", "key is required (a refused block's key, or \"all\")")
+		return
+	}
+	writeJSON(w, http.StatusOK, dto.ChainRetryResponse{OK: true, Cleared: s.cfg.Chain.Retry(req.Key)})
 }
 
 // writeInboundsAtomically marshals the inbound set and delegates to the

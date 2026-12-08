@@ -44,6 +44,7 @@ const (
 	defaultXrayRealityDest     = "www.cloudflare.com:443"
 	defaultXrayRealitySNI      = "www.cloudflare.com"
 	defaultInboundsStorePath   = "/etc/iceslab-node/inbounds.json"
+	defaultRestoreMarkerPath   = "/run/iceslab-node/restore.json"
 	defaultChainConfigPath     = "/etc/iceslab-node/chain/config.json"
 	adapterStopShutdownTimeout = 10 * time.Second
 	// defaultXrayMemLimitPercent: share of host RAM above which the agent
@@ -162,6 +163,7 @@ func main() {
 		Adapters:          adapters,
 		InboundsStorePath: getenv("NODE_INBOUNDS_STORE", defaultInboundsStorePath),
 		Chain:             chainMgr,
+		RestoreMarkerPath: defaultRestoreMarkerPath,
 		Geo:               geo.NewStore(geoDir),
 		ResolverProbe:     server.SystemResolverProbe,
 		IPv6Probe:         core.SharedIPv6Prober().Facts,

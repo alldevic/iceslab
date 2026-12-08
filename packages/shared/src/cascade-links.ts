@@ -56,6 +56,8 @@ export const CHAIN_PROBE_INTERVAL_DEFAULT_SEC = 60;
 export const AGENT_FEATURE_CHAIN_FAILOVER_2 = 'chain-failover-2';
 /** 25.1: a refused chain block is remembered on disk, the window is 45 s, the 500 ADAPTER_FAILED body says `chainRefused` / `chainRolledBack`. */
 export const AGENT_FEATURE_CHAIN_ROLLBACK_2 = 'chain-rollback-2';
+/** 26.1: `chain.refused` lists several refused blocks and `POST /chain/retry {key|"all"}` lifts them. */
+export const AGENT_FEATURE_CHAIN_RETRY = 'chain-retry';
 
 /** 24.3: a probe interval (`30s`, `1m`, `2h`) in seconds; NaN when it is not one. */
 export function chainProbeIntervalSeconds(interval: string): number {
