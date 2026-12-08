@@ -55,6 +55,8 @@ export const hosts = {
       'chain-socks': 'socks-портом цепи',
       // Фаза 7: вход AmneziaWG отдаёт пользователей цепи через TPROXY.
       'chain-tproxy': 'tproxy цепи (AWG-вход)',
+      // 23.3 / 25.4: clash_api узла, в чьей цепи есть резервный линк.
+      'chain-clash-api': 'clash_api цепи (резервный линк)',
     },
   },
 

@@ -67,11 +67,14 @@ import {
   CHAIN_PROBE_INTERVAL_MAX_SEC,
   CHAIN_PROBE_INTERVAL_MIN_SEC,
   CHAIN_PROBE_INTERVAL_PATTERN,
+  CHAIN_ROLLBACK_SEC_AGENT_DEFAULT,
   CHAIN_ROLLBACK_SEC_MAX,
   CHAIN_ROLLBACK_SEC_MIN,
+  LINK_DOWN_DIALS_DEFAULT,
   LINK_RETURN_BACKOFF_MAX_MAX,
   LINK_RETURN_PROBES_MAX,
   chainProbeIntervalSeconds,
+  linkRecoverDialsDefault,
   linkReturnAfterTooShort,
   type RecipeSource,
 } from '@iceslab/shared';
@@ -1797,7 +1800,7 @@ function ChainProbeFields() {
       />
       <TextInput
         label={t('settings.chainProbe.rollback')}
-        placeholder="15"
+        placeholder={String(CHAIN_ROLLBACK_SEC_AGENT_DEFAULT)}
         value={rollback}
         disabled={!data}
         error={badRollback ? t('settings.chainProbe.badRollback', { min: CHAIN_ROLLBACK_SEC_MIN, max: CHAIN_ROLLBACK_SEC_MAX }) : undefined}
@@ -1828,6 +1831,8 @@ function LinkAlertFields() {
   const recover = draft.recover ?? (data?.linkRecoverDials ?? '').toString();
   const hold = draft.hold ?? (data?.linkRecoverHold ?? '').toString();
   const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
+  // 25.4: the recovery threshold left empty is a quarter of the down threshold in force, the form's own value first.
+  const downNow = /^\d{1,6}$/.test(dials.trim()) && Number(dials) >= 1 ? Number(dials) : LINK_DOWN_DIALS_DEFAULT;
   const bad = [dials, probes, recover].some((v) => v.trim() !== '' && (!/^\d{1,6}$/.test(v.trim()) || Number(v) < 1));
   const badHold = hold.trim() !== '' && (!/^\d{1,4}$/.test(hold.trim()) || Number(hold) > 3600);
   const done = {
@@ -1872,7 +1877,7 @@ function LinkAlertFields() {
       />
       <TextInput
         label={t('settings.linkAlerts.recoverDials')}
-        placeholder="25"
+        placeholder={String(linkRecoverDialsDefault(downNow))}
         value={recover}
         disabled={!data}
         error={bad ? t('settings.linkAlerts.badNumber') : undefined}

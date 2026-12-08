@@ -384,6 +384,15 @@ describe('deriveLinkStates: a group is not a link (24.5)', () => {
     expect(st).toEqual([]);
   });
 
+  it('25.4: an agent with chain-failover-2 reports `out-d0: N, out-d1: N` and it is N on the leg, not 2N; an older one sums', () => {
+    const rows: ChainLinkStat[] = [{ tag: 'out-d0', failedDials2m: 60 }, { tag: 'out-d1', failedDials2m: 60 }];
+    const fresh = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T0, groups, ['chain-failover-2']);
+    expect(fresh.states).toEqual([]);
+    expect(fresh.changes).toEqual([]);
+    const old = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T0, groups, ['chain-rollback']);
+    expect(old.states[0]).toMatchObject({ tag: 'out-d1', state: 'down', failedDials2m: 120 });
+  });
+
   it('the dials of the group alone, the leg silent, still reach the leg', () => {
     const d = deriveLinkStates(null, run([{ tag: 'out-d0', failedDials2m: 130 }]), DEFAULT_LINK_THRESHOLDS, T0, groups);
     expect(d.changes.map((c) => c.tag)).toEqual(['out-d1']);

@@ -35,12 +35,14 @@ const legKey = (l: { from: string; to: string; rank: number; protocol: string; c
   `${l.from}|${l.to}|${l.rank}|${l.protocol}|${l.protocol === 'tuic' ? (l.congestion ?? DEFAULT_LINK_CONGESTION) : ''}`;
 
 /** The backup legs this topology has that the stored ones do not, by node pair, rank, cell and congestion. */
-export async function addedBackupLegs(cascadeId: string | null, topo: Topo): Promise<BackupLegPlan[]> {
+export async function addedBackupLegs(cascadeId: string | null, topo: Topo, all = false): Promise<BackupLegPlan[]> {
   const wanted = planBackupLegs(
     topo.positions as Parameters<typeof planBackupLegs>[0],
     topo.directions.map((d) => ({ ...d, tag: d.tag ?? 0 })) as Parameters<typeof planBackupLegs>[1],
   );
   if (wanted.length === 0) return [];
+  // 25.4: switching a stored cascade ON brings every leg of it to life, not only the ones this save adds.
+  if (all) return wanted;
   const stored = cascadeId
     ? await prisma.cascadeBackupLink.findMany({
         where: { cascadeId },
@@ -61,9 +63,9 @@ export async function addedBackupLegs(cascadeId: string | null, topo: Topo): Pro
   return wanted.filter((w) => !have.has(legKey(w)));
 }
 
-export async function assertAgentsKnowFailover(cascadeId: string | null, topo: Topo | undefined): Promise<void> {
+export async function assertAgentsKnowFailover(cascadeId: string | null, topo: Topo | undefined, all = false): Promise<void> {
   if (!topo) return;
-  const added = await addedBackupLegs(cascadeId, topo);
+  const added = await addedBackupLegs(cascadeId, topo, all);
   if (added.length === 0) return;
   const ids = [...new Set(added.flatMap((l) => [l.from, l.to]))];
   const nodes = await prisma.node.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, agentFeatures: true } });

@@ -352,6 +352,8 @@ interface BackupGate {
   cascadeId: string | null;
   enabled: boolean;
   topo: { positions: CascadePositionInput[]; directions: { tag?: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[] } | undefined;
+  /** 25.4: the save switches a stored cascade on, so every backup leg of it is asked, not only the added ones. */
+  all?: boolean;
 }
 
 /**
@@ -402,7 +404,7 @@ async function backupGateTopology(
  */
 async function assertBackupPortsFree(gate: BackupGate): Promise<void> {
   if (!gate.topo) return;
-  const added = await addedBackupLegs(gate.cascadeId, gate.topo);
+  const added = await addedBackupLegs(gate.cascadeId, gate.topo, gate.all === true);
   if (added.length === 0) return;
   const wanted: { nodeId: string; port: number; transport: Transport }[] = [];
   for (const l of added) {
@@ -3125,8 +3127,17 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
   // the cascade was created. Asked here for the same reason as on create, and
   // before the transaction: a refusal must not leave half a cascade behind.
   // 24.4: see create. Before the 23.5 forecast below: a refusal no consent lifts comes before a question that would be asked for nothing.
-  const backupGate: BackupGate = { cascadeId: id, enabled: willBeEnabled, topo: await backupGateTopology(id, positions, directions) };
-  await assertAgentsKnowFailover(id, backupGate.topo);
+  // 25.4: a toggle that switches a stored cascade on carries no topology, and its backup legs are asked all the same.
+  const backupGate: BackupGate = {
+    cascadeId: id,
+    enabled: willBeEnabled,
+    all: switchingOn,
+    topo:
+      switchingOn && !positions && !directions && gatePositions && gateDirections
+        ? { positions: gatePositions, directions: gateDirections }
+        : await backupGateTopology(id, positions, directions),
+  };
+  await assertAgentsKnowFailover(id, backupGate.topo, backupGate.all === true);
   await assertLinkPortsFree(hops ? receivingLinkPorts(hops, creds) : [], positions, directions, backupGate);
   // An edit re-picks the cells too, and this is the edit that matters: choosing
   // a QUIC cell for a direction that has been served over vless since C3 is one

@@ -54,6 +54,8 @@ export const hosts = {
       'chain-socks': 'the chain socks port',
       // Phase 7: an AmneziaWG entry hands its users to the chain by TPROXY.
       'chain-tproxy': 'the chain tproxy (AWG entry)',
+      // 23.3 / 25.4: the clash_api of a node whose chain has a backup link.
+      'chain-clash-api': 'the chain clash_api (backup link)',
     },
   },
 

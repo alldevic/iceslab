@@ -315,3 +315,51 @@ describe('the port check', () => {
     expect(res.statusCode).toBe(404);
   });
 });
+
+describe('the chain ports of a node that is in a cascade (25.4)', () => {
+  async function inCascade(enabled: boolean): Promise<string> {
+    const [a, z] = [await makeNode('ru-01'), await makeNode('nl-01')];
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/cascades',
+      headers: auth(),
+      payload: {
+        name: 'ru-nl',
+        enabled,
+        positions: [{ position: 0, nodeIds: [a], entryProtocol: 'xray', linkProtocol: 'vless' }],
+        directions: [{ countryCode: 'NL', nodeIds: [z] }],
+      } as never,
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return a;
+  }
+
+  it('tproxy 25000 (both sockets) and clash_api 25001 are taken before the agent reports them, enabled or not', async () => {
+    for (const enabled of [true, false]) {
+      await cleanDatabase();
+      token = await registerAndLogin(app);
+      const nodeId = await inCascade(enabled);
+      for (const transport of ['tcp', 'udp'] as const) {
+        expect((await check(nodeId, 25000, transport)).conflicts, `${enabled} ${transport}`).toEqual([
+          { kind: 'core-service', ownerKey: 'chain-tproxy', port: 25000, transport },
+        ]);
+      }
+      expect((await check(nodeId, 25001)).conflicts).toEqual([{ kind: 'core-service', ownerKey: 'chain-clash-api', port: 25001, transport: 'tcp' }]);
+      // The other socket of the clash port is free, and so is any other port.
+      expect((await check(nodeId, 25001, 'udp')).ok).toBe(true);
+      expect((await check(nodeId, 25002)).ok).toBe(true);
+    }
+  });
+
+  it('a node in no cascade keeps both ports, and the node\'s own report is not named twice', async () => {
+    const free = await makeNode('free-1');
+    expect((await check(free, 25000)).ok).toBe(true);
+    expect((await check(free, 25001)).ok).toBe(true);
+    const nodeId = await inCascade(true);
+    await prisma.node.update({
+      where: { id: nodeId },
+      data: { chainStatus: { running: true, reservedPorts: [{ owner: 'chain-clash-api', port: 25001, transport: 'tcp' }] } as never },
+    });
+    expect((await check(nodeId, 25001)).conflicts).toEqual([{ kind: 'core-service', ownerKey: 'chain-clash-api', port: 25001, transport: 'tcp' }]);
+  });
+});

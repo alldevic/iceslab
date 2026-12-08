@@ -146,3 +146,47 @@ describe('the ports of a backup link against what the agents report (24.4)', () 
     expect((await put(id, body(a, z, [{ linkProtocol: 'hy2' }, { linkProtocol: 'tuic' }]))).statusCode).toBe(200);
   });
 });
+
+describe('switching a stored cascade on asks the backup gates again (25.4)', () => {
+  const chainWith = (reserved: { owner: string; port: number; transport: string }[]) => ({ running: true, reservedPorts: reserved });
+
+  /** A cascade with one backup link, saved while the agents were new and switched off, then the agents are old. */
+  async function offWithBackup(): Promise<{ id: string; a: string; z: string }> {
+    const [a, z] = [await makeNode('ru-01', NEW), await makeNode('nl-01', NEW)];
+    const res = await create(body(a, z, [{ linkProtocol: 'hy2' }], { enabled: false }));
+    expect(res.statusCode, res.body).toBe(201);
+    return { id: JSON.parse(res.body).id as string, a, z };
+  }
+
+  it('the toggle alone is refused on an agent without chain-failover-2, and nothing is switched on', async () => {
+    const { id, a } = await offWithBackup();
+    await prisma.node.update({ where: { id: a }, data: { agentFeatures: ['chain-rollback'] } });
+    const r = await put(id, { enabled: true });
+    expect(r.statusCode, r.body).toBe(409);
+    expect(err(r).error).toBe('CHAIN_AGENT_TOO_OLD');
+    expect(err(r).nodes).toEqual([{ nodeName: 'ru-01', features: ['chain-rollback'], noData: false }]);
+    expect((await prisma.cascade.findUniqueOrThrow({ where: { id } })).enabled).toBe(false);
+    // Rename without the toggle is still not asked: the stored legs are not added.
+    expect((await put(id, { name: 'renamed' })).statusCode).toBe(200);
+  });
+
+  it('the toggle alone is refused over a port a core service of the node holds', async () => {
+    const { id, z } = await offWithBackup();
+    const port = backupLinkPort(1, 0);
+    await prisma.node.update({ where: { id: z }, data: { chainStatus: chainWith([{ owner: 'hysteria-auth', port, transport: 'udp' }]) } });
+    const r = await put(id, { enabled: true });
+    expect(r.statusCode, r.body).toBe(409);
+    expect(err(r).error).toBe('LINK_PORT_IN_USE');
+    expect(err(r).conflicts).toEqual([{ nodeName: 'nl-01', port, transport: 'udp', profileName: 'hysteria-auth', holder: 'core-service' }]);
+    expect((await prisma.cascade.findUniqueOrThrow({ where: { id } })).enabled).toBe(false);
+    await prisma.node.update({ where: { id: z }, data: { chainStatus: chainWith([]) } });
+    expect((await put(id, { enabled: true })).statusCode).toBe(200);
+  });
+
+  it('a cascade without a backup is switched on on an old agent as before', async () => {
+    const [a, z] = [await makeNode('ru-01'), await makeNode('nl-01')];
+    const res = await create(body(a, z, undefined, { enabled: false }));
+    const id = JSON.parse(res.body).id as string;
+    expect((await put(id, { enabled: true })).statusCode).toBe(200);
+  });
+});

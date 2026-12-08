@@ -193,7 +193,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
         ? await getChainForNode(node.id).then((c) => (c ? plainGroupsOf(c.config) : undefined)).catch(() => undefined)
         : undefined;
       const linkDerivation = result.chain
-        ? deriveLinkStates(storedChain?.linkStates, result.chain, linkCfg.thresholds, nowIso, groups)
+        ? deriveLinkStates(storedChain?.linkStates, result.chain, linkCfg.thresholds, nowIso, groups, result.features ?? node.agentFeatures)
         : null;
       const nextChain: StoredChainStatus | null | undefined =
         result.chain && linkDerivation

@@ -1,4 +1,5 @@
 import {
+  AGENT_FEATURE_CHAIN_FAILOVER_2,
   LINK_DOWN_DIALS_DEFAULT,
   LINK_DOWN_DIALS_MAX,
   LINK_DOWN_PROBES_DEFAULT,
@@ -114,7 +115,7 @@ function isPlainGroup(tag: string, groups: ChainGroups | undefined): boolean {
  * and the other groups' rows gone. Rows that carry `now` (an agent with a
  * clash_api credits the selected member itself) are left to `linkRows`.
  */
-function attributeGroups(links: ChainLinkStat[] | undefined, groups: ChainGroups | undefined): ChainLinkStat[] {
+function attributeGroups(links: ChainLinkStat[] | undefined, groups: ChainGroups | undefined, movesGroupDials: boolean): ChainLinkStat[] {
   const rows = (links ?? []).map((r) => ({ ...r }));
   const by = new Map(rows.map((r) => [r.tag, r]));
   const isGroupRow = (r: ChainLinkStat): boolean => r.group === undefined && r.now === undefined && isPlainGroup(r.tag, groups);
@@ -133,8 +134,12 @@ function attributeGroups(links: ChainLinkStat[] | undefined, groups: ChainGroups
     const target = legOf(r.tag);
     if (target === undefined) continue;
     const t = by.get(target);
-    if (t) t.failedDials2m += r.failedDials2m;
-    else {
+    // 25.4: an agent that already credits a one-member group's dials to its member (`chain-failover-2`, 24.2
+    // parseSingles) reports the member's row with them in it: adding the group's again counted each failed dial
+    // twice. An older agent leaves them on the group, as other failures than the member's own: summed (24.5).
+    if (t) {
+      if (!movesGroupDials) t.failedDials2m += r.failedDials2m;
+    } else {
       const made: ChainLinkStat = { tag: target, failedDials2m: r.failedDials2m };
       rows.push(made);
       by.set(target, made);
@@ -205,13 +210,15 @@ export function deriveLinkStates(
   th: LinkThresholds,
   nowIso: string,
   groups?: ChainGroups,
+  /** 25.4: the node's `agent_features`; with `chain-failover-2` the agent has moved a one-member group's dials onto the member. */
+  agentFeatures?: readonly string[],
 ): LinkDerivation {
   // A group is not a link, and what was stored for one (before 24.5) goes quietly.
   const prev = new Map((stored ?? []).filter((s) => !isPlainGroup(s.tag, groups) || s.group !== undefined).map((s) => [s.tag, s]));
   // A chain that is not running says nothing about its links.
   if (!chain.running) return { states: [...prev.values()], changes: [] };
 
-  const listed = attributeGroups(chain.links, groups);
+  const listed = attributeGroups(chain.links, groups, agentFeatures?.includes(AGENT_FEATURE_CHAIN_FAILOVER_2) === true);
   const rows = linkRows(listed);
   // 23.8: the selector groups that stand off their first member.
   const away = new Map<string, { switchedAt?: string }>();

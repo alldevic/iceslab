@@ -1,6 +1,7 @@
 import { LINK_CELL_TRANSPORTS, type ChainStatus, type LinkCell, type NodeCores, type Transport } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
 import { LINK_PORT_BASE } from '../cascades/cascade.config.js';
+import { CHAIN_CLASH_API_PORT, CHAIN_TPROXY_PORT } from '../cascades/chain.ports.js';
 
 /**
  * Who holds a port on a node.
@@ -101,7 +102,7 @@ export async function portClaimsOnNode(
   if (ports.length === 0) return { owners: [], certainty: 'full' };
   const wanted = [...new Set(ports)];
 
-  const [bindings, links, backupLinks, tunnels, legacy, node] = await Promise.all([
+  const [bindings, links, backupLinks, tunnels, legacy, node, inChain] = await Promise.all([
     prisma.profileNodeBinding.findMany({
       where: {
         nodeId,
@@ -128,6 +129,7 @@ export async function portClaimsOnNode(
     }),
     legacyHopLinkPorts(nodeId, wanted),
     prisma.node.findUnique({ where: { id: nodeId }, select: { cores: true, chainStatus: true } }),
+    nodeHasChainPorts(nodeId, wanted),
   ]);
 
   const owners: PortOwner[] = bindings.map((b) => ({
@@ -175,9 +177,15 @@ export async function portClaimsOnNode(
   const reserved = [
     ...(inventory?.cores ?? []).flatMap((c) => c.reservedPorts ?? []),
     ...(chain?.reservedPorts ?? []),
+    ...inChain,
   ];
+  const held = new Set<string>();
   for (const rp of reserved) {
     if (!wanted.includes(rp.port)) continue;
+    // 25.4: the node's own report and the static claim below name the same socket.
+    const key = `${rp.owner}:${rp.port}:${rp.transport}`;
+    if (held.has(key)) continue;
+    held.add(key);
     owners.push({
       kind: 'core-service',
       ownerKey: rp.owner,
@@ -187,6 +195,33 @@ export async function portClaimsOnNode(
   }
 
   return { owners, certainty: certaintyOf(inventory) };
+}
+
+/**
+ * 25.4: the chain's tproxy (25000, TCP and UDP) and clash_api (25001, TCP)
+ * ports of a node that is a member of a cascade, enabled or not. The agent
+ * reports them only while the chain holds them, so a profile saved before the
+ * cascade is switched on, or before the backup link is pushed, would take the
+ * port the chain then fails to bind. Asked only when the question names one of
+ * the two ports, and only of a node that is in a cascade at all: on any other
+ * node the ports stay the operator's.
+ */
+async function nodeHasChainPorts(
+  nodeId: string,
+  wanted: number[],
+): Promise<{ owner: string; port: number; transport: Transport }[]> {
+  if (!wanted.includes(CHAIN_TPROXY_PORT) && !wanted.includes(CHAIN_CLASH_API_PORT)) return [];
+  const [hop, position, direction] = await Promise.all([
+    prisma.cascadeHop.findFirst({ where: { nodeId }, select: { id: true } }),
+    prisma.cascadePositionNode.findFirst({ where: { nodeId }, select: { nodeId: true } }),
+    prisma.cascadeDirectionNode.findFirst({ where: { nodeId }, select: { nodeId: true } }),
+  ]);
+  if (!hop && !position && !direction) return [];
+  return [
+    { owner: 'chain-tproxy', port: CHAIN_TPROXY_PORT, transport: 'tcp' },
+    { owner: 'chain-tproxy', port: CHAIN_TPROXY_PORT, transport: 'udp' },
+    { owner: 'chain-clash-api', port: CHAIN_CLASH_API_PORT, transport: 'tcp' },
+  ];
 }
 
 /**
