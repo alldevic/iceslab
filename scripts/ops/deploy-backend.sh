@@ -54,6 +54,11 @@ STEP_TOTAL=4
 if [[ "${ICESLAB_DEPLOY_REEXEC:-0}" == 1 ]]; then
     # The previous copy of this script synced and handed over to this one.
     SHA_AFTER=$(git_short_sha)
+    # The copy that synced may be from before 25.6 and not export the commit
+    # (the first move off such a copy built the image without it, and the panel
+    # printed a branch link): take it from the checkout, as deploy.sh does.
+    ICESLAB_COMMIT="${ICESLAB_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}"
+    export ICESLAB_COMMIT
     step 1 "sync source (done before the hand-over: ${SHA_BEFORE:-?} -> ${SHA_AFTER})"
     step_done
 else

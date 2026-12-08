@@ -181,7 +181,7 @@ func runUninstallWith(t *testing.T, o uninstallOpts) uninstallRun {
 		"KNOWN_ENGINES=\"xray singbox hysteria amneziawg mtproto mtprotoproxy wireguard mieru naive\"\n" +
 		"CORE_PROCESSES=\"xray sing-box hysteria mtg caddy-naive mita\"\n" +
 		"MTPROTOPROXY_SCRIPT_PATH=/nonexistent/mtprotoproxy.py\n" +
-		"CHAIN_CONFIG_PATH=/etc/iceslab-node/chain/config.json\n" + installerFunc(t, "stop_chain") +
+		"CHAIN_CONFIG_PATH=/etc/iceslab-node/chain/config.json\n" + installerFunc(t, "stop_chain_scopes") + installerFunc(t, "stop_chain") +
 		installerFunc(t, "bootstrap_of") + installerFunc(t, "stop_cores") + installerFunc(t, "remove_cores") +
 		isolated(installerFunc(t, "do_uninstall"), machine) + installerFunc(t, "uninstall_all") +
 		// After the installer's own: what is on this fake machine.

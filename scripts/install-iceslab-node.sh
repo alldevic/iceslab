@@ -203,10 +203,13 @@
 #     # touched unless named: --upgrade --engines singbox,xray runs those cores'
 #     # bootstraps (the panel's own core versions are the node page's business).
 #     # The previous binary is kept as /usr/local/bin/iceslab-node.prev. The
-#     # upgrade counts as done when, for ~30 s after the restart, the unit stays
-#     # active, its NRestarts does not grow and the agent's port answers; if it
-#     # does not, the previous binary is put back and the agent restarted, and
-#     # the installer exits non-zero. To go back by hand: systemctl stop
+#     # upgrade counts as done when the agent writes its restore marker
+#     # (/run/iceslab-node/restore.json, within UPGRADE_VERIFY_SEC, 120 s) with
+#     # no core that was up before listed as not started, and then, for ~30 s,
+#     # the unit stays active, its NRestarts does not grow and the agent's port
+#     # answers; if it does not, the previous binary is put back and the agent
+#     # restarted (an agent from before 23.6 also has the chain's scope stopped
+#     # first), and the installer exits non-zero. To go back by hand: systemctl stop
 #     # iceslab-node; systemctl stop 'iceslab-chain-*.scope'; cp -p
 #     # /usr/local/bin/iceslab-node.prev /usr/local/bin/iceslab-node;
 #     # systemctl start iceslab-node.
@@ -683,6 +686,11 @@ do_uninstall() {
   log "Removing binary"
   rm -f /usr/local/bin/iceslab-node /usr/local/bin/iceslab-node.prev /usr/local/bin/iceslab-node.new
   rm -f /usr/local/bin/iceslab-node.prev.tmp /usr/local/bin/iceslab-node.rb "${CHAIN_LOGROTATE:-/etc/logrotate.d/iceslab-node-chain}"
+  if [[ -e "${LOGROTATE_DROPIN:-/etc/systemd/system/logrotate.service.d/iceslab-node.conf}" ]]; then
+    rm -f "${LOGROTATE_DROPIN:-/etc/systemd/system/logrotate.service.d/iceslab-node.conf}"
+    rmdir /etc/systemd/system/logrotate.service.d 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
 
   log "Removing env directory (/etc/iceslab-node)"
   rm -rf /etc/iceslab-node
@@ -807,11 +815,14 @@ find_ssh_connection() {
 # (23.6). Its transient scope(s) first, then whatever still runs the agent's
 # chain config, by its command line (a chain a pre-23.6 agent started has no scope).
 CHAIN_CONFIG_PATH=/etc/iceslab-node/chain/config.json
-stop_chain() {
+stop_chain_scopes() {
   local u
   for u in $(systemctl list-units --plain --no-legend --all 'iceslab-chain-*.scope' 2>/dev/null | awk '{print $1}' || true); do
     systemctl stop "$u" >/dev/null 2>&1 || true
   done
+}
+stop_chain() {
+  stop_chain_scopes
   pkill -TERM -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5; do
     pgrep -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || return 0
@@ -848,16 +859,66 @@ agent_answers() {
 
 agent_nrestarts() { systemctl show -p NRestarts --value iceslab-node 2>/dev/null || true; }
 
-# verify_agent_upgrade: the restarted agent is trusted only after UPGRADE_VERIFY_SEC
-# (30) seconds in which the unit stays active, NRestarts does not move (an agent
-# that starts, answers once and dies a few seconds later is restarted by
-# systemd: Restart=always) and the port answers, from its first answer to the
-# last second. Sets UPGRADE_VERIFY_WHY on failure.
+# The agent's restore marker (26.1): written atomically after the agent has
+# restored its cores and the chain, one JSON object, e.g.
+#   {"agentStartedAt":"...","finishedAt":"...","version":"...",
+#    "cores":[{"name":"xray","ok":true},{"name":"x","ok":false,"error":"..."}],
+#    "chain":{"ok":true,"adopted":true}}
+# The installer carries no JSON tool (no jq, no python3 on a bare node), so the
+# cores are read with sed/grep; this function is the only place that knows the
+# shape. The error texts are cut out first: they hold braces and quotes.
+RESTORE_MARKER=${RESTORE_MARKER:-/run/iceslab-node/restore.json}
+# restore_marker_cores <file> <true|false>: the names of the cores the marker
+# lists with that ok.
+restore_marker_cores() {
+  tr -d '\n' <"$1" 2>/dev/null |
+    sed 's/\\"//g; s/"error"[[:space:]]*:[[:space:]]*"[^"]*"//g' |
+    grep -o '{[^{}]*}' |
+    grep -E "\"ok\"[[:space:]]*:[[:space:]]*$2" |
+    sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true
+}
+
+# restore_marker_verdict <file> <ok-before> <known>: 0 when no core that has to
+# be up is down; else prints the names. ok-before is the cores the previous
+# agent's marker listed as up (a core that was already down before the upgrade
+# is not the upgrade's fault). known=1: the previous agent left a marker, so
+# ok-before is the whole truth. known=0 (the first upgrade from an agent older
+# than 26.1, which writes none): nothing to compare with, and a core that has
+# been refusing its config for months would roll every such upgrade back, so
+# the cores that did not start are named in a warning and do not fail it.
+restore_marker_verdict() {
+  local n bad="" down
+  down=$(restore_marker_cores "$1" false)
+  if [[ "${3:-0}" != 1 ]]; then
+    [[ -z "$down" ]] || warn "the new agent did not start: $(tr '\n' ' ' <<<"$down")(the agent before it left no restore marker to compare with: not rolled back; check them)" >&2
+    return 0
+  fi
+  for n in $down; do
+    if grep -qxF -- "$n" <<<"$2"; then bad+="${bad:+, }$n"; fi
+  done
+  [[ -z "$bad" ]] || { printf '%s' "$bad"; return 1; }
+}
+
+# verify_agent_upgrade: the restarted agent is trusted only after, in this order:
+#  1. READY, within UPGRADE_VERIFY_SEC (120): the agent's restore marker
+#     (RESTORE_MARKER, newer than VERIFY_STAMP, the file touched before the
+#     restart) when the new binary writes one; otherwise (a ref older than 26.1)
+#     its port answering. A marker that lists a core which was up before the
+#     upgrade as down (restore_marker_verdict) fails here.
+#  2. UPGRADE_WATCH_SEC (30) seconds in which the unit stays active, NRestarts
+#     does not move (an agent that starts, answers once and dies a few seconds
+#     later is restarted by systemd: Restart=always) and the port answers, from
+#     its first answer to the last second.
+# The restore of the cores comes before the agent's port opens, so a node with
+# many cores answers late: that is what the long first window is for. Sets
+# UPGRADE_VERIFY_WHY on failure. VERIFY_PREV_OK: see restore_marker_verdict.
 verify_agent_upgrade() {
-  local window="${UPGRADE_VERIFY_SEC:-30}" n0 n i answered=0
+  local window="${UPGRADE_VERIFY_SEC:-120}" watch="${UPGRADE_WATCH_SEC:-30}"
+  local n0 n i answered=0 ready=0 markered=0 bad
   UPGRADE_VERIFY_WHY=""
+  grep -aq 'restore\.json' "$AGENT_BIN" 2>/dev/null && markered=1
   n0=$(agent_nrestarts)
-  for ((i = 1; i <= window; i++)); do
+  for ((i = 1; i <= window && ready == 0; i++)); do
     sleep 1
     if ! systemctl is-active --quiet iceslab-node 2>/dev/null || systemctl is-failed --quiet iceslab-node 2>/dev/null; then
       UPGRADE_VERIFY_WHY="the unit is not active ${i}s after the restart"
@@ -868,15 +929,46 @@ verify_agent_upgrade() {
       UPGRADE_VERIFY_WHY="the agent was restarted by systemd (NRestarts ${n0:-?} -> ${n:-?}) ${i}s after the restart"
       return 1
     fi
+    if [[ $markered -eq 1 ]]; then
+      if [[ -s "$RESTORE_MARKER" && "$RESTORE_MARKER" -nt "${VERIFY_STAMP:-/nonexistent}" ]]; then
+        if ! bad=$(restore_marker_verdict "$RESTORE_MARKER" "${VERIFY_PREV_OK:-}" "${VERIFY_PREV_KNOWN:-0}"); then
+          UPGRADE_VERIFY_WHY="the agent's restore marker lists a core that was up before the upgrade as not started: ${bad}"
+          return 1
+        fi
+        ready=1
+      fi
+    elif agent_answers; then
+      ready=1
+    fi
+  done
+  if [[ $ready -eq 0 ]]; then
+    if [[ $markered -eq 1 ]]; then
+      UPGRADE_VERIFY_WHY="the agent wrote no restore marker (${RESTORE_MARKER}) in ${window}s"
+    else
+      UPGRADE_VERIFY_WHY="the agent never answered on its port in ${window}s"
+    fi
+    return 1
+  fi
+  for ((i = 1; i <= watch; i++)); do
+    sleep 1
+    if ! systemctl is-active --quiet iceslab-node 2>/dev/null || systemctl is-failed --quiet iceslab-node 2>/dev/null; then
+      UPGRADE_VERIFY_WHY="the unit is not active ${i}s into the watch after the restore"
+      return 1
+    fi
+    n=$(agent_nrestarts)
+    if [[ "$n" != "$n0" ]]; then
+      UPGRADE_VERIFY_WHY="the agent was restarted by systemd (NRestarts ${n0:-?} -> ${n:-?}) ${i}s into the watch after the restore"
+      return 1
+    fi
     if agent_answers; then
       answered=1
     elif [[ $answered -eq 1 ]]; then
-      UPGRADE_VERIFY_WHY="the agent stopped answering on its port ${i}s after the restart"
+      UPGRADE_VERIFY_WHY="the agent stopped answering on its port ${i}s into the watch after the restore"
       return 1
     fi
   done
   if [[ $answered -ne 1 ]]; then
-    UPGRADE_VERIFY_WHY="the agent never answered on its port in ${window}s"
+    UPGRADE_VERIFY_WHY="the agent never answered on its port in the ${watch}s after the restore"
     return 1
   fi
   return 0
@@ -884,9 +976,18 @@ verify_agent_upgrade() {
 
 # rollback_agent_upgrade: the previous binary back (a copy: .prev stays for the
 # next manual rollback) and the agent restarted. 1 when there is none to put back.
+# An agent from before 23.6 does not know the chain's scope (no "iceslab-chain-"
+# in its binary): it would start a second chain on the ports the new agent's
+# scope still holds. The scope goes first, and chain.pid / chain.refused with it
+# (they describe a process and a verdict of the agent being rolled back). An
+# agent that knows the scope adopts the running chain.
 rollback_agent_upgrade() {
   [[ -f "$AGENT_BIN.prev" ]] || return 1
   systemctl stop iceslab-node >/dev/null 2>&1 || true
+  if ! grep -aq 'iceslab-chain-' "$AGENT_BIN.prev" 2>/dev/null; then
+    stop_chain_scopes
+    rm -f "$(dirname "$CHAIN_CONFIG_PATH")/chain.pid" "$(dirname "$CHAIN_CONFIG_PATH")/chain.refused"
+  fi
   cp -p "$AGENT_BIN.prev" "$AGENT_BIN.rb" && mv -f "$AGENT_BIN.rb" "$AGENT_BIN" || return 1
   systemctl restart iceslab-node.service >/dev/null 2>&1 || true
   sleep "${UPGRADE_ROLLBACK_WAIT_SEC:-3}"
@@ -900,9 +1001,17 @@ rollback_agent_upgrade() {
 # too: an existing node gets it without a reinstall. chain.log is 0600 and holds
 # the domains of the connections the chain carried: keep it out of backups of
 # /etc/iceslab-node.
+#
+# Debian's logrotate.service runs with ProtectSystem=full: /etc is read-only to
+# it, the rotation of chain.log fails with EROFS and the unit sits in failed
+# every day. The drop-in opens just the chain directory (with "-": a node that
+# never ran a chain has no such directory, and a missing ReadWritePaths= entry
+# would fail the whole unit).
 CHAIN_LOGROTATE=/etc/logrotate.d/iceslab-node-chain
+LOGROTATE_DROPIN=/etc/systemd/system/logrotate.service.d/iceslab-node.conf
 install_chain_logrotate() {
   [[ -d "$(dirname "$CHAIN_LOGROTATE")" ]] || return 0
+  install_logrotate_dropin
   cat >"$CHAIN_LOGROTATE" <<'EOF'
 /etc/iceslab-node/chain/chain.log {
     daily
@@ -915,6 +1024,15 @@ install_chain_logrotate() {
     delaycompress
 }
 EOF
+}
+
+install_logrotate_dropin() {
+  local want
+  want=$'[Service]\nReadWritePaths=-/etc/iceslab-node/chain\n'
+  [[ "$(cat "$LOGROTATE_DROPIN" 2>/dev/null || true)" == "${want%$'\n'}" ]] && return 0
+  mkdir -p "$(dirname "$LOGROTATE_DROPIN")" || return 0
+  printf '%s' "$want" >"$LOGROTATE_DROPIN" || return 0
+  systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
 # upgrade_tail (--upgrade): the agent binary is already replaced. Optionally the
@@ -932,13 +1050,20 @@ upgrade_tail() {
     export HYSTERIA_PORT_RANGE="$HY_PORT_RANGE"
     install_engines "$ICESLAB_NODE_DIR/apps/node/scripts"
   fi
+  # The marker of the run being replaced (if any): which cores were up, and the
+  # stamp a marker has to be newer than to be the new run's.
+  VERIFY_PREV_OK=""; VERIFY_PREV_KNOWN=0
+  if [[ -s "$RESTORE_MARKER" ]]; then VERIFY_PREV_OK=$(restore_marker_cores "$RESTORE_MARKER" true); VERIFY_PREV_KNOWN=1; fi
+  VERIFY_STAMP=$(mktemp) || VERIFY_STAMP=""
   log "Restarting iceslab-node (the agent only; the clients of the node's own cores reconnect within 2-4 s)"
   systemctl restart iceslab-node.service
-  log "Watching the agent for ${UPGRADE_VERIFY_SEC:-30}s (active, no restarts, port answering)"
+  log "Waiting for the agent's restore marker (up to ${UPGRADE_VERIFY_SEC:-120}s), then watching it for ${UPGRADE_WATCH_SEC:-30}s (active, no restarts, port answering)"
   if verify_agent_upgrade; then
     ready=true
-    ok "iceslab-node ${AGENT_VERSION} stayed active and answered for ${UPGRADE_VERIFY_SEC:-30}s, no restarts"
+    rm -f "$VERIFY_STAMP"
+    ok "iceslab-node ${AGENT_VERSION} restored its cores, stayed active and answered for ${UPGRADE_WATCH_SEC:-30}s, no restarts"
   else
+    rm -f "$VERIFY_STAMP"
     warn "iceslab-node ${AGENT_VERSION} failed the upgrade check: ${UPGRADE_VERIFY_WHY}"
     warn "Check: journalctl -u iceslab-node -e -o short-iso"
     if rollback_agent_upgrade; then

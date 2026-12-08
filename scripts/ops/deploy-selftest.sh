@@ -111,6 +111,8 @@ mkdir -p "$BIN"
 cat > "${BIN}/docker" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+# What a build would bake in (26.2): the commit the compose build arg reads.
+case "$*" in *' build '*) printf '%s\n' "${ICESLAB_COMMIT:-}" >> "${FAKE_DOCKER_LOG}.commit" ;; esac
 if [[ -n "${FAKE_DOCKER_FAIL:-}" ]]; then
     case "$*" in
         $FAKE_DOCKER_FAIL) exit 17 ;;
@@ -274,6 +276,23 @@ else
     bad "a handed-over run did not skip the sync or did not complete:
 $(sed 's/^/      /' "${LOG}.out")"
 fi
+
+note "the commit baked into the image (26.2)"
+# A hand-over from a copy that does not export ICESLAB_COMMIT (before 25.6) must
+# still build with it: deploy-backend.sh takes it from the checkout.
+head_sha="$(git -C "$ROOT" rev-parse HEAD)"
+for script in deploy.sh deploy-backend.sh; do
+    rm -f "${LOG}.commit"
+    : > "$LOG"
+    (cd "$ROOT" && env -u ICESLAB_COMMIT PATH="${BIN}:${PATH}" FAKE_DOCKER_LOG="$LOG" \
+        CADDYFILE_PATH="${WORK}/no-such-caddy/Caddyfile" ICESLAB_DEPLOY_REEXEC=1 \
+        bash "${SCRIPT_DIR}/${script}" >"${LOG}.out" 2>&1)
+    if [[ -s "${LOG}.commit" ]] && ! grep -qvx "$head_sha" "${LOG}.commit"; then
+        ok "$script after a hand-over builds with ICESLAB_COMMIT=HEAD"
+    else
+        bad "$script after a hand-over built with: $(tr '\n' ' ' < "${LOG}.commit" 2>/dev/null || echo nothing)"
+    fi
+done
 
 # ───── The order the comments insist on ─────
 note "build before migrate"
