@@ -1825,11 +1825,14 @@ function LinkAlertFields() {
   const qc = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
   const data = settingsQuery.data;
-  const [draft, setDraft] = useState<{ dials?: string; probes?: string }>({});
+  const [draft, setDraft] = useState<{ dials?: string; probes?: string; recover?: string; hold?: string }>({});
   const dials = draft.dials ?? (data?.linkDownDials ?? '').toString();
   const probes = draft.probes ?? (data?.linkDownProbes ?? '').toString();
+  const recover = draft.recover ?? (data?.linkRecoverDials ?? '').toString();
+  const hold = draft.hold ?? (data?.linkRecoverHold ?? '').toString();
   const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
-  const bad = [dials, probes].some((v) => v.trim() !== '' && (!/^\d{1,6}$/.test(v.trim()) || Number(v) < 1));
+  const bad = [dials, probes, recover].some((v) => v.trim() !== '' && (!/^\d{1,6}$/.test(v.trim()) || Number(v) < 1));
+  const badHold = hold.trim() !== '' && (!/^\d{1,4}$/.test(hold.trim()) || Number(hold) > 3600);
   const done = {
     onSuccess: () => {
       setDraft({});
@@ -1841,7 +1844,8 @@ function LinkAlertFields() {
   };
   const toggle = useMutation({ mutationFn: (linkAlerts: boolean) => updateSettings({ linkAlerts }), ...done });
   const save = useMutation({
-    mutationFn: () => updateSettings({ linkDownDials: num(dials), linkDownProbes: num(probes) }),
+    mutationFn: () =>
+      updateSettings({ linkDownDials: num(dials), linkDownProbes: num(probes), linkRecoverDials: num(recover), linkRecoverHold: num(hold) }),
     ...done,
   });
   return (
@@ -1869,8 +1873,24 @@ function LinkAlertFields() {
         error={bad ? t('settings.linkAlerts.badNumber') : undefined}
         onChange={(e) => setDraft({ ...draft, probes: e.currentTarget.value })}
       />
+      <TextInput
+        label={t('settings.linkAlerts.recoverDials')}
+        placeholder="25"
+        value={recover}
+        disabled={!data}
+        error={bad ? t('settings.linkAlerts.badNumber') : undefined}
+        onChange={(e) => setDraft({ ...draft, recover: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.linkAlerts.recoverHold')}
+        placeholder="120"
+        value={hold}
+        disabled={!data}
+        error={badHold ? t('settings.linkAlerts.badHold') : undefined}
+        onChange={(e) => setDraft({ ...draft, hold: e.currentTarget.value })}
+      />
       <Box>
-        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate()}>
+        <Action icon="tick" disabled={!data || bad || badHold || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate()}>
           {t('common.save')}
         </Action>
       </Box>

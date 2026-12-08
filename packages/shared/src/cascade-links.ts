@@ -83,6 +83,13 @@ export const LINK_DOWN_DIALS_MAX = 100000;
 export const LINK_DOWN_PROBES_MAX = 100;
 /** 23.4: polls in a row under the thresholds before a down link is up again. */
 export const LINK_RECOVER_POLLS = 2;
+/** 24.5: seconds without a sign of failure before a down link is up again (`linkRecoverHold`, 0..3600). */
+export const LINK_RECOVER_HOLD_DEFAULT = 120;
+export const LINK_RECOVER_HOLD_MAX = 3600;
+/** 24.5: failed dials below which a down link may start to recover (`linkRecoverDials`); null = a quarter of `linkDownDials`. */
+export function linkRecoverDialsDefault(downDials: number): number {
+  return Math.max(1, Math.ceil(downDials / 4));
+}
 
 /** The only part of a step this counter reads. */
 export interface CascadeStepNodes {

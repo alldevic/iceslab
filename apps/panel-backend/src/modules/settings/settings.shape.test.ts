@@ -68,6 +68,8 @@ const WRITABLE = [
   'linkAlerts',
   'linkDownDials',
   'linkDownProbes',
+  'linkRecoverDials',
+  'linkRecoverHold',
 ];
 
 describe('the settings response', () => {

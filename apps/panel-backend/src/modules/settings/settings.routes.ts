@@ -22,6 +22,8 @@ import { checkDnsRules, RoutingPresetRulesError } from '../routing-presets/routi
 import { ChainRestartRequiredError } from '../cascades/chain-restart.js';
 import { chainRestartBySettings } from '../cascades/cascade.service.js';
 import { CHAIN_PROBE_SETTING_KEYS } from '../cascades/chain-probe-settings.js';
+import { announceDownLinks } from '../nodes/chain-links.js';
+import { getLogger } from '../../lib/infra/logger.js';
 import { audit } from '../audit/audit.hook.js';
 import { getCategorySource, parseCategorySource } from '../geo-sets/geo-category-source.js';
 import { assertCategorySource, GeoCategorySourceError, nodesTouchedBySource } from '../geo-sets/geo-category-check.js';
@@ -129,6 +131,10 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *                                                   about the links of a cascade's chain and
  *                                                   when a link counts as down (23.4). Default
  *                                                   on, 100 failed dials in 2 min, 3 failed probes.
+ *   - `linkRecoverDials` (1..100000), `linkRecoverHold` (0..3600 s) - when a link that is down is
+ *                                                   up again: fewer failed dials than this and no
+ *                                                   sign of failure for the hold (24.5). Default a
+ *                                                   quarter of linkDownDials, 120 s.
  *   - `linkReturnAfter` (seconds, 1..86400)        - how long a primary link must be healthy in a row
  *                                                   before the agent returns a group with a backup
  *                                                   to it (23.8). Default 180. At least twice
@@ -350,6 +356,11 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         ),
       );
       const changed = entries.filter(([k, v]) => stored.get(k) !== stableJson(v)).map(([k]) => k);
+      // 24.5: alerts were off (the state of the links was kept) and are on now.
+      const alertsWereOff =
+        input.linkAlerts !== false &&
+        input.linkAlerts !== undefined &&
+        (await prisma.appSetting.findUnique({ where: { key: 'linkAlerts' }, select: { value: true } }))?.value === false;
       if (defaultChanged && !changed.includes(DEFAULT_PRESET_KEY)) changed.push(DEFAULT_PRESET_KEY);
       if (changed.length > 0) {
         audit(req, {
@@ -374,6 +385,9 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         });
       }
       await pushDnsNodes(chainPush);
+      if (alertsWereOff) {
+        await announceDownLinks().catch((err: unknown) => getLogger().warn({ err }, '[settings] announcing the links that are down failed'));
+      }
       await pushDnsNodes(defaultPush);
       await pushDnsNodes(sourceNodes);
       if (dnsPlan.length > 0) await pushDnsNodes(await prisma.$transaction((tx) => writeDnsPlan(tx, dnsPlan)));

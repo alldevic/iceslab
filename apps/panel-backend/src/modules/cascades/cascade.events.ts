@@ -108,7 +108,9 @@ export function registerCascadeEventHandlers(): void {
   // node, the link and the cascades it carries; the state is already stored, so
   // there is no message a poll for as long as the link stays down.
   eventBus.on('cascade.link-changed', (e) => {
-    const where = e.cascades.length > 0 ? `\ncascade: \`${escapeMarkdown(e.cascades.map((c) => c.name).join(', '))}\`` : '';
+    const where =
+      (e.cascades.length > 0 ? `\ncascade: \`${escapeMarkdown(e.cascades.map((c) => c.name).join(', '))}\`` : '') +
+      (e.cascades.some((c) => c.step) ? `\nstep: \`${escapeMarkdown(e.cascades.flatMap((c) => (c.step ? [c.step] : [])).join('; '))}\`` : '');
     const link = `\nnode: \`${escapeMarkdown(e.nodeName)}\`\nlink: \`${escapeMarkdown(e.tag)}\``;
     if (e.state === 'down') {
       const why =

@@ -76,6 +76,9 @@ export interface AdminSettings extends PublicSettings {
   linkAlerts?: boolean | null;
   linkDownDials?: number | null;
   linkDownProbes?: number | null;
+  /** 24.5: failed dials below which a down link may recover (null = a quarter of linkDownDials) and the quiet hold, s (null = 120). */
+  linkRecoverDials?: number | null;
+  linkRecoverHold?: number | null;
   /** 22.2: the geo sets `geosite:`/`geoip:` mean; null/absent = the built-in ones. */
   geoCategorySource?: { geosite: string; geoip: string } | null;
   /** R3-b - raw custom xray routing rules. */
@@ -203,6 +206,8 @@ export interface UpdateSettingsInput {
   linkAlerts?: boolean;
   linkDownDials?: number | null;
   linkDownProbes?: number | null;
+  linkRecoverDials?: number | null;
+  linkRecoverHold?: number | null;
   geoCategorySource?: { geosite: string; geoip: string } | null;
   subscriptionCustomRoutingRules?: Record<string, unknown>[] | null;
   subscriptionCustomDomainLists?: {

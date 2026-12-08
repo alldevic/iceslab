@@ -137,7 +137,8 @@ export interface DomainEventMap {
     state: 'up' | 'down';
     failedDials2m: number;
     consecutiveFails?: number;
-    cascades: { id: string; name: string }[];
+    /** `step` (24.5): the node the link leaves and the node(s) it leads to. */
+    cascades: { id: string; name: string; step?: string }[];
   };
   // geo.rolledOut → a rollout moved these nodes' pins of one geo set (phase
   // 9.2). Their next push lays out the new file and names it, so they need

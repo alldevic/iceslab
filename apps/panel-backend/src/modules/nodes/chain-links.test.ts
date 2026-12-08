@@ -4,6 +4,7 @@ import type { ChainLinkStat, ChainLinkState, StoredChainStatus } from '@iceslab/
 import {
   DEFAULT_LINK_THRESHOLDS,
   chainWorthWriting,
+  plainGroupsOf,
   deriveLinkStates,
   linkSettingsOf,
   storedChainOf,
@@ -12,6 +13,9 @@ import {
 const T0 = '2026-12-08T10:00:00.000Z';
 const T1 = '2026-12-08T10:00:30.000Z';
 const T2 = '2026-12-08T10:01:00.000Z';
+const T3 = '2026-12-08T10:02:00.000Z';
+const T4 = '2026-12-08T10:03:00.000Z';
+const T5 = '2026-12-08T10:04:00.000Z';
 
 const member = (tag: string, extra: Partial<ChainLinkStat> = {}): ChainLinkStat => ({
   tag,
@@ -50,9 +54,9 @@ describe('deriveLinkStates: thresholds', () => {
   });
 
   it('the operator thresholds are used', () => {
-    const d = deriveLinkStates(null, run([member('m1', { failedDials2m: 10, consecutiveFails: 1 })]), { dials: 10, probes: 5 }, T0);
+    const d = deriveLinkStates(null, run([member('m1', { failedDials2m: 10, consecutiveFails: 1 })]), { ...DEFAULT_LINK_THRESHOLDS, dials: 10, probes: 5 }, T0);
     expect(d.states[0]!.state).toBe('down');
-    const e = deriveLinkStates(null, run([member('m1', { failedDials2m: 1, consecutiveFails: 5 })]), { dials: 500, probes: 5 }, T0);
+    const e = deriveLinkStates(null, run([member('m1', { failedDials2m: 1, consecutiveFails: 5 })]), { ...DEFAULT_LINK_THRESHOLDS, dials: 500, probes: 5 }, T0);
     expect(e.states[0]!.state).toBe('down');
   });
 
@@ -80,31 +84,81 @@ describe('deriveLinkStates: hysteresis', () => {
     expect(d.changes).toEqual([]);
   });
 
-  it('one quiet poll is not recovery, the second is', () => {
-    const first = deriveLinkStates(down(), run([member('m1', { failedDials2m: 0 })]), DEFAULT_LINK_THRESHOLDS, T1);
+  const NO_HOLD = { ...DEFAULT_LINK_THRESHOLDS, holdSec: 0 };
+
+  it('one quiet poll is not recovery, the second is (no hold)', () => {
+    const first = deriveLinkStates(down(), run([member('m1', { failedDials2m: 0 })]), NO_HOLD, T1);
     expect(first.states[0]).toMatchObject({ state: 'down', recovering: 1, since: T0 });
     expect(first.changes).toEqual([]);
-    const second = deriveLinkStates(first.states, run([member('m1', { failedDials2m: 0 })]), DEFAULT_LINK_THRESHOLDS, T2);
+    const second = deriveLinkStates(first.states, run([member('m1', { failedDials2m: 0 })]), NO_HOLD, T2);
     expect(second.states[0]).toMatchObject({ state: 'up', since: T2 });
     expect(second.states[0]).not.toHaveProperty('recovering');
     expect(second.changes).toEqual([{ tag: 'm1', group: 'out-d1', to: 'up', failedDials2m: 0 }]);
   });
 
   it('a relapse between the two quiet polls resets the count', () => {
-    const first = deriveLinkStates(down(), run([member('m1')]), DEFAULT_LINK_THRESHOLDS, T1);
-    const relapse = deriveLinkStates(first.states, run([member('m1', { failedDials2m: 150 })]), DEFAULT_LINK_THRESHOLDS, T2);
+    const first = deriveLinkStates(down(), run([member('m1')]), NO_HOLD, T1);
+    const relapse = deriveLinkStates(first.states, run([member('m1', { failedDials2m: 150 })]), NO_HOLD, T2);
     expect(relapse.states[0]).toMatchObject({ state: 'down', since: T0 });
     expect(relapse.states[0]).not.toHaveProperty('recovering');
     expect(relapse.changes).toEqual([]);
-    const again = deriveLinkStates(relapse.states, run([member('m1')]), DEFAULT_LINK_THRESHOLDS, T2);
+    const again = deriveLinkStates(relapse.states, run([member('m1')]), NO_HOLD, T2);
     expect(again.states[0]).toMatchObject({ state: 'down', recovering: 1 });
+  });
+
+  it('24.5: the hold: quiet polls are not recovery until linkRecoverHold seconds have passed', () => {
+    let st = down();
+    for (const at of [T1, T2]) st = deriveLinkStates(st, run([member('m1')]), DEFAULT_LINK_THRESHOLDS, at).states;
+    expect(st[0]).toMatchObject({ state: 'down', recovering: 2, quietSince: T1 });
+    const early = deriveLinkStates(st, run([member('m1')]), DEFAULT_LINK_THRESHOLDS, T3); // 90 s of quiet
+    expect(early.changes).toEqual([]);
+    const held = deriveLinkStates(early.states, run([member('m1')]), DEFAULT_LINK_THRESHOLDS, '2026-12-08T10:02:30.000Z'); // 120 s
+    expect(held.changes).toEqual([{ tag: 'm1', group: 'out-d1', to: 'up', failedDials2m: 0 }]);
+    expect(held.states[0]!.state).toBe('up');
+  });
+
+  it('24.5: a count wavering around the threshold is one down and one up, not a storm', () => {
+    // 100 -> 99 -> 100 -> 60 -> 100 ... never quiet (< 25): stays down, no event
+    let st: ChainLinkState[] | undefined;
+    const events: string[] = [];
+    const counts = [100, 99, 100, 60, 100, 40, 99, 30, 100];
+    counts.forEach((n, i) => {
+      const at = new Date(Date.parse(T0) + i * 30000).toISOString();
+      const d = deriveLinkStates(st, run([member('m1', { failedDials2m: n })]), DEFAULT_LINK_THRESHOLDS, at);
+      st = d.states;
+      events.push(...d.changes.map((c) => c.to));
+    });
+    expect(events).toEqual(['down']);
+    expect(st![0]).toMatchObject({ state: 'down', since: T0 });
+    expect(st![0]).not.toHaveProperty('recovering');
+    // a dip under 25 that does not last the hold is not a recovery either
+    const dip = deriveLinkStates(st, run([member('m1', { failedDials2m: 10 })]), DEFAULT_LINK_THRESHOLDS, T5);
+    const back = deriveLinkStates(dip.states, run([member('m1', { failedDials2m: 60 })]), DEFAULT_LINK_THRESHOLDS, new Date(Date.parse(T5) + 30000).toISOString());
+    expect(back.changes).toEqual([]);
+    expect(back.states[0]).not.toHaveProperty('recovering');
+  });
+
+  it('24.5: recovery below linkRecoverDials only: a count between it and the down threshold is not quiet', () => {
+    const th = { ...DEFAULT_LINK_THRESHOLDS, recoverDials: 25, holdSec: 0 };
+    const a = deriveLinkStates(down(), run([member('m1', { failedDials2m: 40 })]), th, T1);
+    expect(a.states[0]).toMatchObject({ state: 'down' });
+    expect(a.states[0]).not.toHaveProperty('recovering');
+  });
+
+  it('24.2: health unknown is no data: the thresholds decide', () => {
+    const d = deriveLinkStates(null, run([member('m1', { health: 'unknown', failedDials2m: 150 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(d.states[0]!.state).toBe('down');
+    const q = deriveLinkStates(null, run([member('m1', { health: 'unknown', failedDials2m: 3 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(q.states[0]!.state).toBe('up');
   });
 
   it('a single leg that stops being listed recovers after two polls and is then dropped', () => {
     const start = deriveLinkStates(null, run([{ tag: 'out-d1', failedDials2m: 400 }]), DEFAULT_LINK_THRESHOLDS, T0).states;
     const a = deriveLinkStates(start, run(undefined), DEFAULT_LINK_THRESHOLDS, T1);
     expect(a.states).toMatchObject([{ tag: 'out-d1', state: 'down', recovering: 1 }]);
-    const b = deriveLinkStates(a.states, run(undefined), DEFAULT_LINK_THRESHOLDS, T2);
+    const mid = deriveLinkStates(a.states, run(undefined), DEFAULT_LINK_THRESHOLDS, T2);
+    expect(mid.changes).toEqual([]); // two polls but not yet the hold
+    const b = deriveLinkStates(mid.states, run(undefined), DEFAULT_LINK_THRESHOLDS, T3.replace(':00.', ':30.'));
     expect(b.states).toEqual([]);
     expect(b.changes).toEqual([{ tag: 'out-d1', to: 'up', failedDials2m: 0 }]);
   });
@@ -167,7 +221,7 @@ describe('write only on change', () => {
 
 describe('linkSettingsOf', () => {
   it('defaults: alerts on, 100 dials, 3 probes', () => {
-    expect(linkSettingsOf([])).toEqual({ alerts: true, thresholds: { dials: 100, probes: 3 } });
+    expect(linkSettingsOf([])).toEqual({ alerts: true, thresholds: { dials: 100, probes: 3, recoverDials: 25, holdSec: 120 } });
   });
   it('reads the operator values and ignores unreadable ones', () => {
     expect(
@@ -176,12 +230,23 @@ describe('linkSettingsOf', () => {
         { key: 'linkDownDials', value: 40 },
         { key: 'linkDownProbes', value: 0 },
       ]),
-    ).toEqual({ alerts: false, thresholds: { dials: 40, probes: 3 } });
+    ).toEqual({ alerts: false, thresholds: { dials: 40, probes: 3, recoverDials: 10, holdSec: 120 } });
+    expect(
+      linkSettingsOf([
+        { key: 'linkRecoverDials', value: 7 },
+        { key: 'linkRecoverHold', value: 0 },
+      ]).thresholds,
+    ).toMatchObject({ recoverDials: 7, holdSec: 0 });
+    expect(linkSettingsOf([{ key: 'linkRecoverHold', value: 4000 }]).thresholds.holdSec).toBe(120);
     expect(linkSettingsOf([{ key: 'linkDownDials', value: 'x' }]).thresholds.dials).toBe(100);
   });
 });
 
 describe('the link settings in the settings schema', () => {
+  it('24.5: takes the two recovery keys, hold 0 is allowed', () => {
+    expect(UpdateSettingsSchema.parse({ linkRecoverDials: 20, linkRecoverHold: 0 })).toMatchObject({ linkRecoverDials: 20, linkRecoverHold: 0 });
+    expect(UpdateSettingsSchema.parse({ linkRecoverDials: null, linkRecoverHold: null })).toMatchObject({ linkRecoverDials: null });
+  });
   it('takes the three keys, null clears one', () => {
     expect(UpdateSettingsSchema.parse({ linkAlerts: false, linkDownDials: 50, linkDownProbes: null })).toMatchObject({
       linkAlerts: false,
@@ -197,6 +262,9 @@ describe('the link settings in the settings schema', () => {
       { linkDownProbes: 0 },
       { linkDownProbes: 101 },
       { linkAlerts: 'yes' },
+      { linkRecoverDials: 0 },
+      { linkRecoverHold: -1 },
+      { linkRecoverHold: 3601 },
     ]) {
       expect(UpdateSettingsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
@@ -278,5 +346,79 @@ describe('deriveLinkStates: failover groups (23.8)', () => {
     const a = storedChainOf({ running: true, reservedPorts: [] }, at.states, null, T0);
     const b = storedChainOf({ running: true, reservedPorts: [] }, sw.states, a, T1);
     expect(chainWorthWriting(a, b, Date.parse(T1))).toBe(true);
+  });
+});
+
+describe('deriveLinkStates: a group is not a link (24.5)', () => {
+  // the Auto line over one direction, as an agent before 24.2 reports it: no clash_api, dials on the group
+  const groups = plainGroupsOf({
+    outbounds: [
+      { type: 'vless', tag: 'out-d1' },
+      { type: 'urltest', tag: 'out-d0', outbounds: ['out-d1'] },
+      { type: 'urltest', tag: 'out-d2', outbounds: ['out-d2-0', 'out-d2-1'] },
+      { type: 'selector', tag: 'out-d3', outbounds: ['out-d3-0', 'out-d3-0-b1'] },
+    ],
+  });
+
+  it('plainGroupsOf: urltest out-d<tag> groups only', () => {
+    expect([...groups.keys()]).toEqual(['out-d0', 'out-d2']);
+  });
+
+  it('one failing link is one down and one up, named by the leg, not the Auto group', () => {
+    const rows: ChainLinkStat[] = [
+      { tag: 'out-d0', failedDials2m: 60 },
+      { tag: 'out-d1', failedDials2m: 60 },
+    ];
+    const d = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T0, groups);
+    expect(d.states.map((s) => s.tag)).toEqual(['out-d1']);
+    expect(d.states[0]).toMatchObject({ state: 'down', failedDials2m: 120 });
+    expect(d.changes.map((c) => [c.tag, c.to])).toEqual([['out-d1', 'down']]);
+    let st = d.states;
+    const ups: string[] = [];
+    for (const at of [T1, T2, T3, T4, T5]) {
+      const u = deriveLinkStates(st, run(undefined), DEFAULT_LINK_THRESHOLDS, at, groups);
+      st = u.states;
+      ups.push(...u.changes.map((c) => `${c.tag}:${c.to}`));
+    }
+    expect(ups).toEqual(['out-d1:up']);
+    expect(st).toEqual([]);
+  });
+
+  it('the dials of the group alone, the leg silent, still reach the leg', () => {
+    const d = deriveLinkStates(null, run([{ tag: 'out-d0', failedDials2m: 130 }]), DEFAULT_LINK_THRESHOLDS, T0, groups);
+    expect(d.changes.map((c) => c.tag)).toEqual(['out-d1']);
+  });
+
+  it('a pool direction over several legs stays one link: its failures alert, then recover', () => {
+    const d = deriveLinkStates(null, run([{ tag: 'out-d2', failedDials2m: 900 }]), DEFAULT_LINK_THRESHOLDS, T0, groups);
+    expect(d.states.map((s) => [s.tag, s.state])).toEqual([['out-d2', 'down']]);
+    expect(d.changes.map((c) => [c.tag, c.to])).toEqual([['out-d2', 'down']]);
+    let st = d.states;
+    const ups: string[] = [];
+    for (const at of [T1, T2, T3, T4, T5]) {
+      const u = deriveLinkStates(st, run(undefined), DEFAULT_LINK_THRESHOLDS, at, groups);
+      st = u.states;
+      ups.push(...u.changes.map((c) => `${c.tag}:${c.to}`));
+    }
+    expect(ups).toEqual(['out-d2:up']);
+  });
+
+  it('out-d0 over a pool direction: its dials go to the pool link', () => {
+    const g = plainGroupsOf({ outbounds: [{ type: 'urltest', tag: 'out-d0', outbounds: ['out-d2'] }, { type: 'urltest', tag: 'out-d2', outbounds: ['out-d2-0', 'out-d2-1'] }] });
+    const d = deriveLinkStates(null, run([{ tag: 'out-d0', failedDials2m: 130 }]), DEFAULT_LINK_THRESHOLDS, T0, g);
+    expect(d.changes.map((c) => c.tag)).toEqual(['out-d2']);
+  });
+
+  it('out-d0 over several directions is dropped even where the config is unknown', () => {
+    const d = deriveLinkStates(null, run([{ tag: 'out-d0', failedDials2m: 900 }, { tag: 'out-d1', failedDials2m: 3 }]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(d.states).toEqual([]);
+    expect(d.changes).toEqual([]);
+  });
+
+  it('a stored out-d0 state of an earlier version goes quietly, with no "up"', () => {
+    const old: ChainLinkState[] = [{ tag: 'out-d0', state: 'down', since: T0, failedDials2m: 200 }];
+    const d = deriveLinkStates(old, run(undefined), DEFAULT_LINK_THRESHOLDS, T5, groups);
+    expect(d.states).toEqual([]);
+    expect(d.changes).toEqual([]);
   });
 });

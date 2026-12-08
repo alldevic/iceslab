@@ -11,7 +11,8 @@ import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
 import { NodeTransport, NodeRequestError } from './nodes.transport.js';
 import { pushEntriesIfExitIpv6Moved } from '../cascades/cascade.exit-ipv6-push.js';
-import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, storedChainOf } from './chain-links.js';
+import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, plainGroupsOf, storedChainOf } from './chain-links.js';
+import { getChainForNode } from '../cascades/cascade.service.js';
 import { intendedFromReport } from './node-intended-engines.js';
 import { singboxPinFor } from './hysteria-tls-shape.js';
 import { inboundSyncQueue, reconcileNodeRevisions } from '../inbounds/inbounds.queue.js';
@@ -183,8 +184,15 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       // (chain-links.ts); a change of state is also what the event is about.
       const storedChain = (node.chainStatus as StoredChainStatus | null) ?? null;
       const nowIso = new Date().toISOString();
+      // 24.5: the rendered chain tells which `out-d<tag>` rows are groups; read
+      // only when a plain row fails dials (an agent without clash_api reports
+      // a group as a bare row) and a failed read leaves it unknown.
+      const mayBeGroup = result.chain?.links?.some((r) => r.group === undefined && r.now === undefined && r.failedDials2m > 0 && /^out-d\d+$/.test(r.tag));
+      const groups = mayBeGroup
+        ? await getChainForNode(node.id).then((c) => (c ? plainGroupsOf(c.config) : undefined)).catch(() => undefined)
+        : undefined;
       const linkDerivation = result.chain
-        ? deriveLinkStates(storedChain?.linkStates, result.chain, linkCfg.thresholds, nowIso)
+        ? deriveLinkStates(storedChain?.linkStates, result.chain, linkCfg.thresholds, nowIso, groups)
         : null;
       const nextChain: StoredChainStatus | null | undefined =
         result.chain && linkDerivation

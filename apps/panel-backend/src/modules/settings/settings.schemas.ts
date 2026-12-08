@@ -12,6 +12,7 @@ import {
   LINK_RETURN_AFTER_MAX,
   LINK_DOWN_DIALS_MAX,
   LINK_DOWN_PROBES_MAX,
+  LINK_RECOVER_HOLD_MAX,
   DEFAULT_FORMAT_NAMES,
   GEO_SET_NAME,
   ROUTING_PRESET_IDS,
@@ -187,6 +188,10 @@ export const UpdateSettingsSchema = z.object({
   linkAlerts: z.boolean().optional(),
   linkDownDials: z.number().int().min(1).max(LINK_DOWN_DIALS_MAX).nullable().optional(),
   linkDownProbes: z.number().int().min(1).max(LINK_DOWN_PROBES_MAX).nullable().optional(),
+  // 24.5: a down link recovers at fewer failed dials than `linkRecoverDials` (null = a quarter of
+  // `linkDownDials`) held for `linkRecoverHold` seconds (null = 120).
+  linkRecoverDials: z.number().int().min(1).max(LINK_DOWN_DIALS_MAX).nullable().optional(),
+  linkRecoverHold: z.number().int().min(0).max(LINK_RECOVER_HOLD_MAX).nullable().optional(),
   subscriptionPublicHost: z
     .string()
     .max(253)

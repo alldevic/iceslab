@@ -3,13 +3,18 @@ import {
   LINK_DOWN_DIALS_MAX,
   LINK_DOWN_PROBES_DEFAULT,
   LINK_DOWN_PROBES_MAX,
+  LINK_RECOVER_HOLD_DEFAULT,
+  LINK_RECOVER_HOLD_MAX,
   LINK_RECOVER_POLLS,
+  linkRecoverDialsDefault,
   type ChainLinkStat,
   type ChainLinkState,
   type ChainStatus,
   type StoredChainStatus,
 } from '@iceslab/shared';
+import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
+import { eventBus } from '../../lib/infra/event-bus.js';
 
 /**
  * 23.4: what the panel makes of the rows `chain.links[]` carries.
@@ -45,23 +50,98 @@ import { prisma } from '../../prisma.js';
  * recovery ~40 s after the agent: the second poll was a hysteresis the agent's
  * verdict does not need).
  *
- * Up again, where the agent gives no `health`: under both thresholds for LINK_RECOVER_POLLS polls in a row (a minute
- * at the 30 s poll). The two-minute dial window already stretches a recovery by
- * itself; the second poll keeps one quiet sample from ending an outage that is
- * still flapping. A tag the agent no longer lists is counted as under the
- * thresholds: a plain leg is listed only while it fails dials, so its silence
- * is the recovery.
+ * Up again, where the agent gives no `health` (24.2: `unknown` is no health):
+ * quiet for LINK_RECOVER_POLLS polls in a row AND for `holdSec` seconds (24.5).
+ * Quiet is fewer failed dials than `recoverDials` (a quarter of the down
+ * threshold, not the threshold itself: a count that wavers around N must not
+ * make a storm of down/up) and no failed probe. A poll that is neither quiet
+ * nor down keeps the link down and restarts the stretch. A tag the agent no
+ * longer lists is counted as quiet: a plain leg is listed only while it fails
+ * dials, so its silence is the recovery.
+ *
+ * 24.5: a group `out-d<tag>` without a backup is not a link. An agent before
+ * 24.2 credits the dials of a group to the group itself (it has no clash_api to
+ * learn the selected member): when the group has exactly one member in the
+ * rendered chain, the panel moves them onto that member. A pool direction over
+ * several legs stays one link row. Only `out-d0` over several directions is
+ * dropped: its dials cannot be told apart.
  */
 
 export interface LinkThresholds {
   dials: number;
   probes: number;
+  /** 24.5: failed dials below which a down link may recover. */
+  recoverDials: number;
+  /** 24.5: seconds of quiet before a down link is up again. */
+  holdSec: number;
 }
 
 export const DEFAULT_LINK_THRESHOLDS: LinkThresholds = {
   dials: LINK_DOWN_DIALS_DEFAULT,
   probes: LINK_DOWN_PROBES_DEFAULT,
+  recoverDials: linkRecoverDialsDefault(LINK_DOWN_DIALS_DEFAULT),
+  holdSec: LINK_RECOVER_HOLD_DEFAULT,
 };
+
+/** The urltest groups without a backup of a rendered chain config: group tag -> its members. */
+export type ChainGroups = ReadonlyMap<string, readonly string[]>;
+
+const GROUP_TAG = /^out-d\d+$/;
+
+/** `ChainGroups` of a chain config (`getChainForNode().config`). Selector groups (a backup) are not in it. */
+export function plainGroupsOf(config: unknown): ChainGroups {
+  const out = new Map<string, string[]>();
+  const list = (config as { outbounds?: unknown } | null | undefined)?.outbounds;
+  if (!Array.isArray(list)) return out;
+  for (const o of list as { type?: unknown; tag?: unknown; outbounds?: unknown }[]) {
+    if (o?.type !== 'urltest' || typeof o.tag !== 'string' || !GROUP_TAG.test(o.tag) || !Array.isArray(o.outbounds)) continue;
+    out.set(o.tag, o.outbounds.filter((m): m is string => typeof m === 'string'));
+  }
+  return out;
+}
+
+/**
+ * A group that is not a link: the Auto line `out-d0` always, and a single-member
+ * group where the config says so. A pool direction `out-d<N>` over several legs is
+ * ONE link (sing-box names the group in the log, so its failures are its own).
+ */
+function isPlainGroup(tag: string, groups: ChainGroups | undefined): boolean {
+  return tag === 'out-d0' || (GROUP_TAG.test(tag) && groups?.get(tag)?.length === 1);
+}
+
+/**
+ * 24.5: the rows with the dials of single-member groups moved onto the member,
+ * and the other groups' rows gone. Rows that carry `now` (an agent with a
+ * clash_api credits the selected member itself) are left to `linkRows`.
+ */
+function attributeGroups(links: ChainLinkStat[] | undefined, groups: ChainGroups | undefined): ChainLinkStat[] {
+  const rows = (links ?? []).map((r) => ({ ...r }));
+  const by = new Map(rows.map((r) => [r.tag, r]));
+  const isGroupRow = (r: ChainLinkStat): boolean => r.group === undefined && r.now === undefined && isPlainGroup(r.tag, groups);
+  /** The leg a group's dials belong to: reached through single members only. */
+  const legOf = (tag: string): string | undefined => {
+    let at = tag;
+    for (let hop = 0; hop < 4 && isPlainGroup(at, groups); hop++) {
+      const members = groups?.get(at);
+      if (members?.length !== 1) return undefined;
+      at = members[0]!;
+    }
+    return isPlainGroup(at, groups) ? undefined : at;
+  };
+  for (const r of [...rows]) {
+    if (!isGroupRow(r) || r.failedDials2m <= 0) continue;
+    const target = legOf(r.tag);
+    if (target === undefined) continue;
+    const t = by.get(target);
+    if (t) t.failedDials2m += r.failedDials2m;
+    else {
+      const made: ChainLinkStat = { tag: target, failedDials2m: r.failedDials2m };
+      rows.push(made);
+      by.set(target, made);
+    }
+  }
+  return rows.filter((r) => !isGroupRow(r));
+}
 
 export interface LinkChange {
   tag: string;
@@ -91,11 +171,31 @@ function linkRows(links: ChainLinkStat[] | undefined): Map<string, ChainLinkStat
   return out;
 }
 
+/** The agent's verdict, where it gives one: `unknown` (24.2) is no data. */
+function verdictOf(r: ChainLinkStat | undefined): 'up' | 'down' | undefined {
+  return r?.health === 'up' || r?.health === 'down' ? r.health : undefined;
+}
+
 function overThreshold(r: ChainLinkStat | undefined, th: LinkThresholds): boolean {
   if (!r) return false;
   // 24.2: `unknown` is no data (the agent has no good probe yet), not a verdict: the counters decide.
-  if (r.health === 'up' || r.health === 'down') return r.health === 'down';
+  const v = verdictOf(r);
+  if (v !== undefined) return v === 'down';
   return r.failedDials2m >= th.dials || (r.consecutiveFails !== undefined && r.consecutiveFails >= th.probes);
+}
+
+/** No sign of failure: few failed dials and no failed probe (an absent count is unknown, not a fail). */
+function quietReading(r: ChainLinkStat | undefined, th: LinkThresholds): boolean {
+  if (!r) return true;
+  return r.failedDials2m < th.recoverDials && (r.consecutiveFails === undefined || r.consecutiveFails === 0);
+}
+
+/** A down link's next step on a quiet poll: the stretch it has been quiet for, and whether that is enough. */
+function quietStep(before: ChainLinkState, th: LinkThresholds, nowIso: string): { n: number; since: string; recovered: boolean } {
+  const n = (before.recovering ?? 0) + 1;
+  const since = before.recovering ? (before.quietSince ?? nowIso) : nowIso;
+  const held = Date.parse(nowIso) - Date.parse(since) >= th.holdSec * 1000;
+  return { n, since, recovered: n >= LINK_RECOVER_POLLS && (held || !Number.isFinite(Date.parse(since))) };
 }
 
 /** One poll's worth of derivation. `chain` is the agent's block of a poll that answered. */
@@ -104,15 +204,18 @@ export function deriveLinkStates(
   chain: Pick<ChainStatus, 'running' | 'links'>,
   th: LinkThresholds,
   nowIso: string,
+  groups?: ChainGroups,
 ): LinkDerivation {
-  const prev = new Map((stored ?? []).map((s) => [s.tag, s]));
+  // A group is not a link, and what was stored for one (before 24.5) goes quietly.
+  const prev = new Map((stored ?? []).filter((s) => !isPlainGroup(s.tag, groups) || s.group !== undefined).map((s) => [s.tag, s]));
   // A chain that is not running says nothing about its links.
   if (!chain.running) return { states: [...prev.values()], changes: [] };
 
-  const rows = linkRows(chain.links);
+  const listed = attributeGroups(chain.links, groups);
+  const rows = linkRows(listed);
   // 23.8: the selector groups that stand off their first member.
   const away = new Map<string, { switchedAt?: string }>();
-  for (const g of chain.links ?? []) {
+  for (const g of listed) {
     if (g.now !== undefined && g.group === undefined && g.failover === true) away.set(g.tag, g.switchedAt !== undefined ? { switchedAt: g.switchedAt } : {});
   }
   const states: ChainLinkState[] = [];
@@ -134,14 +237,21 @@ export function deriveLinkStates(
       states.push({ ...head, state: 'down', since: wasDown ? before.since : nowIso, ...snapshot });
       if (!wasDown) changes.push({ tag, ...(r.group ? { group: r.group } : {}), to: 'down', failedDials2m: r.failedDials2m, ...(r.consecutiveFails !== undefined ? { consecutiveFails: r.consecutiveFails } : {}) });
     } else if (before?.state === 'down') {
-      const n = (before.recovering ?? 0) + 1;
       // 23.8: the agent's `up` is a verdict, not a quiet sample: it has already
       // held the member through its own return window, so it is taken at once.
-      if (r.health === 'up' || n >= LINK_RECOVER_POLLS) {
+      const verdictUp = verdictOf(r) === 'up';
+      // Not down and not quiet (a count wavering between the two thresholds):
+      // it stays down and the quiet stretch starts over.
+      if (!verdictUp && !quietReading(r, th)) {
+        states.push({ ...head, state: 'down', since: before.since, ...snapshot });
+        continue;
+      }
+      const q = quietStep(before, th, nowIso);
+      if (verdictUp || q.recovered) {
         states.push({ ...head, state: 'up', since: nowIso, ...snapshot });
         changes.push({ tag, ...(r.group ? { group: r.group } : {}), to: 'up', failedDials2m: r.failedDials2m, ...(r.consecutiveFails !== undefined ? { consecutiveFails: r.consecutiveFails } : {}) });
       } else {
-        states.push({ ...head, state: 'down', since: before.since, recovering: n, ...snapshot });
+        states.push({ ...head, state: 'down', since: before.since, recovering: q.n, quietSince: q.since, ...snapshot });
       }
     } else {
       states.push({ ...head, state: 'up', since: before?.since ?? nowIso, ...snapshot });
@@ -154,15 +264,15 @@ export function deriveLinkStates(
     if (states[i]!.group === undefined && states[i]!.state === 'up') states.splice(i, 1);
   }
 
-  // Stored links the agent no longer lists: under the thresholds by definition.
+  // Stored links the agent no longer lists: quiet by definition.
   for (const before of prev.values()) {
     if (rows.has(before.tag)) continue;
     if (before.state !== 'down') continue; // an up link that vanished is just gone (a cascade edited)
-    const n = (before.recovering ?? 0) + 1;
-    if (n >= LINK_RECOVER_POLLS) {
+    const q = quietStep(before, th, nowIso);
+    if (q.recovered) {
       changes.push({ tag: before.tag, ...(before.group ? { group: before.group } : {}), to: 'up', failedDials2m: 0 });
     } else {
-      states.push({ tag: before.tag, ...(before.group ? { group: before.group } : {}), state: 'down', since: before.since, recovering: n, failedDials2m: 0 });
+      states.push({ tag: before.tag, ...(before.group ? { group: before.group } : {}), state: 'down', since: before.since, recovering: q.n, quietSince: q.since, failedDials2m: 0 });
     }
   }
   return { states, changes };
@@ -219,16 +329,19 @@ export function chainWorthWriting(
   return !Number.isFinite(at) || nowMs - at >= LINKS_HEARTBEAT_MS;
 }
 
-/** `linkAlerts`, `linkDownDials` and `linkDownProbes` as the operator set them; unset or unreadable = the defaults. */
+/** `linkAlerts` and the link thresholds as the operator set them; unset or unreadable = the defaults. */
 export function linkSettingsOf(rows: { key: string; value: unknown }[]): { alerts: boolean; thresholds: LinkThresholds } {
   const by = new Map(rows.map((r) => [r.key, r.value]));
-  const int = (v: unknown, max: number): number | undefined =>
-    typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max ? v : undefined;
+  const int = (v: unknown, min: number, max: number): number | undefined =>
+    typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : undefined;
+  const dials = int(by.get('linkDownDials'), 1, LINK_DOWN_DIALS_MAX) ?? LINK_DOWN_DIALS_DEFAULT;
   return {
     alerts: by.get('linkAlerts') !== false,
     thresholds: {
-      dials: int(by.get('linkDownDials'), LINK_DOWN_DIALS_MAX) ?? LINK_DOWN_DIALS_DEFAULT,
-      probes: int(by.get('linkDownProbes'), LINK_DOWN_PROBES_MAX) ?? LINK_DOWN_PROBES_DEFAULT,
+      dials,
+      probes: int(by.get('linkDownProbes'), 1, LINK_DOWN_PROBES_MAX) ?? LINK_DOWN_PROBES_DEFAULT,
+      recoverDials: int(by.get('linkRecoverDials'), 1, LINK_DOWN_DIALS_MAX) ?? linkRecoverDialsDefault(dials),
+      holdSec: int(by.get('linkRecoverHold'), 0, LINK_RECOVER_HOLD_MAX) ?? LINK_RECOVER_HOLD_DEFAULT,
     },
   };
 }
@@ -236,20 +349,59 @@ export function linkSettingsOf(rows: { key: string; value: unknown }[]): { alert
 export async function linkSettings(): Promise<ReturnType<typeof linkSettingsOf>> {
   return linkSettingsOf(
     await prisma.appSetting.findMany({
-      where: { key: { in: ['linkAlerts', 'linkDownDials', 'linkDownProbes'] } },
+      where: { key: { in: ['linkAlerts', 'linkDownDials', 'linkDownProbes', 'linkRecoverDials', 'linkRecoverHold'] } },
       select: { key: true, value: true },
     }),
   );
 }
 
-/** The cascades a chain tag of this node belongs to (`out-d<tag>…`: the direction tag of a link out of this node). */
-export async function cascadesOfLink(nodeId: string, tag: string): Promise<{ id: string; name: string }[]> {
+/**
+ * The cascades a chain tag of this node belongs to (`out-d<tag>…`: the direction tag of a link out of this node),
+ * each with the step: this node and the node(s) the link leads to (24.5, so an alert says where, not only which).
+ */
+export async function cascadesOfLink(nodeId: string, tag: string): Promise<{ id: string; name: string; step?: string }[]> {
   const m = /^out-d(\d+)/.exec(tag);
   if (!m) return [];
   const rows = await prisma.cascadeLink.findMany({
     where: { fromNodeId: nodeId, directionTag: Number(m[1]) },
-    select: { cascade: { select: { id: true, name: true } } },
+    select: {
+      cascade: { select: { id: true, name: true } },
+      fromNode: { select: { name: true } },
+      toNode: { select: { name: true } },
+    },
   });
-  const seen = new Map(rows.map((r) => [r.cascade.id, r.cascade.name]));
-  return [...seen].map(([id, name]) => ({ id, name }));
+  const seen = new Map<string, { name: string; from: string; to: Set<string> }>();
+  for (const r of rows) {
+    const e = seen.get(r.cascade.id) ?? { name: r.cascade.name, from: r.fromNode.name, to: new Set<string>() };
+    e.to.add(r.toNode.name);
+    seen.set(r.cascade.id, e);
+  }
+  return [...seen].map(([id, e]) => ({ id, name: e.name, step: `${e.from} -> ${[...e.to].sort().join(', ')}` }));
+}
+
+/**
+ * 24.5: `linkAlerts` went from off to on. The state of the links was kept all
+ * along, so a link that is already down would never produce a transition: it
+ * is announced now, once each.
+ */
+export async function announceDownLinks(): Promise<number> {
+  const nodes = await prisma.node.findMany({ where: { chainStatus: { not: Prisma.DbNull } }, select: { id: true, name: true, chainStatus: true } });
+  let sent = 0;
+  for (const n of nodes) {
+    const down = ((n.chainStatus as StoredChainStatus | null)?.linkStates ?? []).filter((l) => l.state === 'down');
+    for (const l of down) {
+      eventBus.emit('cascade.link-changed', {
+        nodeId: n.id,
+        nodeName: n.name,
+        tag: l.tag,
+        ...(l.group ? { group: l.group } : {}),
+        state: 'down',
+        failedDials2m: l.failedDials2m ?? 0,
+        ...(l.consecutiveFails !== undefined ? { consecutiveFails: l.consecutiveFails } : {}),
+        cascades: await cascadesOfLink(n.id, l.tag).catch(() => []),
+      });
+      sent++;
+    }
+  }
+  return sent;
 }

@@ -2439,6 +2439,8 @@ export interface ChainLinkState {
   since: string;
   /** Polls in a row under the thresholds while `down`; the link is `up` at the second. */
   recovering?: number;
+  /** 24.5: while `down`, when the quiet stretch (no sign of failure) began (ISO); the link is up after `linkRecoverHold` of it. */
+  quietSince?: string;
   /** The group has this member selected. */
   selected?: boolean;
   lastDelayMs?: number;

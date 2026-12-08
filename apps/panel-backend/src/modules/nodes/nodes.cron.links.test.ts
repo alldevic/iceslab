@@ -10,6 +10,7 @@ import { eventBus } from '../../lib/infra/event-bus.js';
 import { registerCascadeEventHandlers } from '../cascades/cascade.events.js';
 import { NodeTransport } from './nodes.transport.js';
 import { pollNodeStatuses } from './nodes.cron.js';
+import { announceDownLinks } from './chain-links.js';
 
 vi.mock('../../lib/notify/telegram-notify.js', async (orig) => ({
   ...(await orig<typeof import('../../lib/notify/telegram-notify.js')>()),
@@ -121,7 +122,8 @@ describe('pollNodeStatuses: cascade links (23.4)', () => {
     expect(events).toHaveLength(1);
   });
 
-  it('up again after two quiet polls: written, one event, one Telegram', async () => {
+  it('up again after two quiet polls (no hold): written, one event, one Telegram', async () => {
+    await prisma.appSetting.create({ data: { key: 'linkRecoverHold', value: 0 } });
     const n = await mkNode();
     links = [member('m1', { failedDials2m: 250 })];
     await poll();
@@ -145,6 +147,92 @@ describe('pollNodeStatuses: cascade links (23.4)', () => {
     expect(vi.mocked(notifyTelegramAsync)).not.toHaveBeenCalled();
   });
 
+  it('24.5: a cascade without a backup: one link failing is one down and one up, each naming the cascade and the step', async () => {
+    await prisma.appSetting.create({ data: { key: 'linkRecoverHold', value: 0 } });
+    const n = await mkNode();
+    const peer = await prisma.node.create({
+      data: { name: 'exit-nl', address: 'peer2.example.com:1337', heartbeatSecret: randomBytes(32), status: 'disabled' },
+    });
+    const c = await prisma.cascade.create({ data: { name: 'ru-nl', enabled: true, mode: 'chain', hideHopsFromSub: true } });
+    await prisma.cascadeLink.create({
+      data: { cascadeId: c.id, fromNodeId: n.id, toNodeId: peer.id, directionTag: 1, port: 24000, protocol: 'vless', config: {} } as never,
+    });
+    // what an agent before 24.2 reports: the Auto group and the leg, the same dials
+    links = [
+      { tag: 'out-d0', failedDials2m: 130 },
+      { tag: 'out-d1', failedDials2m: 130 },
+    ];
+    await poll();
+    expect((await stored(n.id))!.linkStates!.map((s) => s.tag)).toEqual(['out-d1']);
+    links = undefined;
+    await poll();
+    await poll();
+    expect(events.map((e) => [e.tag, e.state])).toEqual([
+      ['out-d1', 'down'],
+      ['out-d1', 'up'],
+    ]);
+    const texts = vi.mocked(notifyTelegramAsync).mock.calls.map((x) => String(x[0]));
+    expect(texts).toHaveLength(2);
+    for (const t of texts) {
+      expect(t).toContain('ru-nl');
+      expect(t).toContain('step: `entry-links -> exit-nl`');
+    }
+  });
+
+  it('24.5: a pool direction without a backup is one link: one down, one up, naming the cascade', async () => {
+    await prisma.appSetting.create({ data: { key: 'linkRecoverHold', value: 0 } });
+    const n = await mkNode();
+    const peer = await prisma.node.create({
+      data: { name: 'exit-pool', address: 'peer4.example.com:1337', heartbeatSecret: randomBytes(32), status: 'disabled' },
+    });
+    const c = await prisma.cascade.create({ data: { name: 'ru-pool', enabled: true, mode: 'chain', hideHopsFromSub: true } });
+    await prisma.cascadeLink.create({
+      data: { cascadeId: c.id, fromNodeId: n.id, toNodeId: peer.id, directionTag: 1, port: 24002, protocol: 'vless', config: {} } as never,
+    });
+    links = [{ tag: 'out-d1', failedDials2m: 400 }];
+    await poll();
+    links = undefined;
+    await poll();
+    await poll();
+    expect(events.map((e) => [e.tag, e.state])).toEqual([['out-d1', 'down'], ['out-d1', 'up']]);
+    for (const t of vi.mocked(notifyTelegramAsync).mock.calls.map((x) => String(x[0]))) {
+      expect(t).toContain('ru-pool');
+      expect(t).toContain('step:');
+    }
+  });
+
+  it('24.5: the hold keeps a link that was quiet for two polls down', async () => {
+    const n = await mkNode();
+    links = [{ tag: 'out-d1', failedDials2m: 400 }];
+    await poll();
+    links = undefined;
+    await poll();
+    await poll();
+    await poll();
+    expect((await stored(n.id))!.linkStates).toMatchObject([{ tag: 'out-d1', state: 'down' }]);
+    expect(events.map((e) => e.state)).toEqual(['down']);
+  });
+
+  it('24.5: linkAlerts off then on: a link that is already down is announced once', async () => {
+    await prisma.appSetting.create({ data: { key: 'linkAlerts', value: false } });
+    const n = await mkNode();
+    const peer = await prisma.node.create({
+      data: { name: 'exit-de', address: 'peer3.example.com:1337', heartbeatSecret: randomBytes(32), status: 'disabled' },
+    });
+    const c = await prisma.cascade.create({ data: { name: 'ru-de', enabled: true, mode: 'chain', hideHopsFromSub: true } });
+    await prisma.cascadeLink.create({
+      data: { cascadeId: c.id, fromNodeId: n.id, toNodeId: peer.id, directionTag: 1, port: 24001, protocol: 'vless', config: {} } as never,
+    });
+    links = [{ tag: 'out-d1', failedDials2m: 400 }];
+    await poll();
+    expect(events).toEqual([]);
+    const count = await announceDownLinks();
+    expect(count).toBe(1);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ nodeId: n.id, tag: 'out-d1', state: 'down', cascades: [{ name: 'ru-de' }] });
+    expect(String(vi.mocked(notifyTelegramAsync).mock.calls[0]![0])).toContain('ru-de');
+  });
+
   it('the thresholds are the panel settings', async () => {
     await prisma.appSetting.create({ data: { key: 'linkDownDials', value: 10 } });
     const n = await mkNode();
@@ -154,6 +242,7 @@ describe('pollNodeStatuses: cascade links (23.4)', () => {
   });
 
   it('a cascade without a backup: its single leg goes down, then recovers when the agent stops listing it', async () => {
+    await prisma.appSetting.create({ data: { key: 'linkRecoverHold', value: 0 } });
     const n = await mkNode();
     links = [{ tag: 'out-d1', failedDials2m: 300 }];
     await poll();

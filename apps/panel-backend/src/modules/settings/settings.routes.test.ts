@@ -398,3 +398,41 @@ describe('19.15: an own preset as the panel default', () => {
     expect(bad.statusCode, bad.body).toBe(409);
   });
 });
+
+describe('linkAlerts turned back on (24.5)', () => {
+  it('announces the links that are already down, once, and not on a repeated save', async () => {
+    const { eventBus } = await import('../../lib/infra/event-bus.js');
+    const seen: string[] = [];
+    let listening = true;
+    // the bus has no `off`: the flag ends this listener's part
+    eventBus.on('cascade.link-changed', (e) => {
+      if (listening) seen.push(`${e.tag}:${e.state}`);
+    });
+    try {
+      const node = await makeNode({ name: 'entry-a' });
+      await prisma.node.update({
+        where: { id: node.id },
+        data: {
+          chainStatus: {
+            running: true,
+            reservedPorts: [],
+            linkStates: [
+              { tag: 'out-d1', state: 'down', since: '2026-12-08T10:00:00.000Z', failedDials2m: 300 },
+              { tag: 'out-d2', state: 'up', since: '2026-12-08T10:00:00.000Z', group: 'out-d2' },
+            ],
+          },
+        },
+      });
+      await put({ linkAlerts: false });
+      expect(seen).toEqual([]);
+      await put({ linkAlerts: true });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(seen).toEqual(['out-d1:down']);
+      await put({ linkAlerts: true });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(seen).toEqual(['out-d1:down']);
+    } finally {
+      listening = false;
+    }
+  });
+});
