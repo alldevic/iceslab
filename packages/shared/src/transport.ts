@@ -2312,6 +2312,48 @@ export interface ChainStatus {
    * block is itself the "it answered".
    */
   reservedPorts: ReservedPort[];
+  /**
+   * What the agent knows about the outbounds the chain dials (23.4), from the
+   * chain's own log (failed dials, two minutes) and, on a node with a backup
+   * link, from clash_api (selected member, probes). Absent while it knows
+   * nothing: no failed dial in the window and no clash_api here, or an agent
+   * older than the field. Absent is "no news", never "all links healthy" nor
+   * "all links down".
+   *
+   * Three kinds of row, told apart by their fields: a urltest group (`now`), a
+   * member of one (`group`, `selected`), and any other outbound that failed a
+   * dial (`tag` and `failedDials2m` only).
+   */
+  links?: ChainLinkStat[];
+}
+
+/** One outbound tag of the chain, see ChainStatus.links. */
+export interface ChainLinkStat {
+  tag: string;
+  /** A member's urltest group. */
+  group?: string;
+  /** On a group's row: the member it has selected. */
+  now?: string;
+  /** On a member's row: whether its group has selected it. */
+  selected?: boolean;
+  /**
+   * The member's last successful probe, ms. Absent when the last probe failed
+   * or none was seen.
+   */
+  lastDelayMs?: number;
+  /**
+   * Failed probes in a row (0 after a success). Absent while no probe has been
+   * seen: unknown, never zero. sing-box deletes a member's probe history when
+   * the probe fails, so a member that never answered in a group nobody has
+   * probed yet stays absent here; `failedDials2m` is the signal for it.
+   */
+  consecutiveFails?: number;
+  /**
+   * Failed dials of this tag in the last two minutes, from the chain log. A
+   * urltest group's dials count for the group and for the member it had
+   * selected at that moment.
+   */
+  failedDials2m: number;
 }
 
 export interface HealthcheckResponse {

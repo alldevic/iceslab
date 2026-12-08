@@ -283,7 +283,7 @@ func (m *Manager) adopt(ad *adopted) {
 	if st, err := os.Stat(m.logPath()); err == nil {
 		from = st.Size()
 	}
-	w := subprocess.NewLogWriter(m.cfg.Logger, slog.LevelError, "chain")
+	w := subprocess.NewLogWriterHook(m.cfg.Logger, slog.LevelError, "chain", m.stats.observe)
 	go subprocess.TailFile(m.logPath(), from, w, ad.stopTail, 0, 0)
 	go ad.watch(func() { m.respawnAfter(ad) })
 }
@@ -361,6 +361,7 @@ func (m *Manager) newProc() *subprocess.Subprocess {
 		Binary: m.cfg.BinaryPath,
 		Args:   []string{"run", "-c", m.cfg.ConfigPath},
 		Logger: m.cfg.Logger,
+		OnLine: m.stats.observe,
 		// Not under the five-restart policy of the user cores (the one
 		// exception, see TestEveryCoreSpawnsUnderTheSharedRestartPolicy): the
 		// chain carries the channels of every entry protocol, and on the 21.1

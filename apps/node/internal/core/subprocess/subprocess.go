@@ -187,6 +187,10 @@ type Config struct {
 	// OnStart is called with the pid after each spawn, the first and every
 	// respawn. Must not block: it runs under the lock.
 	OnStart func(pid int)
+	// OnLine (23.4), when set, sees every non-empty line the process writes,
+	// on stdout and stderr (a Detached one: the tailed log file), before it is
+	// logged. It must not block.
+	OnLine func(line string)
 }
 
 // Subprocess is a single managed os/exec process. Methods are goroutine-safe.
@@ -274,9 +278,9 @@ func (s *Subprocess) spawnLocked(ctx context.Context) error {
 	// xray writes its reason for dying ("Failed to start: ... bind: address
 	// already in use") to stdout and leaves stderr empty, so stdout keeps the
 	// last line that looks like a failure for ExitReason.
-	stdout := &logWriter{logger: s.cfg.Logger, level: slog.LevelInfo, source: s.cfg.Name, keep: isStartFailure}
+	stdout := &logWriter{logger: s.cfg.Logger, level: slog.LevelInfo, source: s.cfg.Name, keep: isStartFailure, onLine: s.cfg.OnLine}
 	cmd.Stdout = stdout
-	stderr := &logWriter{logger: s.cfg.Logger, level: slog.LevelError, source: s.cfg.Name, levelOf: s.cfg.StderrLevel}
+	stderr := &logWriter{logger: s.cfg.Logger, level: slog.LevelError, source: s.cfg.Name, levelOf: s.cfg.StderrLevel, onLine: s.cfg.OnLine}
 	cmd.Stderr = stderr
 	var logFile *os.File
 	var tailFrom int64
@@ -803,6 +807,11 @@ func newLogWriter(logger *slog.Logger, level slog.Level, source string) io.Write
 	return &logWriter{logger: logger, level: level, source: source}
 }
 
+// NewLogWriterHook is NewLogWriter that also hands every non-empty line to onLine.
+func NewLogWriterHook(logger *slog.Logger, level slog.Level, source string, onLine func(string)) io.Writer {
+	return &logWriter{logger: logger, level: level, source: source, onLine: onLine}
+}
+
 type logWriter struct {
 	logger *slog.Logger
 	level  slog.Level
@@ -818,6 +827,8 @@ type logWriter struct {
 	// failure out of ExitReason.
 	keep func(line string) bool
 	kept string
+	// onLine sees each non-empty line (Config.OnLine).
+	onLine func(line string)
 }
 
 // isStartFailure picks the stdout lines that say why a core did not start.
@@ -838,6 +849,9 @@ func (w *logWriter) Write(p []byte) (int, error) {
 		w.buf = w.buf[idx+1:]
 		if t := strings.TrimSpace(line); t != "" {
 			w.last = t
+			if w.onLine != nil {
+				w.onLine(t)
+			}
 			if w.keep != nil && w.keep(t) {
 				w.kept = t
 			}

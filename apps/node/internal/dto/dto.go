@@ -1001,6 +1001,34 @@ type ChainStatusDto struct {
 	// so this needs none of the three-state machinery CoreStatus.ReservedPorts
 	// carries. The presence of the chain block is the "it answered".
 	ReservedPorts []ReservedPortDto `json:"reservedPorts"`
+	// Links (23.4): what the agent knows about the outbounds the chain dials.
+	// Absent when it knows nothing yet (no failed dial in the last two minutes
+	// and no clash_api on this node).
+	Links []ChainLinkStat `json:"links,omitempty"`
+}
+
+// ChainLinkStat mirrors ChainLinkStat in shared/transport.ts: one outbound tag
+// of the chain. Three kinds of row, told apart by their fields: a urltest
+// group (Now set), a member of one (Group and Selected set), any other
+// outbound that failed a dial (Tag and FailedDials2m only).
+type ChainLinkStat struct {
+	Tag string `json:"tag"`
+	// Group is the urltest group a member belongs to.
+	Group string `json:"group,omitempty"`
+	// Now is, on a group's row, the member it has selected.
+	Now string `json:"now,omitempty"`
+	// Selected is, on a member's row, whether its group has selected it.
+	Selected *bool `json:"selected,omitempty"`
+	// LastDelayMs is the member's last successful probe; absent when the last
+	// one failed or none was made.
+	LastDelayMs *int `json:"lastDelayMs,omitempty"`
+	// ConsecutiveFails is the failed probes in a row; 0 once one succeeded,
+	// absent while no probe has been seen.
+	ConsecutiveFails *int `json:"consecutiveFails,omitempty"`
+	// FailedDials2m is the failed dials of this tag in the last two minutes,
+	// counted from the chain's log. A urltest group's dials count for the group
+	// and for the member it had selected.
+	FailedDials2m int `json:"failedDials2m"`
 }
 
 type HealthcheckResponse struct {

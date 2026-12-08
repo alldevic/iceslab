@@ -261,7 +261,7 @@ describe('the chain block against the agent that will decode it', () => {
     expect(jsonKeysOf('ChainSocks')).toEqual(['tag', 'port']);
   });
 
-  it('answers with the same four keys as the panel reads back', () => {
+  it('answers with the same five keys as the panel reads back', () => {
     // The other direction of the same block: what the agent SAYS about its
     // chain. `reservedPorts` moved in here from a core's list on 2026-09-22,
     // because reporting them there said "xray holds 26000" about a port the
@@ -271,6 +271,17 @@ describe('the chain block against the agent that will decode it', () => {
       'version',
       'error',
       'reservedPorts',
+      'links',
+    ]);
+    // 23.4: the per-outbound rows the panel's link-state logic reads.
+    expect(jsonKeysOf('ChainLinkStat')).toEqual([
+      'tag',
+      'group',
+      'now',
+      'selected',
+      'lastDelayMs',
+      'consecutiveFails',
+      'failedDials2m',
     ]);
   });
 

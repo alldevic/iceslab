@@ -28,9 +28,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,11 @@ const PortOwner = "chain-socks"
 // socks inbounds on TCP alone; both halves are reported, each with its own
 // transport, so a binding on 25000/udp is refused as one on 25000/tcp is.
 const PortOwnerTProxy = "chain-tproxy"
+
+// PortOwnerClash is the key of the chain's clash_api listener (127.0.0.1),
+// drawn only on a node with a backup link (23.3). Reported like the socks
+// ports so a user binding cannot take it.
+const PortOwnerClash = "chain-clash-api"
 
 // RunCmdFunc runs a command and returns its combined output. Injected so the
 // config check is testable without the binary, exactly as the xray adapter
@@ -159,6 +166,12 @@ type Manager struct {
 	// the first line somebody looks for when a chain misbehaves, and a line
 	// repeated on every push is a line nobody can find.
 	ignoreLogged bool
+
+	// stats (23.4) is the failed-dial ring and the clash_api poll; it belongs to
+	// the manager so an adopted chain's tail feeds the same counters.
+	stats *linkStats
+	// lastClashErr is the last poll failure logged.
+	lastClashErr string
 }
 
 func New(cfg Config) *Manager {
@@ -185,7 +198,7 @@ func New(cfg Config) *Manager {
 	if cfg.LinkExists == nil {
 		cfg.LinkExists = defaultLinkExists
 	}
-	return &Manager{cfg: cfg}
+	return &Manager{cfg: cfg, stats: newLinkStats(nil)}
 }
 
 func defaultRun(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -239,6 +252,7 @@ func (m *Manager) Status() *dto.ChainStatusDto {
 		// The ports ride inside the chain's own block: they are the chain's,
 		// and saying so in a core's list was a lie about the owner.
 		ReservedPorts: m.reservedPortsLocked(),
+		Links:         m.stats.snapshot(),
 	}
 	if !st.Running {
 		st.Error = m.lastErr
@@ -291,7 +305,29 @@ func (m *Manager) reservedPortsLocked() []dto.ReservedPortDto {
 			held = append(held, dto.ReservedPortDto{Owner: PortOwnerTProxy, Port: m.tproxyPort, Transport: tr})
 		}
 	}
+	// The clash_api controller is read off the accepted config, as the poll
+	// reads it: a backup link puts it there, nothing else does.
+	if m.accepted != nil {
+		if spec, ok := parseClashSpec(m.accepted.Config); ok {
+			if port := clashPort(spec.addr); port > 0 {
+				held = append(held, dto.ReservedPortDto{Owner: PortOwnerClash, Port: port, Transport: "tcp"})
+			}
+		}
+	}
 	return held
+}
+
+// clashPort is the port of a "host:port" controller address, 0 when it has none.
+func clashPort(addr string) int {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n <= 0 || n > 65535 {
+		return 0
+	}
+	return n
 }
 
 // tproxyPortOf is the port the block's AmneziaWG and WireGuard hand-offs steer
@@ -417,6 +453,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		m.mu.Unlock()
 		m.adopt(leftover)
 		m.readVersion(ctx)
+		m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
 		m.cfg.Logger.Info("chain adopted, the running process was left alone",
 			"pid", leftover.rec.PID, "ways-out", len(block.Socks), "config", m.cfg.ConfigPath)
 		return nil
@@ -434,6 +471,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	m.proc = proc
 	m.mu.Unlock()
 	m.readVersion(ctx)
+	m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
 
 	m.cfg.Logger.Info("chain applied", "ways-out", len(block.Socks), "config", m.cfg.ConfigPath)
 	return nil
@@ -480,6 +518,7 @@ func (m *Manager) stop(why string) error {
 	m.held = false
 	m.lastErr = ""
 	m.mu.Unlock()
+	m.stats.stop()
 
 	if proc != nil {
 		_ = proc.Stop(context.Background())
@@ -568,4 +607,16 @@ func writeConfig(path string, blob []byte) error {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(path), err)
 	}
 	return atomicfile.Write(path, blob, 0o600)
+}
+
+// clashErr logs a failed clash_api poll once per change of reason, not once per
+// interval: a chain that is restarting answers nothing for a while.
+func (m *Manager) clashErr(err error) {
+	m.mu.Lock()
+	same := m.lastClashErr == err.Error()
+	m.lastClashErr = err.Error()
+	m.mu.Unlock()
+	if !same {
+		m.cfg.Logger.Warn("chain: clash_api poll failed, link probes unknown", "err", err)
+	}
 }

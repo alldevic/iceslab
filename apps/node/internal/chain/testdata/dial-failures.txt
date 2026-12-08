@@ -1,0 +1,5 @@
++0700 2026-12-08 11:50:45 [31mERROR[0m [[38;5;194m3667507708[0m 34ms] connection: open connection to example.com:80 using outbound/socks[leg-d1-0]: dial tcp 127.0.0.1:1: connect: connection refused
++0700 2026-12-08 11:50:48 [31mERROR[0m [[38;5;114m1530559842[0m 28ms] connection: open connection to example.com:80 using outbound/vless[leg-v]: dial tcp 127.0.0.1:2: connect: connection refused
++0700 2026-12-08 11:50:51 [31mERROR[0m [[38;5;229m2689116629[0m 29ms] connection: open connection to example.com:80 using outbound/hysteria2[leg-h]: write udp 127.0.0.1:57684->127.0.0.1:3: write: connection refused
++0700 2026-12-08 11:50:28 [31mERROR[0m [[38;5;188m752262060[0m 0ms] outbound/urltest[out-d1]: dial tcp 127.0.0.1:1: connect: connection refused
++0700 2026-12-08 11:50:28 [31mERROR[0m [[38;5;188m752262060[0m 0ms] connection: open connection to example.com:80 using outbound/urltest[out-d1]: dial tcp 127.0.0.1:1: connect: connection refused

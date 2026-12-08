@@ -269,3 +269,33 @@ func TestTheIgnoreLineIsWrittenOncePerProcess(t *testing.T) {
 		t.Fatalf("the line was written %d times, want exactly 1", n)
 	}
 }
+
+// A backup link puts clash_api on 127.0.0.1 into the chain config (23.3); the
+// port is held like the socks ports, so a user binding cannot take it.
+func TestTheClashAPIPortIsReported(t *testing.T) {
+	m, _ := newTestManager(t, func() ([]byte, error) { return nil, nil })
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(goldenConfig), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["experimental"] = map[string]any{"clash_api": map[string]any{"external_controller": "127.0.0.1:25001", "secret": "s"}}
+	cfg, _ := json.Marshal(doc)
+	_ = m.Apply(context.Background(), block(string(cfg)))
+	found := false
+	for _, p := range m.ReservedPorts() {
+		if p.Owner == PortOwnerClash && p.Port == 25001 && p.Transport == "tcp" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the clash_api port is not reported: %+v", m.ReservedPorts())
+	}
+	// Without the block there is no controller and nothing more is held.
+	m2, _ := newTestManager(t, func() ([]byte, error) { return nil, nil })
+	_ = m2.Apply(context.Background(), block(goldenConfig))
+	for _, p := range m2.ReservedPorts() {
+		if p.Owner == PortOwnerClash {
+			t.Fatalf("a chain without clash_api reports %+v", p)
+		}
+	}
+}
