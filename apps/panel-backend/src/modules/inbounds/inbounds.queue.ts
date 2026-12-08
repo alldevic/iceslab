@@ -1,6 +1,7 @@
 import { Queue, Worker, type Job } from 'bullmq';
 import type {
   AddUserRequest,
+  ApplyInboundsErrorResponse,
   ApplyInboundsRequest,
   DnsCfg,
   InboundDto,
@@ -70,7 +71,7 @@ const QUEUE_NAME = 'inbound-sync';
  */
 /** 25.3: the 500 ADAPTER_FAILED of an agent that refused the chain block it was sent (`chainRefused`, 25.1). */
 function chainRefusedBy(err: NodeRequestError): boolean {
-  return err.status === 500 && err.body?.error === 'ADAPTER_FAILED' && err.body.chainRefused === true;
+  return err.status === 500 && err.body?.error === 'ADAPTER_FAILED' && (err.body as ApplyInboundsErrorResponse).chainRefused === true;
 }
 
 export async function enqueueNodePush(nodeId: string): Promise<void> {
@@ -833,7 +834,7 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
      */
     if (err instanceof NodeRequestError && err.status === 500 && err.body?.error === 'ADAPTER_FAILED') {
       // 25.3: the agent put the previous chain back: keep that on the node and say it, once.
-      const rolledBack = chainRefusedBy(err) ? rollbackOf(err.body?.chainRolledBack) : undefined;
+      const rolledBack = chainRefusedBy(err) ? rollbackOf((err.body as ApplyInboundsErrorResponse | null)?.chainRolledBack) : undefined;
       if (rolledBack) await recordPushedRollback(node, rolledBack).catch(() => null);
       partial = err;
     } else {

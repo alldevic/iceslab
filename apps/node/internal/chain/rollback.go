@@ -245,13 +245,22 @@ func (m *Manager) waitUp(ctx context.Context, proc engine, block *dto.NodeChain)
 	t := time.NewTicker(rollbackPoll)
 	defer t.Stop()
 	for {
+		// spawns is read before running: a process counted in respawns is
+		// then older than the running flag.
+		respawns := int(m.spawns.Load() - base)
 		running := proc.Running()
 		if wasRunning && !running {
 			exits++
 		}
 		wasRunning = running
-		// A respawn is an exit even when the poll missed it.
-		exits = max(exits, int(m.spawns.Load()-base))
+		// A respawn is an exit even when the poll missed it, and a process
+		// that is down now after a respawn is one more: a process that dies
+		// in a few milliseconds is not seen running by a late poll (a loaded
+		// host), and its exit would wait for the next respawn.
+		exits = max(exits, respawns)
+		if respawns > 0 && !running {
+			exits = max(exits, respawns+1)
+		}
 		if exits >= 2 {
 			return "the chain process exited twice right after it started: " + proc.ExitReason()
 		}
