@@ -138,6 +138,10 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
       conflicts: err.conflicts,
     });
   }
+  if (err instanceof svc.CascadeAgentTooOldError) {
+    // 409 by fact, like CELL_NOT_CARRIED: no consent lifts it, the agents have to be upgraded first.
+    return reply.code(409).send({ error: err.code, message: err.message, nodes: err.nodes });
+  }
   if (err instanceof svc.CascadeCellNotCarriedError) {
     // 409 and not 400, for the same reason as ENTRY_CORE_TOO_OLD: the request
     // is well-formed, it conflicts with what those nodes currently run. The

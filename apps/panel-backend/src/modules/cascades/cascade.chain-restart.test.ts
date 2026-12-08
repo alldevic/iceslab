@@ -48,7 +48,10 @@ async function makeNode(name: string): Promise<string> {
     payload: { name, address: `cr-${seq}.test`, protocol: 'xray' },
   });
   expect(res.statusCode, res.body).toBe(201);
-  return JSON.parse(res.body).id as string;
+  // 24.4: a backup link needs an agent that reports the failover feature on both ends.
+  const id = JSON.parse(res.body).id as string;
+  await prisma.node.update({ where: { id }, data: { agentFeatures: ['chain-failover-2'] } });
+  return id;
 }
 
 interface Dto {
@@ -157,6 +160,8 @@ describe('chain restart warning (23.5)', () => {
     const setRaw = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: '/api/settings', headers: auth(), payload });
     const withBackup = body(a, z, c.directions[0]!.id, { confirmChainRestart: true }, { backupLinks: [{ linkProtocol: 'hy2' }] });
     expect((await put(c.id, withBackup)).statusCode).toBe(200);
+    // 24.4: saved on agents that report the feature; the 24.3 forecast below is the one for agents that do not.
+    await prisma.node.updateMany({ data: { agentFeatures: [] } });
     await pushBoth(a, z);
     await pushBoth(a, z);
     const set = (payload: Record<string, unknown>) => setRaw({ confirmChainRestart: false, ...payload });

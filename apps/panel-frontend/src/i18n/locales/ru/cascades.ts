@@ -194,6 +194,8 @@ export const cascades = {
     // Транспорт в строке обязателен: 24001/udp и 24001/tcp это разные сокеты,
     // и занятость одного ничего не говорит про другой.
     legPortTaken: '{{port}}/{{transport}} у {{name}} занят профилем {{profile}}.',
+    legPortTakenCascade: '{{port}}/{{transport}} у {{name}} занят каскадом {{profile}}.',
+    legPortTakenService: '{{port}}/{{transport}} у {{name}} занят службой агента ({{profile}}).',
     legPortTakenUnnamed: '{{port}}/{{transport}} у {{name}} уже занят.',
     legNodeNoEngines: 'пустой список ядер',
     needEntry: 'Выбери хотя бы одну входную ноду, чтобы включить «Создать».',
@@ -228,6 +230,10 @@ export const cascades = {
       },
     },
     gone: 'Такого каскада больше нет.',
+    // 24.4: CHAIN_AGENT_TOO_OLD, the nodes listed with what their agents reported.
+    agentTooOld: 'Резервную связь нельзя сохранить: агент на этих нодах не умеет возврат на основной линк (признак chain-failover-2): {{nodes}}. Обновите агент: запустите установщик с --upgrade, дождитесь опроса ноды и сохраните ещё раз.',
+    agentNoData: '{{name}}: данных ещё нет',
+    agentReports: '{{name}}: агент сообщает {{features}}',
     positionMoved: 'Позиция {{position}} переехала с места {{stored}} без настроек ноги, сервер не стал угадывать их по номеру. Сохраните ещё раз.',
     // Ноду удалили уже после того, как каскад сохранили. Пустой селектор на её
     // месте читался как «оператор не выбрал ноду», то есть врал о причине.

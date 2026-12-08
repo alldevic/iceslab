@@ -1,6 +1,7 @@
 import {
   LINK_CELL_ENGINES,
   LINK_CELL_TRANSPORTS,
+  backupLinkPort,
   TRANSPORTS,
   type ChainLinkIngress,
   type ChainStatus,
@@ -115,10 +116,12 @@ import {
 } from './chain.config.js';
 import { dialAsSharedUser, sharedReceiver } from './link-receivers.js';
 import { chainProbeSettings } from './chain-probe-settings.js';
-import { CHAIN_TPROXY_PORT, chainClashSecret, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
+import { CHAIN_CLASH_API_PORT, CHAIN_TPROXY_PORT, chainClashSecret, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { tunnelIpv6OfNode } from '../amneziawg/awg-ipv6.js';
 import { canRunChainAtSave, carriesCellAtSave, chainEngineOf } from './cell-carriage.js';
+import { addedBackupLegs, assertAgentsKnowFailover } from './backup-agent-gate.js';
+export { CascadeAgentTooOldError } from './backup-agent-gate.js';
 import {
   matchStoredDirections,
   resolveDirections,
@@ -285,7 +288,14 @@ export class CascadeNodeMissingError extends Error {
  */
 export class CascadeLinkPortInUseError extends Error {
   constructor(
-    public conflicts: { nodeName: string; port: number; transport: Transport; profileName: string }[],
+    public conflicts: {
+      nodeName: string;
+      port: number;
+      transport: Transport;
+      profileName: string;
+      /** 24.4: who holds it. Absent = a profile (every refusal before this one). */
+      holder?: 'profile' | 'cascade' | 'core-service';
+    }[],
   ) {
     super(
       `The inter-hop link ports this cascade needs are already taken: ` +
@@ -296,7 +306,11 @@ export class CascadeLinkPortInUseError extends Error {
               // be QUIC, and "24000/TCP" about a tuic leg would send the
               // operator looking at the wrong listener.
               `node "${c.nodeName}" port ${c.port}/${c.transport.toUpperCase()} ` +
-              `(profile "${c.profileName}")`,
+              (c.holder === 'cascade'
+                ? `(cascade "${c.profileName}")`
+                : c.holder === 'core-service'
+                  ? `(service "${c.profileName}" of the node's agent)`
+                  : `(profile "${c.profileName}")`),
           )
           .join('; ') +
         `. Link ports are assigned automatically from 24000 up; move those profiles to ` +
@@ -333,6 +347,111 @@ function receivingLinkPorts(
   );
 }
 
+/** What the 24.4 gates need of a save: the cascade (null on create), whether it will be on, and the whole topology. */
+interface BackupGate {
+  cascadeId: string | null;
+  enabled: boolean;
+  topo: { positions: CascadePositionInput[]; directions: { tag?: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[] } | undefined;
+}
+
+/**
+ * The topology a save will leave, for the backup gates: what was sent, the
+ * missing half read from the stored rows (a save may send positions alone).
+ * Undefined when the save touches neither, so there is nothing new to ask.
+ */
+async function backupGateTopology(
+  cascadeId: string | null,
+  positions: CascadePositionInput[] | undefined,
+  directions: { tag?: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[] | undefined,
+): Promise<BackupGate['topo']> {
+  if (!positions && !directions) return undefined;
+  if (positions && directions) return { positions, directions };
+  if (!cascadeId) return undefined;
+  if (positions) {
+    const rows = await prisma.cascadeDirection.findMany({
+      where: { cascadeId },
+      select: { tag: true, backupLinks: true, nodes: { select: { nodeId: true } } },
+    });
+    return {
+      positions,
+      directions: rows.map((r) => ({ tag: r.tag, nodeIds: r.nodes.map((n) => n.nodeId), backupLinks: storedBackupLinks(r.backupLinks) })),
+    };
+  }
+  const rows = await prisma.cascadePosition.findMany({
+    where: { cascadeId },
+    orderBy: { position: 'asc' },
+    select: { position: true, backupLinks: true, nodes: { select: { nodeId: true } } },
+  });
+  return {
+    positions: rows.map((r) => ({
+      position: r.position,
+      nodeIds: r.nodes.map((n) => n.nodeId),
+      backupLinks: storedBackupLinks(r.backupLinks),
+    })) as CascadePositionInput[],
+    directions: directions!,
+  };
+}
+
+/**
+ * 24.4: the ports of an ADDED or CHANGED backup leg (its listener and the
+ * sender's clash_api) against what the panel could not see before: the
+ * listeners the node's agent reports (core services from /healthz, the chain's
+ * own clash_api excepted: that one is this cascade's own) and the legs of other
+ * enabled cascades on the same node. Legs the save leaves as they are are not
+ * asked, so a stored config stays savable.
+ */
+async function assertBackupPortsFree(gate: BackupGate): Promise<void> {
+  if (!gate.topo) return;
+  const added = await addedBackupLegs(gate.cascadeId, gate.topo);
+  if (added.length === 0) return;
+  const wanted: { nodeId: string; port: number; transport: Transport }[] = [];
+  for (const l of added) {
+    for (const transport of LINK_CELL_TRANSPORTS[l.protocol]) wanted.push({ nodeId: l.to, port: backupLinkPort(l.rank, l.step), transport });
+  }
+  for (const from of new Set(added.map((l) => l.from))) {
+    wanted.push({ nodeId: from, port: CHAIN_CLASH_API_PORT, transport: 'tcp' });
+  }
+  const conflicts: {
+    nodeName: string;
+    port: number;
+    transport: Transport;
+    profileName: string;
+    holder: 'cascade' | 'core-service';
+  }[] = [];
+  const seen = new Set<string>();
+  for (const w of wanted) {
+    const key = `${w.nodeId}:${w.port}:${w.transport}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const nodeName = async () =>
+      (await prisma.node.findUnique({ where: { id: w.nodeId }, select: { name: true } }))?.name ?? w.nodeId;
+    const owners = await portOwnersOnNode(w.nodeId, [w.port]);
+    for (const o of owners) {
+      if (o.kind !== 'core-service' || o.transport !== w.transport || o.ownerKey === 'chain-clash-api') continue;
+      conflicts.push({ nodeName: await nodeName(), port: w.port, transport: w.transport, profileName: o.ownerKey, holder: 'core-service' });
+    }
+    if (!gate.enabled) continue;
+    const others = await Promise.all([
+      prisma.cascadeLink.findMany({
+        where: { toNodeId: w.nodeId, port: w.port, cascade: { enabled: true, ...(gate.cascadeId ? { id: { not: gate.cascadeId } } : {}) } },
+        select: { config: true, cascade: { select: { name: true } } },
+      }),
+      prisma.cascadeBackupLink.findMany({
+        where: { toNodeId: w.nodeId, port: w.port, cascade: { enabled: true, ...(gate.cascadeId ? { id: { not: gate.cascadeId } } : {}) } },
+        select: { config: true, cascade: { select: { name: true } } },
+      }),
+    ]);
+    const named = new Set<string>();
+    for (const l of others.flat()) {
+      const cred = parseLinkCred(l.config);
+      if (!cred || !LINK_CELL_TRANSPORTS[cred.protocol].includes(w.transport) || named.has(l.cascade.name)) continue;
+      named.add(l.cascade.name);
+      conflicts.push({ nodeName: await nodeName(), port: w.port, transport: w.transport, profileName: l.cascade.name, holder: 'cascade' });
+    }
+  }
+  if (conflicts.length > 0) throw new CascadeLinkPortInUseError(conflicts);
+}
+
 /**
  * Refuse before writing, and ask about EVERY leg rather than the first.
  *
@@ -348,7 +467,10 @@ async function assertLinkPortsFree(
   fromHops: { nodeId: string; port: number; transport: Transport }[],
   positions?: { nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
   directions?: { nodeIds: string[]; linkProtocol?: string | null; backupLinks?: BackupLink[] | null }[],
+  /** 24.4: the cascade being saved, for the backup ports (see assertBackupPortsFree). */
+  backup?: BackupGate,
 ): Promise<void> {
+  if (backup) await assertBackupPortsFree(backup);
   const wanted = [
     ...fromHops,
     ...(positions && directions ? topologyReceivingPorts(positions, directions) : []),
@@ -2646,7 +2768,11 @@ export async function createCascade(input: CreateCascadeInput): Promise<CascadeD
   // Cred index for hop `idx`, or -1 if it carries no link cred.
   const credIdx = (idx: number): number =>
     isBalancer ? (idx >= 1 ? idx - 1 : -1) : idx < hops.length - 1 ? idx : -1;
-  await assertLinkPortsFree(receivingLinkPorts(hops, creds), positions, directions);
+  // 24.4: both ends of a backup link run an agent that knows the failover, and its ports are free of what the agents
+  // report and of other cascades. First of the gates that can refuse: nothing below asks a question this one makes moot.
+  const backupGate: BackupGate = { cascadeId: null, enabled: input.enabled === true, topo: await backupGateTopology(null, positions, directions) };
+  await assertAgentsKnowFailover(null, backupGate.topo);
+  await assertLinkPortsFree(receivingLinkPorts(hops, creds), positions, directions, backupGate);
   // Phase 5: and can the receiving side end the cell at all. After the ports
   // and before the write, because both answer the same question ("may this be
   // saved") about the same walk, and an operator fixing one wants to hear about
@@ -2998,7 +3124,10 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
   // An edit re-picks the legs, so it can walk onto a port that was free when
   // the cascade was created. Asked here for the same reason as on create, and
   // before the transaction: a refusal must not leave half a cascade behind.
-  await assertLinkPortsFree(hops ? receivingLinkPorts(hops, creds) : [], positions, directions);
+  // 24.4: see create. Before the 23.5 forecast below: a refusal no consent lifts comes before a question that would be asked for nothing.
+  const backupGate: BackupGate = { cascadeId: id, enabled: willBeEnabled, topo: await backupGateTopology(id, positions, directions) };
+  await assertAgentsKnowFailover(id, backupGate.topo);
+  await assertLinkPortsFree(hops ? receivingLinkPorts(hops, creds) : [], positions, directions, backupGate);
   // An edit re-picks the cells too, and this is the edit that matters: choosing
   // a QUIC cell for a direction that has been served over vless since C3 is one
   // dropdown, and the node it lands on may be an xray-only machine nobody has

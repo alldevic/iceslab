@@ -683,32 +683,26 @@ export interface TopologyBackupLink extends TopologyLink {
   step: number;
 }
 
+export interface BackupLegPlan {
+  from: string;
+  to: string;
+  directionTag: number;
+  rank: number;
+  step: number;
+  protocol: LinkProtocol;
+  congestion?: LinkCongestion | undefined;
+}
+
 /**
- * 23.3: the backup links of a topology, one per (pair, direction, rank), beside
- * the primaries `generateTopologyLinks` makes. A step's list is its position's;
- * a direction names its own, or (null) takes the last position's.
- *
- * Credentials of a stored backup are kept under the same rule as the primary's
- * (`reuseLinkCred`: same cell, same port, which is the same rank), the REALITY
- * pair is one per receiving node AND rank (every backup is a listener of its
- * own, with its own `private_key`), the short id per leg. A cascade with no
- * backup returns an empty list and mints nothing.
+ * The backup legs a topology asks for, without credentials: the walk
+ * generateBackupLinks mints from, kept apart so a gate can ask "which legs
+ * would this save add" without minting REALITY keys for a save it may refuse.
  */
-export async function generateBackupLinks(
+export function planBackupLegs(
   positions: { nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
   directions: { tag: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
-  existing?: ReadonlyMap<string, LinkCred>,
-  camouflage?: LinkCamouflage | null,
-): Promise<TopologyBackupLink[]> {
-  const plan: {
-    from: string;
-    to: string;
-    directionTag: number;
-    rank: number;
-    step: number;
-    protocol: LinkProtocol;
-    congestion?: LinkCongestion;
-  }[] = [];
+): BackupLegPlan[] {
+  const plan: BackupLegPlan[] = [];
   const addAll = (
     froms: string[],
     tos: string[],
@@ -744,6 +738,27 @@ export async function generateBackupLinks(
       addAll(last.nodeIds, d.nodeIds, d.tag, step, d.backupLinks ?? last.backupLinks ?? []);
     }
   }
+  return plan;
+}
+
+/**
+ * 23.3: the backup links of a topology, one per (pair, direction, rank), beside
+ * the primaries `generateTopologyLinks` makes. A step's list is its position's;
+ * a direction names its own, or (null) takes the last position's.
+ *
+ * Credentials of a stored backup are kept under the same rule as the primary's
+ * (`reuseLinkCred`: same cell, same port, which is the same rank), the REALITY
+ * pair is one per receiving node AND rank (every backup is a listener of its
+ * own, with its own `private_key`), the short id per leg. A cascade with no
+ * backup returns an empty list and mints nothing.
+ */
+export async function generateBackupLinks(
+  positions: { nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  directions: { tag: number; nodeIds: string[]; backupLinks?: BackupLink[] | null }[],
+  existing?: ReadonlyMap<string, LinkCred>,
+  camouflage?: LinkCamouflage | null,
+): Promise<TopologyBackupLink[]> {
+  const plan = planBackupLegs(positions, directions);
 
   const keptFor = (p: (typeof plan)[number]): LinkCred | undefined =>
     reuseLinkCred(

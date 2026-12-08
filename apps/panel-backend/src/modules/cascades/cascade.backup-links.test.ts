@@ -56,7 +56,10 @@ async function makeNode(name: string): Promise<string> {
     payload: { name, address: `bk-${seq}.test`, protocol: 'xray' },
   });
   expect(res.statusCode, res.body).toBe(201);
-  return JSON.parse(res.body).id as string;
+  // 24.4: a backup link needs an agent that reports the failover feature on both ends.
+  const id = JSON.parse(res.body).id as string;
+  await prisma.node.update({ where: { id }, data: { agentFeatures: ['chain-failover-2'] } });
+  return id;
 }
 
 interface Dto {

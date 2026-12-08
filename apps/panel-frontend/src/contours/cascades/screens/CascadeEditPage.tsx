@@ -131,6 +131,7 @@ import {
   refusedEntryChange,
   refusedEntryNodes,
   refusedLinkPorts,
+  agentTooOldRefusal,
   refusedUnderlay,
   statusTone,
   toDirectionInputs,
@@ -502,6 +503,13 @@ export function CascadeEditPage() {
       if (restart) {
         if (consented.current.has(CHAIN_RESTART)) repeatedQuestion();
         else confirmChainRestart(restart);
+        return;
+      }
+      // 24.4: резерв на ноде со старым агентом. Раньше вопросов о согласии (отказ
+      // никакое согласие не снимает), словами на экране рядом с формой.
+      const agentOld = agentTooOldRefusal(err, t);
+      if (agentOld) {
+        setSaveRefusal(agentOld);
         return;
       }
       // Отказ по ноге называет НОДЫ, а не форму целиком, и место у него своё:

@@ -44,6 +44,7 @@ import {
   type HopRole,
   type LegFacts,
   type LinkPortConflict,
+  portTakenKey,
   type LegUnderlay,
   type UnderlayChoice,
   type EntryPolicyPlace,
@@ -596,7 +597,7 @@ export function LegRow({
     {portTaken.map((c) => (
       <Box key={`${c.nodeName}-${c.port}`} style={{ paddingLeft: 14 }}>
         <Note tone={RED} icon={<WarnIcon size={13} color={RED} />}>
-          {t(c.profileName ? 'cascadeCreate.legPortTaken' : 'cascadeCreate.legPortTakenUnnamed', {
+          {t(portTakenKey(c), {
             port: c.port,
             transport: c.transport,
             name: c.nodeName,
@@ -848,7 +849,7 @@ export function DirectionLegRow({
           той же ноде. Транспорт в строке обязателен: сокеты разные. */}
       {portTaken.map((c) => (
         <Note key={`${c.nodeName}-${c.port}`} tone={RED} icon={<WarnIcon size={13} color={RED} />}>
-          {t(c.profileName ? 'cascadeCreate.legPortTaken' : 'cascadeCreate.legPortTakenUnnamed', {
+          {t(portTakenKey(c), {
             port: c.port,
             transport: c.transport,
             name: c.nodeName,

@@ -1152,7 +1152,18 @@ export interface LinkPortConflict {
   nodeName: string;
   port: number;
   transport: string;
+  /** Имя того, кто держит порт: профиль, каскад или служба агента (ключ). */
   profileName: string;
+  /** 24.4: кто держит. Нет поля = профиль, как у каждого отказа до 24.4. */
+  holder?: 'profile' | 'cascade' | 'core-service';
+}
+
+/** Ключ слов для строки «порт занят» по тому, кто его держит. */
+export function portTakenKey(c: LinkPortConflict): string {
+  if (!c.profileName) return 'cascadeCreate.legPortTakenUnnamed';
+  if (c.holder === 'cascade') return 'cascadeCreate.legPortTakenCascade';
+  if (c.holder === 'core-service') return 'cascadeCreate.legPortTakenService';
+  return 'cascadeCreate.legPortTaken';
 }
 
 export function refusedLinkPorts(err: unknown): LinkPortConflict[] | null {
@@ -1174,9 +1185,36 @@ export function refusedLinkPorts(err: unknown): LinkPortConflict[] | null {
       // выдуманной: подпись сама скажет «профиль не назван».
       transport: typeof c.transport === 'string' ? c.transport : '',
       profileName: typeof c.profileName === 'string' ? c.profileName : '',
+      ...(c.holder === 'profile' || c.holder === 'cascade' || c.holder === 'core-service' ? { holder: c.holder } : {}),
     });
   }
   return out;
+}
+
+/**
+ * 24.4: 409 `CHAIN_AGENT_TOO_OLD`, резерв на ноде, чей агент не сообщил
+ * `chain-failover-2`. Слова целиком: список нод (с тем, что агент сообщил, или
+ * «данных ещё нет») и подсказка про установщик с `--upgrade`. `null` = отказ не этот.
+ */
+export function agentTooOldRefusal(err: unknown, t: (key: string, opts?: Record<string, string>) => string): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const res = (err as { response?: { status?: number; data?: unknown } }).response;
+  if (!res || res.status !== 409) return null;
+  const data = res.data as { error?: string; nodes?: unknown } | undefined;
+  if (!data || data.error !== 'CHAIN_AGENT_TOO_OLD' || !Array.isArray(data.nodes)) return null;
+  const nodes: string[] = [];
+  for (const raw of data.nodes) {
+    if (!raw || typeof raw !== 'object') continue;
+    const n = raw as { nodeName?: unknown; features?: unknown; noData?: unknown };
+    if (typeof n.nodeName !== 'string') continue;
+    const features = Array.isArray(n.features) ? n.features.filter((f): f is string => typeof f === 'string') : [];
+    nodes.push(
+      n.noData === true || features.length === 0
+        ? t('cascadeEdit.agentNoData', { name: n.nodeName })
+        : t('cascadeEdit.agentReports', { name: n.nodeName, features: features.join(', ') }),
+    );
+  }
+  return t('cascadeEdit.agentTooOld', { nodes: nodes.join('; ') });
 }
 
 /**

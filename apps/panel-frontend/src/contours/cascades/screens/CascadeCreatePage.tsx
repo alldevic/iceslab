@@ -97,6 +97,7 @@ import {
   refusedCells,
   refusedEntryChain,
   refusedLinkPorts,
+  agentTooOldRefusal,
   refusedUnderlay,
   toDirectionInputs,
   toPositionInputs,
@@ -364,6 +365,12 @@ export function CascadeCreatePage() {
         if (dirRef.kind === 'needsChain') setOutboundChainRefusals(dirRef.conflicts);
         else setDirRefusal(dirRef);
         if (dirRef.kind === 'notFound') qc.invalidateQueries({ queryKey: ['named-outbounds'] });
+        return;
+      }
+      // 24.4: резерв на ноде со старым агентом.
+      const agentOld = agentTooOldRefusal(err, t);
+      if (agentOld) {
+        notifications.show({ color: 'red', title: t('common.createError'), message: agentOld });
         return;
       }
       const cells = refusedCells(err);

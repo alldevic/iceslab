@@ -185,6 +185,8 @@ export const cascades = {
     // The transport belongs in the sentence: 24001/udp and 24001/tcp are
     // different sockets, and one being taken says nothing about the other.
     legPortTaken: '{{port}}/{{transport}} on {{name}} is taken by profile {{profile}}.',
+    legPortTakenCascade: '{{port}}/{{transport}} on {{name}} is taken by cascade {{profile}}.',
+    legPortTakenService: '{{port}}/{{transport}} on {{name}} is taken by an agent service ({{profile}}).',
     legPortTakenUnnamed: '{{port}}/{{transport}} on {{name}} is already taken.',
     legNodeNoEngines: 'an empty core list',
     needEntry: 'Pick at least one entry node to enable Create.',
@@ -219,6 +221,10 @@ export const cascades = {
       },
     },
     gone: 'This cascade no longer exists.',
+    // 24.4: CHAIN_AGENT_TOO_OLD, the nodes listed with what their agents reported.
+    agentTooOld: 'The backup link cannot be saved: the agent on these nodes does not support returning to the primary link (feature chain-failover-2): {{nodes}}. Upgrade the agent: run the installer with --upgrade, wait for the node to be polled, and save again.',
+    agentNoData: '{{name}}: no data yet',
+    agentReports: '{{name}}: the agent reports {{features}}',
     positionMoved: 'Position {{position}} moved from place {{stored}} without its leg settings, and the server would not guess them by number. Save again.',
     // The node was deleted after the cascade had been saved. An empty picker
     // in its place read as "the operator did not choose one", which is a lie

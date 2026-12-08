@@ -55,8 +55,11 @@ const body = (a: string, z: string, backup: boolean) => ({
 
 async function setup(backup = true): Promise<{ a: string; z: string; lone: string }> {
   const [a, z, lone] = [await makeNode('ru-01'), await makeNode('nl-01'), await makeNode('lone')];
+  // 24.4: a backup is saved only on agents that report the feature; the tests below start from agents that do not.
+  await featureOn([a, z]);
   const res = await app.inject({ method: 'POST', url: '/api/cascades', headers: auth(), payload: { name: 'ru-nl', enabled: true, ...body(a, z, backup) } });
   expect(res.statusCode, res.body).toBe(201);
+  await prisma.node.updateMany({ where: { id: { in: [a, z] } }, data: { agentFeatures: [] } });
   for (const id of [a, z, lone]) await applyInboundsForNode(id);
   return { a, z, lone };
 }
