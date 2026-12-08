@@ -119,15 +119,15 @@ install_logrotate_dropin; [[ $(grep -c daemon-reload "$CALLS") -eq 1 ]] || fail 
 
 # rollback onto an agent that does not know the chain's scope: the scope stops,
 # chain.pid and chain.refused go
-reset; echo new >"$AGENT_BIN"; echo old-no-scope >"$AGENT_BIN.prev"; : >"$CALLS"
+reset; echo new >"$AGENT_BIN"; echo 'old: os.MkdirTemp iceslab-chain-check-' >"$AGENT_BIN.prev"; : >"$CALLS"
 SCOPES='iceslab-chain-1700000000000.scope loaded active running chain'
 touch "$t/chain/chain.pid" "$t/chain/chain.refused" "$t/chain/config.json"
 rollback_agent_upgrade || fail "rollback to a scope-less agent failed"
 grep -q 'systemctl stop iceslab-chain-1700000000000.scope' "$CALLS" || fail "the scope was not stopped: $(cat "$CALLS")"
 [[ ! -e "$t/chain/chain.pid" && ! -e "$t/chain/chain.refused" ]] || fail "chain.pid/refused kept"
 [[ -e "$t/chain/config.json" ]] || fail "config.json removed"
-# rollback onto an agent that knows it (the binary holds the unit prefix): untouched
-reset; echo new >"$AGENT_BIN"; echo 'xx --unit=iceslab-chain-xx' >"$AGENT_BIN.prev"; : >"$CALLS"
+# rollback onto an agent that knows it (the binary holds the scope's description): untouched
+reset; echo new >"$AGENT_BIN"; echo 'xx --unit=iceslab-chain-xx --description=Iceslab cascade chain (outlives iceslab-node)' >"$AGENT_BIN.prev"; : >"$CALLS"
 SCOPES='iceslab-chain-1700000000000.scope loaded active running chain'
 touch "$t/chain/chain.pid" "$t/chain/chain.refused"
 rollback_agent_upgrade || fail "rollback to a scope-aware agent failed"

@@ -976,15 +976,17 @@ verify_agent_upgrade() {
 
 # rollback_agent_upgrade: the previous binary back (a copy: .prev stays for the
 # next manual rollback) and the agent restarted. 1 when there is none to put back.
-# An agent from before 23.6 does not know the chain's scope (no "iceslab-chain-"
-# in its binary): it would start a second chain on the ports the new agent's
-# scope still holds. The scope goes first, and chain.pid / chain.refused with it
+# An agent from before 23.6 does not know the chain's scope: it would start a
+# second chain on the ports the new agent's scope still holds. Told apart by the
+# scope's description ("outlives iceslab-node", in every agent since 23.6), not
+# by "iceslab-chain-": 51fc3d9c and older carry that too, as the prefix of the
+# temporary directory their config check makes (stand 26.4). The scope goes first, and chain.pid / chain.refused with it
 # (they describe a process and a verdict of the agent being rolled back). An
 # agent that knows the scope adopts the running chain.
 rollback_agent_upgrade() {
   [[ -f "$AGENT_BIN.prev" ]] || return 1
   systemctl stop iceslab-node >/dev/null 2>&1 || true
-  if ! grep -aq 'iceslab-chain-' "$AGENT_BIN.prev" 2>/dev/null; then
+  if ! grep -aq 'outlives iceslab-node' "$AGENT_BIN.prev" 2>/dev/null; then
     stop_chain_scopes
     rm -f "$(dirname "$CHAIN_CONFIG_PATH")/chain.pid" "$(dirname "$CHAIN_CONFIG_PATH")/chain.refused"
   fi
