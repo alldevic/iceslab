@@ -42,6 +42,12 @@ func TestTheRealEngineSelectorIsMovedToTheHealthyMember(t *testing.T) {
 		}
 		return sel["out-d1"]
 	}
+	// runSingBox waits for the socks inbound only: under load the clash_api
+	// listener can come up a moment later, so wait for it to answer first.
+	waitFor(t, "clash_api to answer", func() bool {
+		_, err := fo.selected(context.Background())
+		return err == nil
+	})
 	if got := selected(); got != "out-d1-0" {
 		t.Fatalf("default is %q", got)
 	}

@@ -20,6 +20,17 @@ package chain
 //   - a selector that sits on a later member returns to an earlier one that has
 //     been healthy for returnAfterSec without a break.
 //
+// Two fast paths (23.8, after the stand) keep a failover from waiting out the
+// probe interval:
+//
+//   - a failed dial counted for the member a group has selected (linkstats
+//     calls noteDial) starts an out-of-band probe of it, at most once per
+//     failoverOOBGap per member; failed again failoverOOBRetry later, it is
+//     down and the group moves on at once;
+//   - a (re)start of the chain process (restarted) makes the controller
+//     re-apply the decision before probing anything, and forgets what it knew
+//     about the groups' selection until it has read it again.
+//
 // The decision is made from what clash_api says is selected NOW, so a chain
 // that restarted (or was adopted by a restarted agent) and came back on its
 // `default` is put right on the first tick. The counters carry over a
@@ -49,6 +60,11 @@ const (
 	// failoverRetry is how soon a tick that could not reach clash_api (the
 	// chain is still starting) is tried again, at most.
 	failoverRetry = 2 * time.Second
+	// failoverOOBGap is the least time between two out-of-band probe rounds
+	// of one member; failoverOOBRetry is the pause between the two probes of a
+	// round.
+	failoverOOBGap   = 5 * time.Second
+	failoverOOBRetry = 2 * time.Second
 )
 
 type foMember struct {
@@ -78,6 +94,16 @@ type failover struct {
 
 	mu     sync.Mutex
 	groups []*foGroup
+	// epoch counts process (re)starts: a round that began before one must not
+	// write what it read from the old process.
+	epoch   int
+	lastOOB map[string]time.Time
+	// kick asks run for an immediate re-apply; dials carries the members whose
+	// selected dial failed. Both are non-blocking for the sender.
+	kick  chan struct{}
+	dials chan string
+	// sleep is the pause between the two probes of an out-of-band round.
+	sleep func(ctx context.Context, d time.Duration)
 }
 
 // parseSelectors is every selector group of a chain config with a backup (two
@@ -125,6 +151,15 @@ func newFailover(cfg []byte, fo *dto.ChainFailover, ring *dialRing, clock func()
 		log = slog.Default()
 	}
 	f := &failover{spec: spec, cfg: *fo, ring: ring, clock: clock, log: log, groups: groups,
+		lastOOB: map[string]time.Time{}, kick: make(chan struct{}, 1), dials: make(chan string, 8),
+		sleep: func(ctx context.Context, d time.Duration) {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+			case <-t.C:
+			}
+		},
 		hc: &http.Client{Timeout: time.Duration(fo.ProbeTimeoutMs)*time.Millisecond + clashTimeout}}
 	if prev != nil {
 		prev.mu.Lock()
@@ -133,7 +168,7 @@ func newFailover(cfg []byte, fo *dto.ChainFailover, ring *dialRing, clock func()
 				if pg.name != g.name {
 					continue
 				}
-				g.now, g.switchedAt = pg.now, pg.switchedAt
+				g.switchedAt = pg.switchedAt // now: unknown until read again
 				for _, m := range g.members {
 					for _, pm := range pg.members {
 						if pm.tag == m.tag {
@@ -236,6 +271,9 @@ type foSwitch struct {
 // tick is one round: read the selection, probe every member, judge, switch.
 // An error means clash_api could not be reached; nothing was judged.
 func (f *failover) tick(ctx context.Context) error {
+	f.mu.Lock()
+	epoch := f.epoch
+	f.mu.Unlock()
 	sel, err := f.selected(ctx)
 	if err != nil {
 		return err
@@ -272,7 +310,6 @@ func (f *failover) tick(ctx context.Context) error {
 		}
 	}
 
-	now := f.clock()
 	f.mu.Lock()
 	for _, r := range results {
 		m := r.m
@@ -284,9 +321,26 @@ func (f *failover) tick(ctx context.Context) error {
 			m.lastDelay = 0
 		}
 	}
+	f.mu.Unlock()
+	return f.judge(ctx, sel, epoch, false)
+}
+
+// judge decides from the members' state and the selection read (sel) and
+// switches. pre: only members judged before count (a re-apply after a restart,
+// before anything is probed). A round of an older epoch writes nothing.
+func (f *failover) judge(ctx context.Context, sel map[string]string, epoch int, pre bool) error {
+	now := f.clock()
+	f.mu.Lock()
+	if epoch != f.epoch {
+		f.mu.Unlock()
+		return nil
+	}
 	var todo []foSwitch
-	for _, g := range groups {
+	for _, g := range f.groups {
 		for _, m := range g.members {
+			if pre && !m.known {
+				continue
+			}
 			m.known = true
 			m.down = m.fails >= failoverProbeFails || f.ring.countWithin(m.tag, failoverDialWindow) >= failoverDials
 			if m.down {
@@ -331,20 +385,134 @@ func (f *failover) tick(ctx context.Context) error {
 			continue
 		}
 		f.mu.Lock()
-		s.group.now, s.group.switchedAt = s.to, f.clock()
+		if epoch == f.epoch {
+			s.group.now, s.group.switchedAt = s.to, f.clock()
+		}
 		f.mu.Unlock()
 		f.log.Info("chain: failover switched a group", "group", s.group.name, "from", s.from, "to", s.to, "why", s.why)
 	}
 	return nil
 }
 
-// run ticks until ctx ends: at once, then every probe interval; a tick that
-// cannot reach clash_api is retried sooner.
+// apply re-applies the decision from what is known, probing nothing: the first
+// thing after the chain process (re)started.
+func (f *failover) apply(ctx context.Context) error {
+	f.mu.Lock()
+	epoch := f.epoch
+	f.mu.Unlock()
+	sel, err := f.selected(ctx)
+	if err != nil {
+		return err
+	}
+	return f.judge(ctx, sel, epoch, true)
+}
+
+// restarted is the chain process having been (re)started: the selection the
+// controller knew is gone with the old process, so it is shown as unknown, and
+// run is asked to re-apply at once. Never blocks.
+func (f *failover) restarted() {
+	f.mu.Lock()
+	f.epoch++
+	for _, g := range f.groups {
+		g.now = ""
+	}
+	f.mu.Unlock()
+	select {
+	case f.kick <- struct{}{}:
+	default:
+	}
+}
+
+// noteDial is the dial counter reporting a failed dial counted for tag. When
+// tag is the member a group has selected and has not been probed out of band
+// for failoverOOBGap, run is asked to probe it. Never blocks.
+func (f *failover) noteDial(tag string) {
+	f.mu.Lock()
+	selected := false
+	for _, g := range f.groups {
+		if g.now == tag {
+			selected = true
+		}
+	}
+	now := f.clock()
+	if !selected || now.Sub(f.lastOOB[tag]) < failoverOOBGap {
+		f.mu.Unlock()
+		return
+	}
+	f.lastOOB[tag] = now
+	f.mu.Unlock()
+	select {
+	case f.dials <- tag:
+	default:
+	}
+}
+
+// fast is one out-of-band round for a member whose selected dial failed: a
+// probe, and when it fails another failoverOOBRetry later; two failures in a
+// row make the member down and the group moves on. A success changes nothing
+// but the member's own probe state.
+func (f *failover) fast(ctx context.Context, tag string) {
+	f.mu.Lock()
+	epoch := f.epoch
+	var m *foMember
+	for _, g := range f.groups {
+		if g.now != tag {
+			continue
+		}
+		for _, x := range g.members {
+			if x.tag == tag {
+				m = x
+			}
+		}
+	}
+	f.mu.Unlock()
+	if m == nil {
+		return
+	}
+	for attempt := 0; attempt < failoverProbeFails; attempt++ {
+		if attempt > 0 {
+			f.sleep(ctx, failoverOOBRetry)
+		}
+		d, err := f.probe(ctx, tag)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		f.mu.Lock()
+		if epoch != f.epoch {
+			f.mu.Unlock()
+			return
+		}
+		m.probed = true
+		if d > 0 {
+			m.fails, m.lastDelay = 0, d
+			f.mu.Unlock()
+			return
+		}
+		m.fails++
+		m.lastDelay = 0
+		f.mu.Unlock()
+	}
+	f.log.Info("chain: failover: a failed dial and two failed probes in a row", "member", tag)
+	sel, err := f.selected(ctx)
+	if err != nil {
+		return
+	}
+	_ = f.judge(ctx, sel, epoch, false)
+}
+
+// run ticks until ctx ends: re-applies what is known and ticks at once, then
+// ticks every probe interval; a tick that cannot reach clash_api is retried
+// sooner. A restart of the chain process (kick) re-applies and ticks at once, a
+// failed dial on the selected member runs an out-of-band probe of it.
 func (f *failover) run(ctx context.Context, onErr func(error)) {
 	interval := time.Duration(f.cfg.ProbeIntervalSec) * time.Second
 	for {
 		wait := interval
-		if err := f.tick(ctx); err != nil {
+		err := f.apply(ctx)
+		if err == nil {
+			err = f.tick(ctx)
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -353,10 +521,21 @@ func (f *failover) run(ctx context.Context, onErr func(error)) {
 			}
 			wait = min(interval, failoverRetry)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
+		timer := time.NewTimer(wait)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				break wait
+			case <-f.kick:
+				timer.Stop()
+				break wait
+			case tag := <-f.dials:
+				f.fast(ctx, tag)
+			}
 		}
 	}
 }
@@ -381,8 +560,11 @@ func (f *failover) rows(counts map[string]int) []dto.ChainLinkStat {
 	defer f.mu.Unlock()
 	var out []dto.ChainLinkStat
 	for _, g := range f.groups {
-		fo := g.now != "" && g.now != g.members[0].tag
-		row := dto.ChainLinkStat{Tag: g.name, Now: g.now, FailedDials2m: counts[g.name], Failover: &fo}
+		row := dto.ChainLinkStat{Tag: g.name, Now: g.now, FailedDials2m: counts[g.name]}
+		if g.now != "" { // unknown after a restart until the selection is read
+			fo := g.now != g.members[0].tag
+			row.Failover = &fo
+		}
 		if !g.switchedAt.IsZero() {
 			row.SwitchedAt = g.switchedAt.UTC().Format(time.RFC3339)
 		}

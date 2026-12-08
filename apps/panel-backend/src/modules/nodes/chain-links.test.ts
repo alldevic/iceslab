@@ -219,13 +219,18 @@ describe('deriveLinkStates: failover groups (23.8)', () => {
     expect(none.states[0]!.state).toBe('down');
   });
 
-  it('a down member comes back up after two polls with health up', () => {
+  it('a down member comes back up at once on health up, no second poll', () => {
     const d1 = deriveLinkStates(null, run([member('m1', { health: 'down' })]), DEFAULT_LINK_THRESHOLDS, T0);
     const d2 = deriveLinkStates(d1.states, run([member('m1', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T1);
+    expect(d2.states[0]).toMatchObject({ state: 'up', since: T1 });
+    expect(d2.states[0]!.recovering).toBeUndefined();
+    expect(d2.changes).toMatchObject([{ tag: 'm1', to: 'up' }]);
+  });
+
+  it('without health the two-poll recovery stays', () => {
+    const d1 = deriveLinkStates(null, run([member('m1', { consecutiveFails: 99 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    const d2 = deriveLinkStates(d1.states, run([member('m1', { failedDials2m: 0 })]), DEFAULT_LINK_THRESHOLDS, T1);
     expect(d2.states[0]).toMatchObject({ state: 'down', recovering: 1 });
-    const d3 = deriveLinkStates(d2.states, run([member('m1', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T2);
-    expect(d3.states[0]!.state).toBe('up');
-    expect(d3.changes[0]!.to).toBe('up');
   });
 
   it('a group with failover puts failover and switchedAt on its members; a group at home does not', () => {

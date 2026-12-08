@@ -118,7 +118,15 @@ func (m *Manager) logPath() string {
 	return filepath.Join(filepath.Dir(m.cfg.ConfigPath), "chain.log")
 }
 
-// recordStart is Subprocess.OnStart: the process the agent just spawned, and the
+// onStart is Subprocess.OnStart of every chain process.
+func (m *Manager) onStart(pid int) {
+	if m.cfg.Survive {
+		m.recordStart(pid)
+	}
+	m.stats.processStarted()
+}
+
+// recordStart is the part of onStart: the process the agent just spawned, and the
 // config it was spawned on, go into the pid file.
 func (m *Manager) recordStart(pid int) {
 	start, ok := procStart(pid)
@@ -362,6 +370,9 @@ func (m *Manager) newProc() *subprocess.Subprocess {
 		Args:   []string{"run", "-c", m.cfg.ConfigPath},
 		Logger: m.cfg.Logger,
 		OnLine: m.stats.observe,
+		// Every spawn, the supervisor's respawns included: the failover
+		// controller re-applies its decision on the new process at once.
+		OnStart: m.onStart,
 		// Not under the five-restart policy of the user cores (the one
 		// exception, see TestEveryCoreSpawnsUnderTheSharedRestartPolicy): the
 		// chain carries the channels of every entry protocol, and on the 21.1
@@ -375,7 +386,6 @@ func (m *Manager) newProc() *subprocess.Subprocess {
 		cfg.Detached = true
 		cfg.LogFile = m.logPath()
 		cfg.Launcher = m.launcher
-		cfg.OnStart = m.recordStart
 	}
 	return subprocess.New(cfg)
 }

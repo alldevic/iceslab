@@ -337,3 +337,181 @@ func TestFailoverBlockKeysOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+const foDialLine = "ERROR [1 2ms] connection: open connection to example.com:80 using outbound/selector[out-d1]: dial tcp 127.0.0.1:1: refused"
+
+// fastSetup is a controller that has polled once on a healthy chain, wired to a
+// linkStats, with the pause between out-of-band probes advancing the clock.
+func fastSetup(t *testing.T) (*foClash, *fakeClock, *linkStats, *failover) {
+	t.Helper()
+	f := newFoClash(t, foSecret)
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	s := newLinkStats(clk.now)
+	s.fo = newTestFailover(t, f, clk, s.ring, nil)
+	s.fo.sleep = func(_ context.Context, d time.Duration) { clk.add(d) }
+	tick(t, s.fo, clk)
+	return f, clk, s, s.fo
+}
+
+func TestFailoverOneFailedDialOnTheSelectedMemberSwitchesWithinTwoProbesAndTwoSeconds(t *testing.T) {
+	f, clk, s, fo := fastSetup(t)
+	f.set("p", false)
+	start := clk.now()
+	s.observe(foDialLine) // one dial, far below the 20 that make a member down
+	select {
+	case tag := <-fo.dials:
+		fo.fast(context.Background(), tag)
+	default:
+		t.Fatal("a failed dial on the selected member did not reach the controller")
+	}
+	if got := f.putList(); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("puts %v", got)
+	}
+	if d := clk.now().Sub(start); d != failoverOOBRetry {
+		t.Errorf("the second probe came %v after the first, want %v", d, failoverOOBRetry)
+	}
+	if r := rowsByTag(fo); r["p"].Health != "down" || r["out-d1"].Now != "b" {
+		t.Errorf("%+v %+v", r["p"], r["out-d1"])
+	}
+}
+
+func TestFailoverOutOfBandProbesAreRateLimitedPerMember(t *testing.T) {
+	_, clk, s, fo := fastSetup(t)
+	s.observe(foDialLine)
+	s.observe(foDialLine)
+	clk.add(failoverOOBGap - time.Second)
+	s.observe(foDialLine)
+	if n := len(fo.dials); n != 1 {
+		t.Fatalf("%d probe requests inside 5 s, want 1", n)
+	}
+	clk.add(time.Second)
+	s.observe(foDialLine)
+	if n := len(fo.dials); n != 2 {
+		t.Fatalf("%d probe requests after 5 s, want 2", n)
+	}
+}
+
+func TestFailoverASuccessfulOutOfBandProbeSwitchesNothing(t *testing.T) {
+	f, _, s, fo := fastSetup(t)
+	s.observe(foDialLine)
+	fo.fast(context.Background(), <-fo.dials)
+	if len(f.putList()) != 0 || f.selected() != "p" || rowsByTag(fo)["p"].Health != "up" {
+		t.Fatalf("a healthy member was moved off: %v", f.putList())
+	}
+	// A probe that fails once and then passes is no switch either.
+	f.mu.Lock()
+	f.up["p"] = false
+	f.mu.Unlock()
+	fo.sleep = func(context.Context, time.Duration) { f.set("p", true) }
+	fo.lastOOB = map[string]time.Time{}
+	s.observe(foDialLine)
+	fo.fast(context.Background(), <-fo.dials)
+	if len(f.putList()) != 0 || rowsByTag(fo)["p"].Health != "up" {
+		t.Fatalf("one failed probe switched: %v", f.putList())
+	}
+}
+
+func TestFailoverFailedDialsOnOtherMembersAreNotProbed(t *testing.T) {
+	_, _, s, fo := fastSetup(t)
+	s.observe("ERROR [1 2ms] connection: open connection to example.com:80 using outbound/vless[b]: dial tcp 127.0.0.1:1: refused")
+	if len(fo.dials) != 0 {
+		t.Fatal("a dial on the backup (not selected) asked for a probe")
+	}
+}
+
+func TestFailoverRunSwitchesOnAFailedDialWithoutWaitingForTheInterval(t *testing.T) {
+	f := newFoClash(t, foSecret)
+	s := newLinkStats(time.Now)
+	s.fo = newTestFailover(t, f, &fakeClock{t: time.Now()}, s.ring, nil) // the 30 s interval
+	s.fo.clock = time.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.fo.run(ctx, nil)
+	wait := func(cond func() bool, what string) {
+		t.Helper()
+		for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if cond() {
+				return
+			}
+		}
+		t.Fatal("timeout: " + what)
+	}
+	wait(func() bool { return rowsByTag(s.fo)["out-d1"].Now == "p" }, "first poll")
+	f.set("p", false)
+	s.observe(foDialLine)
+	wait(func() bool { return f.selected() == "b" }, "the switch (probe, 2 s, probe)")
+}
+
+func TestFailoverRestartShowsNoStaleGroupStateUntilTheNextPoll(t *testing.T) {
+	f := newFoClash(t, foSecret)
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	fo := newTestFailover(t, f, clk, newDialRing(clk.now), nil)
+	f.set("p", false)
+	tick(t, fo, clk)
+	tick(t, fo, clk)
+	if r := rowsByTag(fo)["out-d1"]; r.Now != "b" || r.Failover == nil || !*r.Failover {
+		t.Fatalf("setup: %+v", r)
+	}
+	fo.restarted()
+	r := rowsByTag(fo)["out-d1"]
+	if r.Now != "" || r.Failover != nil {
+		t.Errorf("a stale group state after a restart: %+v", r)
+	}
+	if rowsByTag(fo)["p"].Health != "down" {
+		t.Error("member health is carried over a restart")
+	}
+	if len(fo.kick) != 1 {
+		t.Error("the restart did not ask for an immediate tick")
+	}
+	if err := fo.apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowsByTag(fo)["out-d1"]; r.Now != "b" || r.Failover == nil || !*r.Failover {
+		t.Errorf("after the poll: %+v", r)
+	}
+}
+
+func TestFailoverRunReappliesAtOnceWhenTheChainProcessRestarts(t *testing.T) {
+	f := newFoClash(t, foSecret)
+	s := newLinkStats(time.Now)
+	s.fo = newTestFailover(t, f, &fakeClock{t: time.Now()}, s.ring, nil)
+	s.fo.clock = time.Now
+	for i := 0; i < failoverDials; i++ {
+		s.ring.add("p") // the primary is known down
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.fo.run(ctx, nil)
+	waitFor := func(want string) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if f.selected() == want {
+				return
+			}
+		}
+		t.Fatalf("selected %s, want %s", f.selected(), want)
+	}
+	waitFor("b")
+	// The process is respawned (supervisor OnStart): sing-box starts on `default`.
+	f.mu.Lock()
+	f.now = "p"
+	f.mu.Unlock()
+	s.processStarted()
+	waitFor("b") // 3 s, not the 30 s interval
+}
+
+func TestEveryChainSpawnNotifiesTheFailoverController(t *testing.T) {
+	// The supervisor's respawn runs Subprocess.OnStart, with or without Survive.
+	f := newFoClash(t, foSecret)
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	m, _ := newTestManager(t, func() ([]byte, error) { return nil, nil })
+	m.stats.fo = newTestFailover(t, f, clk, m.stats.ring, nil)
+	tick(t, m.stats.fo, clk)
+	if m.newProc() == nil {
+		t.Fatal("no process")
+	}
+	m.onStart(4242)
+	if r := rowsByTag(m.stats.fo)["out-d1"]; r.Now != "" || len(m.stats.fo.kick) != 1 {
+		t.Errorf("the spawn did not reach the controller: %+v", r)
+	}
+}

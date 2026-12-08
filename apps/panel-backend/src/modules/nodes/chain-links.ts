@@ -41,7 +41,11 @@ import { prisma } from '../../prisma.js';
  * without a backup). A selector group's row (`failover`, `switchedAt`) says the
  * backup carries the traffic: it is copied onto the members of that group.
  *
- * Up again: under both thresholds for LINK_RECOVER_POLLS polls in a row (a minute
+ * `health: 'up'` is taken at once as well (the stand saw the panel mark a
+ * recovery ~40 s after the agent: the second poll was a hysteresis the agent's
+ * verdict does not need).
+ *
+ * Up again, where the agent gives no `health`: under both thresholds for LINK_RECOVER_POLLS polls in a row (a minute
  * at the 30 s poll). The two-minute dial window already stretches a recovery by
  * itself; the second poll keeps one quiet sample from ending an outage that is
  * still flapping. A tag the agent no longer lists is counted as under the
@@ -130,7 +134,9 @@ export function deriveLinkStates(
       if (!wasDown) changes.push({ tag, ...(r.group ? { group: r.group } : {}), to: 'down', failedDials2m: r.failedDials2m, ...(r.consecutiveFails !== undefined ? { consecutiveFails: r.consecutiveFails } : {}) });
     } else if (before?.state === 'down') {
       const n = (before.recovering ?? 0) + 1;
-      if (n >= LINK_RECOVER_POLLS) {
+      // 23.8: the agent's `up` is a verdict, not a quiet sample: it has already
+      // held the member through its own return window, so it is taken at once.
+      if (r.health === 'up' || n >= LINK_RECOVER_POLLS) {
         states.push({ ...head, state: 'up', since: nowIso, ...snapshot });
         changes.push({ tag, ...(r.group ? { group: r.group } : {}), to: 'up', failedDials2m: r.failedDials2m, ...(r.consecutiveFails !== undefined ? { consecutiveFails: r.consecutiveFails } : {}) });
       } else {

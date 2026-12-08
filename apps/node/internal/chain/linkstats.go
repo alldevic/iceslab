@@ -198,6 +198,7 @@ func (s *linkStats) observe(line string) {
 		return
 	}
 	s.ring.add(tag)
+	s.noteDial(tag)
 	// A group's own dial is the selected member's, and that member's own
 	// selection when it is a group too (a pool under a selector), a few levels.
 	for range 3 {
@@ -206,7 +207,28 @@ func (s *linkStats) observe(line string) {
 			return
 		}
 		s.ring.add(member)
+		s.noteDial(member)
 		tag = member
+	}
+}
+
+// noteDial tells the failover controller of a failed dial counted for tag.
+func (s *linkStats) noteDial(tag string) {
+	s.mu.Lock()
+	fo := s.fo
+	s.mu.Unlock()
+	if fo != nil {
+		fo.noteDial(tag)
+	}
+}
+
+// processStarted is the chain process having been (re)started.
+func (s *linkStats) processStarted() {
+	s.mu.Lock()
+	fo := s.fo
+	s.mu.Unlock()
+	if fo != nil {
+		fo.restarted()
 	}
 }
 
