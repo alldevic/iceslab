@@ -474,7 +474,8 @@ func TestAnEmptyReservationTravelsAsAListAndSilenceAsNothing(t *testing.T) {
 // difference visible: no key at all, not `"chain":{"running":false}`.
 func TestHealthzSaysNothingAboutAChainThatDoesNotExist(t *testing.T) {
 	body := healthBody(t, &fakeCore{name: "xray", engine: "xray", running: true})
-	if strings.Contains(body, "chain") {
+	// The key, not the word: `features` names chain-rollback (24.1).
+	if strings.Contains(body, `"chain"`) {
 		t.Errorf("a node with no chain process must send no chain key: %s", body)
 	}
 
@@ -589,5 +590,18 @@ func TestAwgTproxy6TravelsOnlyWhenTheHostCanSteerIPv6(t *testing.T) {
 	old := healthBody(t, &noNat6Core{ipv6Core{fakeCore{name: "amneziawg", running: true}, func() bool { return true }}})
 	if strings.Contains(old, `"awgTproxy6"`) {
 		t.Errorf("an agent of 18.11 sent the fact: %s", old)
+	}
+}
+
+// 24.1: the agent says what it can do, so the panel sends rollbackSec only to
+// an agent that will act on it.
+func TestHealthzListsTheAgentFeatures(t *testing.T) {
+	body := healthBody(t, &fakeCore{name: "xray", engine: "xray", running: true})
+	var out dto.HealthcheckResponse
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Features) != 1 || out.Features[0] != "chain-rollback" {
+		t.Fatalf("features = %v in %s", out.Features, body)
 	}
 }

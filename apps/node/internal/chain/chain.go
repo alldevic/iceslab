@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/icecompany-tech/iceslab/apps/node/internal/atomicfile"
@@ -124,6 +125,16 @@ type Config struct {
 	// fields only so tests need not wait.
 	AdoptPoll    time.Duration
 	AdoptBackoff time.Duration
+
+	// Listening (24.1) says whether something accepts connections on a loopback
+	// port. With it set, a new chain config is held to coming up (see
+	// rollback.go) and the previous one is put back when it does not; nil skips
+	// the verification and the chain is as it was. The agent sets
+	// DialListening; tests with an engine that listens on nothing leave it nil.
+	Listening func(port int) bool
+	// SettleFor is how long a process must stay up, its ports listening, to
+	// count as started (default 1 s). A field for the tests.
+	SettleFor time.Duration
 }
 
 type Manager struct {
@@ -172,6 +183,14 @@ type Manager struct {
 	stats *linkStats
 	// lastClashErr is the last poll failure logged.
 	lastClashErr string
+
+	// 24.1, see rollback.go: spawns counts every process start (a respawn of a
+	// dying process is how the verification sees it die), rolledBack is what
+	// the healthcheck says of the last rollback, rejected is the block the
+	// rollback gave up on, which is not tried again until the block changes.
+	spawns     atomic.Int64
+	rolledBack *dto.ChainRollback
+	rejected   []byte
 }
 
 func New(cfg Config) *Manager {
@@ -253,6 +272,7 @@ func (m *Manager) Status() *dto.ChainStatusDto {
 		// and saying so in a core's list was a lie about the owner.
 		ReservedPorts: m.reservedPortsLocked(),
 		Links:         m.stats.snapshot(),
+		RolledBack:    m.rolledBack,
 	}
 	if !st.Running {
 		st.Error = m.lastErr
@@ -380,7 +400,11 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	// flapping degraded/online), so each cut every connection riding the
 	// cascade on this node. A process that died is started again.
 	if m.unchanged(block) {
+		m.forgetRollback()
 		return nil
+	}
+	if err := m.refusedBefore(block); err != nil {
+		return err
 	}
 	if m.cfg.BinaryPath == "" {
 		// The sentence an operator reads on the node's card, so it says what to
@@ -426,6 +450,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	// exact minutes the node is trying to come back.
 	m.mu.Lock()
 	old := m.proc
+	prev := m.accepted
 	accepted := *block
 	m.accepted = &accepted
 	m.socks = append([]dto.ChainSocks(nil), block.Socks...)
@@ -452,6 +477,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		m.proc = leftover
 		m.mu.Unlock()
 		m.adopt(leftover)
+		m.forgetRollback()
 		m.readVersion(ctx)
 		m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
 		m.stats.reconfigureFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
@@ -471,6 +497,11 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	m.mu.Lock()
 	m.proc = proc
 	m.mu.Unlock()
+	// 24.1: a config that does not come up is not left to crash-loop: the
+	// previous accepted one is put back.
+	if err := m.settle(ctx, proc, block, prev); err != nil {
+		return err
+	}
 	m.readVersion(ctx)
 	m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
 	m.stats.reconfigureFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
@@ -519,6 +550,7 @@ func (m *Manager) stop(why string) error {
 	m.tproxyPort = 0
 	m.held = false
 	m.lastErr = ""
+	m.rolledBack, m.rejected = nil, nil
 	m.mu.Unlock()
 	m.stats.stop()
 

@@ -26,7 +26,7 @@ package chain
 //     started on. The agent, on the first push that carries a chain block,
 //     adopts a live process whose cmdline is exactly `<sing-box> run -c <our
 //     config>`, whose start time matches, and whose config (the record and the
-//     file on disk) is byte for byte the block's: it supervises it and starts
+//     file on disk) is the block's, by meaning (24.1: canonSHA, not bytes): it supervises it and starts
 //     nothing. Any other case is what it was: the old process is stopped and a
 //     new one started.
 //   - An adopted process is not our child, so no Wait: it is polled. On its
@@ -37,10 +37,13 @@ package chain
 // what it was and dies with the agent.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -104,6 +107,42 @@ func shaHex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// canonSHA is the sha256 of a JSON config by its MEANING, not its bytes (24.1).
+// The first push writes the block's bytes as the panel sent them, while the
+// agent's store (json.MarshalIndent of a RawMessage: re-indented, `<` `>` `&`
+// as \u003c...) hands the same config back in other bytes, so a byte sha made
+// every restart of the agent look like a config change and restarted the chain.
+// Decoded and encoded again (numbers kept as written, keys sorted, one escaping)
+// two spellings of one config have one sha. Not JSON: its raw sha.
+func canonSHA(b []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return shaHex(b)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return shaHex(b)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return shaHex(b)
+	}
+	return shaHex(out)
+}
+
+// shaMatches says whether a pid record's sha stands for the config b: the
+// meaning-sha it is written with now, or the sha of the raw or the compacted
+// bytes, which is what an agent before 24.1 wrote (a process it left running is
+// still adopted, on the bytes it was started with).
+func shaMatches(recSHA string, b []byte) bool {
+	if recSHA == canonSHA(b) || recSHA == shaHex(b) {
+		return true
+	}
+	var buf bytes.Buffer
+	return json.Compact(&buf, b) == nil && recSHA == shaHex(buf.Bytes())
+}
+
 func (m *Manager) pidPath() string {
 	if m.cfg.PidFile != "" {
 		return m.cfg.PidFile
@@ -120,6 +159,7 @@ func (m *Manager) logPath() string {
 
 // onStart is Subprocess.OnStart of every chain process.
 func (m *Manager) onStart(pid int) {
+	m.spawns.Add(1)
 	if m.cfg.Survive {
 		m.recordStart(pid)
 	}
@@ -137,7 +177,7 @@ func (m *Manager) recordStart(pid int) {
 		_ = os.Remove(m.pidPath())
 		return
 	}
-	rec := pidRecord{PID: pid, Start: start, SHA: shaHex(cfg), Config: m.cfg.ConfigPath}
+	rec := pidRecord{PID: pid, Start: start, SHA: canonSHA(cfg), Config: m.cfg.ConfigPath}
 	if err := atomicfile.Write(m.pidPath(), rec.encode(), 0o600); err != nil {
 		m.cfg.Logger.Warn("chain: cannot write the pid file", "path", m.pidPath(), "err", err)
 	}
@@ -190,7 +230,7 @@ func (m *Manager) adoptCandidate(cfg []byte) (ad *adopted, same bool) {
 	}
 	ad = newAdopted(rec, m.cfg.AdoptPoll)
 	onDisk, err := os.ReadFile(m.cfg.ConfigPath)
-	same = err == nil && rec.SHA == shaHex(cfg) && shaHex(onDisk) == rec.SHA
+	same = err == nil && shaMatches(rec.SHA, cfg) && shaMatches(rec.SHA, onDisk)
 	return ad, same
 }
 

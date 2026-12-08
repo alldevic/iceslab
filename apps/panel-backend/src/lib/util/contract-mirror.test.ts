@@ -175,7 +175,7 @@ function jsonKeysOf(struct: string): string[] {
 }
 
 describe('the chain block against the agent that will decode it', () => {
-  it('carries the same nine keys on both sides', () => {
+  it('carries the same ten keys on both sides', () => {
     const keys = jsonKeysOf('NodeChain');
     // Fails rather than passes empty: if the struct is renamed or the file
     // moves, this test has to say so instead of checking nothing.
@@ -183,7 +183,7 @@ describe('the chain block against the agent that will decode it', () => {
       keys.length,
       'NodeChain was not found in dto.go, so this test is checking nothing. ' +
         'Fix the pattern or the struct name, do not delete the test.',
-    ).toBe(9);
+    ).toBe(10);
     // `userCore` joined in К6 and is the reason this guard earns its keep: it
     // carries the drawing the user's core renders while the chain process holds
     // the chain, and it ships before anything reads it, so a rename on either
@@ -194,10 +194,11 @@ describe('the chain block against the agent that will decode it', () => {
     // 21.1: `userCores` joined: the hand-off per protocol of an entry that
     // serves several. Compared as a set: the order of fields in the Go struct is
     // not part of the wire.
+    // 24.1: `rollbackSec` joined: how long a new config has to come up.
     // 23.8: `failover` joined: how the agent keeps a group with a backup on the
     // primary. A key renamed on one side leaves the selector on its default.
     expect([...keys].sort()).toEqual(
-      ['engine', 'config', 'socks', 'socksPassword', 'userCore', 'userCores', 'tunnels', 'linkIngress', 'failover'].sort(),
+      ['engine', 'config', 'socks', 'socksPassword', 'userCore', 'userCores', 'tunnels', 'linkIngress', 'failover', 'rollbackSec'].sort(),
     );
     expect(jsonKeysOf('ChainLinkIngress')).toEqual(['port', 'transports', 'allowFrom']);
     expect(jsonKeysOf('ChainFailover').sort()).toEqual(
@@ -277,7 +278,11 @@ describe('the chain block against the agent that will decode it', () => {
       'error',
       'reservedPorts',
       'links',
+      'rolledBack',
     ]);
+    // 24.1: what the agent says of a rollback, and the feature list it opens with.
+    expect(jsonKeysOf('ChainRollback')).toEqual(['reason', 'at']);
+    expect(jsonKeysOf('HealthcheckResponse')).toContain('features');
     // 23.4: the per-outbound rows the panel's link-state logic reads.
     // 23.8: `health` on a member, `failover` and `switchedAt` on a selector group.
     expect(jsonKeysOf('ChainLinkStat').sort()).toEqual(

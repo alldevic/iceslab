@@ -127,6 +127,8 @@ func main() {
 		// in a file, a pid file beside the config) and a restarted agent adopts
 		// it. SIGTERM to the agent ends the agent, not the chain.
 		Survive: true,
+		// 24.1: a new chain config that does not come up is rolled back.
+		Listening: chain.DialListening,
 		// Phase 8: a leg tunnel's UDP port on its receiving end, and what
 		// arrives on the interface (the leg's link-in on the inner address).
 		OpenTunnel: func(c context.Context, iface string, listenPort int) {

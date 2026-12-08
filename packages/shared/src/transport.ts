@@ -1630,6 +1630,13 @@ export interface NodeChain {
    * been healthy for `returnAfterSec` in a row.
    */
   failover?: ChainFailover;
+  /**
+   * 24.1: seconds the agent waits for a new chain config to come up (its
+   * process alive, its socks ports listening) before it puts the previous
+   * accepted one back. Absent or 0 = the agent's 15. Sent only to an agent that
+   * reports `features: ['chain-rollback']`; an older one ignores it.
+   */
+  rollbackSec?: number;
 }
 
 /** 23.8: see NodeChain.failover. */
@@ -2350,6 +2357,21 @@ export interface ChainStatus {
    * dial (`tag` and `failedDials2m` only).
    */
   links?: ChainLinkStat[];
+  /**
+   * 24.1: the last chain block the panel pushed did not come up, and the agent
+   * put the previous accepted one back, so `running` is about that one. Absent
+   * until it happens, and again once a block comes up. Needs `features`
+   * `chain-rollback`.
+   */
+  rolledBack?: ChainRollback;
+}
+
+/** 24.1: see ChainStatus.rolledBack. */
+export interface ChainRollback {
+  /** Why the new config was given up, in the agent's words. */
+  reason: string;
+  /** When (RFC3339). */
+  at: string;
 }
 
 /** One outbound tag of the chain, see ChainStatus.links. */
@@ -2429,6 +2451,12 @@ export type StoredChainStatus = Omit<ChainStatus, 'links'> & {
 };
 
 export interface HealthcheckResponse {
+  /**
+   * 24.1: what this agent can do that the panel may depend on (`chain-rollback`;
+   * 24.2 adds `chain-failover-2`). Absent from an older agent: nothing is
+   * promised, and a setting that needs an entry is not sent to it.
+   */
+  features?: string[];
   status: 'ok' | 'degraded';
   cores: CoreStatus[];
   /**

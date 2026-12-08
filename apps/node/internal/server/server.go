@@ -803,12 +803,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		reason = dto.ResolverDownReason
 	}
 	writeJSON(w, http.StatusOK, dto.HealthcheckResponse{
-		Status: status,
-		Cores:  cores,
-		Chain:  chainStatus,
-		Arch:   core.MachineArch(),
-		Geo:    s.geoStatus(),
-		Reason: reason,
+		Features: dto.AgentFeatures(),
+		Status:   status,
+		Cores:    cores,
+		Chain:    chainStatus,
+		Arch:     core.MachineArch(),
+		Geo:      s.geoStatus(),
+		Reason:   reason,
 		// The cores the env declares, read now: a bootstrap run or a --remove
 		// since the agent started shows on the next healthcheck (E42).
 		DeclaredEngines: declaredEngines(s.cfg.EnvFile),

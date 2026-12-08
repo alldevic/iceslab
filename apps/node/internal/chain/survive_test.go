@@ -163,7 +163,9 @@ func TestARestartedAgentReplacesAChainRunningAnotherConfig(t *testing.T) {
 
 	m2 := s.agent(context.Background())
 	defer func() { _ = m2.stop("test over") }()
-	other := block(strings.Replace(goldenConfig, "{", `{"log":{"level":"warn"},`, 1))
+	// Another config by meaning: the sha is of what the JSON says (24.1), so a
+	// repeated key that changes nothing would not be another one.
+	other := block(strings.Replace(goldenConfig, `"warn"`, `"error"`, 1))
 	if err := m2.Apply(context.Background(), other); err != nil {
 		t.Fatal(err)
 	}

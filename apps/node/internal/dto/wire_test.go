@@ -86,6 +86,7 @@ func wirePairs() []wirePair {
 		{"CoreStatus", CoreStatus{}},
 		{"CoreTls", CoreTLSDto{}},
 		{"ChainStatus", ChainStatusDto{}},
+		{"ChainRollback", ChainRollback{}},
 		{"ChainLinkStat", ChainLinkStat{}},
 		{"HealthcheckResponse", HealthcheckResponse{}},
 		{"NodePolicyDrawn", PolicyDrawn{}},

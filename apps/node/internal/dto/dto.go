@@ -437,6 +437,25 @@ type NodeChain struct {
 	// their best healthy link. Mirrors NodeChain.failover; present only when
 	// the chain has a group with a backup link.
 	Failover *ChainFailover `json:"failover,omitempty"`
+	// RollbackSec (24.1) is how long the agent waits for a new chain config to
+	// come up (its process alive, its socks ports listening) before it puts the
+	// previous accepted one back. Mirrors NodeChain.rollbackSec; 0 or absent is
+	// DefaultChainRollbackSec.
+	RollbackSec int `json:"rollbackSec,omitempty"`
+}
+
+// DefaultChainRollbackSec is RollbackSec when the block does not say.
+const DefaultChainRollbackSec = 15
+
+// FeatureChainRollback is the HealthcheckResponse.Features entry of an agent
+// that puts the previous chain config back when a new one does not come up.
+const FeatureChainRollback = "chain-rollback"
+
+// AgentFeatures is what this agent reports in HealthcheckResponse.Features: the
+// panel gates a setting on the entry, so an older agent that lacks it is not
+// sent what it would silently ignore.
+func AgentFeatures() []string {
+	return []string{FeatureChainRollback}
 }
 
 // ChainFailover mirrors ChainFailover in shared/transport.ts: the agent's
@@ -1023,6 +1042,19 @@ type ChainStatusDto struct {
 	// Absent when it knows nothing yet (no failed dial in the last two minutes
 	// and no clash_api on this node).
 	Links []ChainLinkStat `json:"links,omitempty"`
+	// RolledBack (24.1): the last block the panel pushed did not come up and the
+	// agent put the previous one back, so Running is about THAT one. Absent
+	// until it happens and again once a block comes up (or the same block as
+	// the running one is pushed).
+	RolledBack *ChainRollback `json:"rolledBack,omitempty"`
+}
+
+// ChainRollback mirrors ChainRollback in shared/transport.ts.
+type ChainRollback struct {
+	// Reason is why the new config was given up, in the agent's words.
+	Reason string `json:"reason"`
+	// At is when (RFC3339).
+	At string `json:"at"`
 }
 
 // ChainLinkStat mirrors ChainLinkStat in shared/transport.ts: one outbound tag
@@ -1060,8 +1092,11 @@ type ChainLinkStat struct {
 }
 
 type HealthcheckResponse struct {
-	Status string       `json:"status"`
-	Cores  []CoreStatus `json:"cores"`
+	// Features (24.1) names what this agent can do that a panel may depend on,
+	// see AgentFeatures. Absent from an older agent: no entry, nothing promised.
+	Features []string     `json:"features,omitempty"`
+	Status   string       `json:"status"`
+	Cores    []CoreStatus `json:"cores"`
 	// The chain process, absent when this node has none. A pointer so absence
 	// is a state: nil means "no chain here", which is every node until the
 	// panel starts sending the chain block, and stays true afterwards for
