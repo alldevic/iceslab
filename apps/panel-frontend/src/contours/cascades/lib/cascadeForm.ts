@@ -1229,6 +1229,29 @@ export function entryPolicyPatch(
 }
 
 /**
+ * 23.1: цель маскировки новых линков каскада в черновике: строка (пустая = по
+ * умолчанию) или `undefined`, если сервер поля не отдаёт.
+ */
+export function linkCamouflageDraft(stored: { serverName: string } | null | undefined): string | undefined {
+  return stored === undefined ? undefined : (stored?.serverName ?? '');
+}
+
+/**
+ * Что из настройки маскировки уходит в PUT: ничего, если сервер поля не знает
+ * или оператор её не менял (иначе каждое сохранение звало бы замер цели);
+ * пустая строка снимает, имя ставит.
+ */
+export function linkCamouflagePatch(
+  draft: string | undefined,
+  stored: { serverName: string } | null | undefined,
+): { linkCamouflage?: { serverName: string } | null } {
+  if (draft === undefined || stored === undefined) return {};
+  const name = draft.trim().toLowerCase();
+  if (name === (stored?.serverName ?? '')) return {};
+  return { linkCamouflage: name === '' ? null : { serverName: name } };
+}
+
+/**
  * Политика входа стоящего каскада в трёх значениях черновика: `undefined` =
  * сервер поля не знает, `null` = не задана, строка = id. Знает ли сервер,
  * решает `serverKnows` (listFieldKnown: сперва `fields` конверта, по стоящим

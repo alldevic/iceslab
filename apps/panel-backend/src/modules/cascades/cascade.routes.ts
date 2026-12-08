@@ -90,6 +90,17 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
   if (err instanceof svc.CascadeDirectionTagsExhaustedError) {
     return reply.code(409).send({ error: err.code, message: err.message, needed: err.needed, available: err.available });
   }
+  if (err instanceof svc.CascadeLinkCamouflageRefusedError) {
+    // 409: well-formed, and the target cannot carry a REALITY handshake (E23).
+    return reply.code(409).send({
+      error: err.code,
+      message: err.message,
+      serverName: err.serverName,
+      largest: err.largest,
+      limit: err.limit,
+      suggestions: err.suggestions,
+    });
+  }
   if (err instanceof svc.CascadeNameTakenError) {
     return reply.code(409).send({ error: 'CONFLICT', message: err.message });
   }

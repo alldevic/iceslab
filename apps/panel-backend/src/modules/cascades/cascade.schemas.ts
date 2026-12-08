@@ -255,6 +255,31 @@ export const CascadeDirectionSchema = z.object({
   linkPort: z.number().int().nullish(),
 });
 
+/**
+ * 23.1: the camouflage target of a cascade's new REALITY legs. Shape only; the
+ * panel measures it before saving (409 LINK_CAMOUFLAGE_REFUSED). `dest`
+ * defaults to `serverName:443`.
+ */
+export const LinkCamouflageSchema = z
+  .object({
+    serverName: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .min(3)
+      .max(253)
+      .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'must be a host name'),
+    dest: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .max(260)
+      .regex(/^[a-z0-9.-]+:\d{1,5}$/, 'must be host:port')
+      .nullish()
+      .transform((v) => v || undefined),
+  })
+  .strict();
+
 const CascadeBaseFields = {
   name: z.string().min(1).max(64),
   enabled: z.boolean().default(true),
@@ -270,6 +295,8 @@ const CascadeBaseFields = {
   /** Phase 9.3: the route policy for the entry's users who cannot pick one.
    *  Absent = none on create; on update absent = no edit, null = clear. */
   entryPolicyId: z.uuid().nullable().optional(),
+  /** 23.1: absent or null = the default target for new legs. */
+  linkCamouflage: LinkCamouflageSchema.nullish().transform((v) => v ?? null),
 };
 
 export const CreateCascadeSchema = z
@@ -305,6 +332,8 @@ export const UpdateCascadeSchema = z
     autoLabel: z.string().max(LINE_LABEL_MAX_LENGTH).nullish(),
     // No default: absent is no edit, null clears (the three-value rule).
     entryPolicyId: z.uuid().nullable().optional(),
+    // 23.1: absent = no edit, null = back to the default (legs keep theirs).
+    linkCamouflage: LinkCamouflageSchema.nullable().optional(),
     hops: z.array(CascadeHopSchema).min(2).max(MAX_CASCADE_HOPS).optional(),
     positions: z.array(CascadePositionSchema).min(1).max(MAX_CASCADE_HOPS).optional(),
     directions: z.array(CascadeDirectionSchema).min(1).optional(),

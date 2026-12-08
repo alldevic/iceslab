@@ -16,6 +16,7 @@ import {
 } from '@iceslab/shared';
 import { cascadeProfileLabel } from '../../lib/util/country-flag.js';
 import { autoLineName, directionLineName } from './cascade.line-label.js';
+import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
 import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
@@ -61,8 +62,11 @@ import {
   LINK_PORT_BASE,
   generateTopologyLinks,
   giveRealityToPlainVless,
+  linkCamouflage,
   normalizeLinkProtocol,
+  parseLinkCamouflage,
   parseLinkCred,
+  sameLinkCamouflage,
   policyCascadeOutTag,
   routeTag,
   serializeLinkCred,
@@ -70,6 +74,7 @@ import {
   topologyReceivingCells,
   topologyReceivingPorts,
   type CascadeConfigHopInput,
+  type LinkCamouflage,
   type CascadePolicy,
   type HopConfig,
   type LinkCred,
@@ -84,6 +89,9 @@ import type {
   UpdateCascadeInput,
 } from './cascade.schemas.js';
 import { MAX_DIRECTION_TAG } from './cascade.schemas.js';
+import { destFlight } from '../test-connect/test-connect.service.js';
+import { REALITY_RECORD_LIMIT, REALITY_TARGET_SUGGESTIONS } from '@iceslab/shared';
+import { realityFlightRefusal } from '../test-connect/reality-dest-flight.js';
 import { mapCascade, type CascadeDto, type CascadeLineRename, type CascadeSaveResult } from './cascade.mapper.js';
 import {
   renderChainConfig,
@@ -92,6 +100,7 @@ import {
   type ChainRole,
   type ChainWarp,
 } from './chain.config.js';
+import { dialAsSharedUser, sharedReceiver } from './link-receivers.js';
 import { CHAIN_TPROXY_PORT, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { tunnelIpv6OfNode } from '../amneziawg/awg-ipv6.js';
@@ -163,6 +172,30 @@ export class CascadeDirectionTagsExhaustedError extends Error {
         `A tag is never handed out twice, since clients hold links that name it: create a new cascade for more ways out.`,
     );
     this.name = 'CascadeDirectionTagsExhaustedError';
+  }
+}
+/**
+ * 23.1: the camouflage target the operator chose cannot be relayed by a REALITY
+ * listener (E23: a handshake record over 8192 bytes, or no TLS 1.3 / X25519).
+ * Checked from the panel when the setting CHANGES, before anything is written:
+ * a bad target passes `check` on every node and fails every handshake. 409.
+ */
+export class CascadeLinkCamouflageRefusedError extends Error {
+  readonly code = 'LINK_CAMOUFLAGE_REFUSED';
+  constructor(
+    public serverName: string,
+    public reason: string,
+    /** The largest handshake record seen, when the flight was read. */
+    public largest: number | null,
+  ) {
+    super(`The camouflage target ${serverName} was refused: ${reason}`);
+    this.name = 'CascadeLinkCamouflageRefusedError';
+  }
+  get limit(): number {
+    return REALITY_RECORD_LIMIT;
+  }
+  get suggestions(): readonly string[] {
+    return REALITY_TARGET_SUGGESTIONS;
   }
 }
 export class CascadeNameTakenError extends Error {
@@ -952,7 +985,8 @@ const hopInclude = {
   // Phase 8: the tunnels and the legs they carry, for the DTO's tunnel list and
   // its open-port answer. Narrow selects: no credential leaves the table here.
   tunnels: { select: { fromNodeId: true, toNodeId: true, index: true, port: true } },
-  links: { select: { fromNodeId: true, toNodeId: true, directionTag: true } },
+  // `config` for the mapper's REALITY target only (23.1); no secret is copied out.
+  links: { select: { fromNodeId: true, toNodeId: true, directionTag: true, config: true } },
   // Phase 9.3: named in the DTO, so a card and a selector need no second call.
   entryPolicy: { select: { id: true, name: true, ordinal: true } },
 };
@@ -2123,7 +2157,7 @@ async function writeTopologyV4(
   // chances to write a leg onto a row the merge read a different one from.
   const cascade = await tx.cascade.findUniqueOrThrow({
     where: { id: cascadeId },
-    select: { nextDirectionTag: true },
+    select: { nextDirectionTag: true, linkCamouflage: true },
   });
   let nextTag = cascade.nextDirectionTag;
   const matches = matchStoredDirections(stored, directions);
@@ -2158,15 +2192,19 @@ async function writeTopologyV4(
    * is holding either.
    */
   const storedLinks = new Map<string, LinkCred>();
+  // 23.1: and the rows themselves, to keep a leg's row (its id) when the save
+  // leaves it as it is, instead of dropping and re-creating every row.
+  const storedRows = new Map<string, { id: string; protocol: string; port: number; config: unknown }>();
   for (const l of await tx.cascadeLink.findMany({
     where: { cascadeId },
-    select: { fromNodeId: true, toNodeId: true, directionTag: true, config: true },
+    select: { id: true, fromNodeId: true, toNodeId: true, directionTag: true, protocol: true, port: true, config: true },
   })) {
+    const key = topologyLinkKey(l.fromNodeId, l.toNodeId, l.directionTag);
+    storedRows.set(key, l);
     const cred = parseLinkCred(l.config);
-    if (cred) storedLinks.set(topologyLinkKey(l.fromNodeId, l.toNodeId, l.directionTag), cred);
+    if (cred) storedLinks.set(key, cred);
   }
 
-  await tx.cascadeLink.deleteMany({ where: { cascadeId } });
   await tx.cascadePosition.deleteMany({ where: { cascadeId } });
   // Only the directions that actually WENT AWAY. This used to drop every row
   // and recreate all of them, which was invisible while nothing referenced a
@@ -2274,19 +2312,46 @@ async function writeTopologyV4(
     });
   }
 
-  const links = await generateTopologyLinks(positions, resolved, storedLinks);
-  if (links.length > 0) {
+  const links = await generateTopologyLinks(positions, resolved, storedLinks, parseLinkCamouflage(cascade.linkCamouflage));
+  // 23.1: a leg is matched to its stored row by who dials whom and for which
+  // direction (the table's own unique key). A row the save leaves as it is is
+  // not touched (same id, same bytes); one that changed is updated in place;
+  // one that went away is deleted; the rest are created.
+  const wanted = links.map((l) => ({
+    key: topologyLinkKey(l.fromNodeId, l.toNodeId, l.directionTag),
+    link: l,
+    // The same value as config.port, lifted out so a binding save can see
+    // it. Written from one source here, so the two cannot disagree.
+    data: { protocol: l.protocol, config: serializeLinkCred(l.cred), port: l.cred.port },
+  }));
+  const keep = new Set(wanted.map((w) => w.key));
+  const gone = [...storedRows].filter(([k]) => !keep.has(k)).map(([, r]) => r.id);
+  if (gone.length > 0) await tx.cascadeLink.deleteMany({ where: { cascadeId, id: { in: gone } } });
+  const fresh: typeof wanted = [];
+  for (const w of wanted) {
+    const row = storedRows.get(w.key);
+    if (!row) {
+      fresh.push(w);
+      continue;
+    }
+    if (
+      row.protocol === w.data.protocol &&
+      row.port === w.data.port &&
+      // jsonb hands its keys back in its own order, and drops undefined ones.
+      isDeepStrictEqual(row.config, JSON.parse(JSON.stringify(w.data.config)))
+    ) {
+      continue;
+    }
+    await tx.cascadeLink.update({ where: { id: row.id }, data: w.data });
+  }
+  if (fresh.length > 0) {
     await tx.cascadeLink.createMany({
-      data: links.map((l) => ({
+      data: fresh.map((w) => ({
         cascadeId,
-        fromNodeId: l.fromNodeId,
-        toNodeId: l.toNodeId,
-        directionTag: l.directionTag,
-        protocol: l.protocol,
-        config: serializeLinkCred(l.cred),
-        // The same value as config.port, lifted out so a binding save can see
-        // it. Written from one source here, so the two cannot disagree.
-        port: l.cred.port,
+        fromNodeId: w.link.fromNodeId,
+        toNodeId: w.link.toNodeId,
+        directionTag: w.link.directionTag,
+        ...w.data,
       })),
     });
   }
@@ -2492,11 +2557,14 @@ export async function createCascade(input: CreateCascadeInput): Promise<CascadeD
   // old storage hold this", these rules answer "is this a sane cascade at all".
   const topology =
     positions && directions ? validateCascadeTopology(positions, directions) : null;
+  // 23.1: a chosen camouflage target is measured before anything is written.
+  if (input.linkCamouflage) await assertLinkCamouflageFits(input.linkCamouflage);
   try {
     const c = await prisma.$transaction(async (tx) => {
       const created = await tx.cascade.create({
         data: {
           name: input.name,
+          linkCamouflage: linkCamouflageColumn(input.linkCamouflage),
           enabled: input.enabled,
           mode,
           hideHopsFromSub: input.hideHopsFromSub,
@@ -2651,6 +2719,61 @@ function renamedLines(before: Map<number, string>, after: Map<number, string>): 
   return out.sort((a, b) => a.tag - b.tag);
 }
 
+/**
+ * 23.1: measure the target the operator is about to set, from the panel, with
+ * the dest probe's own rule (`realityFlightRefusal`, REALITY_RECORD_LIMIT).
+ *
+ * Only a flight that was READ can refuse: a panel that cannot reach the target
+ * (no egress, the SSRF guard) says nothing about the target, and the operator
+ * who chose it on purpose is not locked out by that.
+ */
+async function assertLinkCamouflageFits(c: LinkCamouflage): Promise<void> {
+  const { serverName, dest } = linkCamouflage(c);
+  const at = dest.lastIndexOf(':');
+  const host = at > 0 ? dest.slice(0, at) : dest;
+  const port = at > 0 ? Number(dest.slice(at + 1)) || 443 : 443;
+  const m = await destFlight(host, port, serverName);
+  if (!m?.flight) return;
+  const refusal = realityFlightRefusal(m.flight);
+  if (!refusal) return;
+  const sizes = [m.flight.helloLength ?? 0, ...m.flight.records.map((r) => r.length)];
+  throw new CascadeLinkCamouflageRefusedError(serverName, refusal, Math.max(...sizes));
+}
+
+/** The setting as the column stores it: the optional `dest` only when given. */
+function linkCamouflageColumn(c: LinkCamouflage | null | undefined): Prisma.InputJsonValue | typeof Prisma.DbNull {
+  if (!c) return Prisma.DbNull;
+  return c.dest ? { serverName: c.serverName, dest: c.dest } : { serverName: c.serverName };
+}
+
+/**
+ * 23.1: the operator changed the cascade's camouflage target, so the stored
+ * REALITY blocks move to it, in place: keys, short ids and row ids stay, only
+ * `serverName`/`dest` change. This is the one act that moves a live leg's
+ * target; a save that leaves the setting alone never does.
+ */
+async function retargetStoredLinks(tx: Prisma.TransactionClient, cascadeId: string, to: LinkCamouflage): Promise<number> {
+  const target = linkCamouflage(to);
+  let moved = 0;
+  for (const l of await tx.cascadeLink.findMany({ where: { cascadeId }, select: { id: true, config: true } })) {
+    const cred = parseLinkCred(l.config);
+    if (cred?.protocol !== 'vless' || !cred.reality) continue;
+    if (cred.reality.serverName === target.serverName && cred.reality.dest === target.dest) continue;
+    await tx.cascadeLink.update({
+      where: { id: l.id },
+      data: { config: serializeLinkCred({ ...cred, reality: { ...cred.reality, ...target } }) },
+    });
+    moved += 1;
+  }
+  if (moved > 0) {
+    getLogger().info(
+      `[cascade] ${moved} leg(s) kept their REALITY keys and moved to the camouflage target ${target.serverName}, ` +
+        `which the operator set for cascade ${cascadeId}.`,
+    );
+  }
+  return moved;
+}
+
 export async function updateCascade(id: string, input: UpdateCascadeInput): Promise<CascadeSaveResult> {
   const existing = await prisma.cascade.findUnique({
     where: { id },
@@ -2658,6 +2781,7 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
       id: true,
       mode: true,
       enabled: true,
+      linkCamouflage: true,
       hops: { select: { nodeId: true, position: true } },
       // Read the v4 side too, or a cascade with no hop rows looks memberless.
       positions: { select: { nodes: { select: { nodeId: true } } } },
@@ -2783,6 +2907,12 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
   }
   // A-223: read before the write, compared after it (nodesOfDeadMoved).
   const deadBefore = await deadCascadeIdsNow();
+  // 23.1: absent = no edit, null = the default (the legs keep what they have),
+  // a target = set. Only a CHANGED target is measured and moves stored legs.
+  const storedCamouflage = parseLinkCamouflage(existing.linkCamouflage);
+  const setCamouflage =
+    input.linkCamouflage && !sameLinkCamouflage(input.linkCamouflage, storedCamouflage) ? input.linkCamouflage : null;
+  if (setCamouflage) await assertLinkCamouflageFits(setCamouflage);
 
   try {
     const c = await prisma.$transaction(async (tx) => {
@@ -2796,6 +2926,7 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
             ? { hideHopsFromSub: input.hideHopsFromSub }
             : {}),
           ...(input.autoProfile !== undefined ? { autoProfile: input.autoProfile } : {}),
+          ...(input.linkCamouflage !== undefined ? { linkCamouflage: linkCamouflageColumn(input.linkCamouflage) } : {}),
           // Absent leaves the pinned name, null or empty clears it.
           ...(input.autoLabel !== undefined ? { autoLabel: normaliseLineLabel(input.autoLabel) } : {}),
           // Three values: absent leaves it, null clears it, an id sets it.
@@ -2811,6 +2942,8 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
           updatedAt: new Date(),
         },
       });
+      // Before the topology is written: it reads the moved blocks as stored.
+      if (setCamouflage) await retargetStoredLinks(tx, id, setCamouflage);
       if (!hops && positions && directions) {
         // v4-only shape replacing a foldable one: the stale hop rows would
         // otherwise keep describing a topology that no longer exists.
@@ -3440,11 +3573,20 @@ function chainInputFor(
       const host = t.hosts.get(l.toNodeId);
       if (!host) return null;
       const tun = tunnelUnder(l);
+      // 23.2: a receiver several senders dial presents one TLS pair and salt
+      // and takes each sender as a user; this sender dials as its own user
+      // against the receiver's. A receiver with one sender: nothing changes.
+      const shared = sharedReceiver(t.links, l.toNodeId);
+      const dial = shared ? dialAsSharedUser(l.cred, shared) : { cred: l.cred };
+      const leg = {
+        tag: l.directionTag,
+        host,
+        cred: dial.cred,
+        ...(dial.serverPsk ? { serverPsk: dial.serverPsk } : {}),
+      };
       // Inside the tunnel the leg dials the far end's inner address, bound to
       // the interface, so it cannot leave any other way.
-      return tun
-        ? { tag: l.directionTag, host: tunnelAddresses(tun.index).to, cred: l.cred, via: tunnelIface(tun.index) }
-        : { tag: l.directionTag, host, cred: l.cred };
+      return tun ? { ...leg, host: tunnelAddresses(tun.index).to, via: tunnelIface(tun.index) } : leg;
     })
     .filter((l): l is NonNullable<typeof l> => l !== null);
   // A leg pointing at a node whose address we no longer have is the case the
@@ -3464,9 +3606,11 @@ function chainInputFor(
    * arrives through the tunnel, at the inner address the wildcard includes.
    */
   const listen = linkInListen(incoming, tunnelUnder);
+  const sharedIn = sharedReceiver(t.links, nodeId);
   const inLeg = incoming[0]
     ? {
         ...(listen ? { listen } : {}),
+        ...(sharedIn ? { shared: sharedIn } : {}),
         // `::` takes IPv4 as well: only on a node whose agent says it has the stack.
         ...(t.nodeIpv6?.get(nodeId)?.stack ? { dualStack: true } : {}),
         cred: incoming[0].cred,
@@ -4134,9 +4278,10 @@ export async function giveCascadeLegsReality(nodeId: string): Promise<void> {
       enabled: true,
       OR: [{ links: { some: { OR: [{ fromNodeId: nodeId }, { toNodeId: nodeId }] } } }, { hops: { some: { nodeId } } }],
     },
-    select: { id: true, name: true },
+    select: { id: true, name: true, linkCamouflage: true },
   });
   for (const c of cascades) {
+    const camouflage = parseLinkCamouflage(c.linkCamouflage);
     const healed = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cascade-leg-reality:${c.id}`}))`;
       const links = await tx.cascadeLink.findMany({
@@ -4148,7 +4293,7 @@ export async function giveCascadeLegsReality(nodeId: string): Promise<void> {
           const cred = parseLinkCred(l.config);
           return cred ? [{ id: l.id, to: l.toNodeId, cred }] : [];
         });
-        const next = giveRealityToPlainVless(legs);
+        const next = giveRealityToPlainVless(legs, camouflage);
         if (!next) return 0;
         let n = 0;
         for (let i = 0; i < legs.length; i++) {
@@ -4172,7 +4317,7 @@ export async function giveCascadeLegsReality(nodeId: string): Promise<void> {
         const to = cascade.mode === 'balancer' ? (i > 0 ? h.nodeId : null) : hops[i + 1]?.nodeId;
         return to ? [{ id: h.id, to, cred }] : [];
       });
-      const next = giveRealityToPlainVless(legs);
+      const next = giveRealityToPlainVless(legs, camouflage);
       if (!next) return 0;
       let n = 0;
       for (let i = 0; i < legs.length; i++) {

@@ -130,6 +130,8 @@ import {
   toDirectionInputs,
   toPositionInputs,
   autoLabelInput,
+  linkCamouflageDraft,
+  linkCamouflagePatch,
   autoLineName,
   directionLineName,
   duplicatePinnedLabels,
@@ -376,6 +378,7 @@ export function CascadeEditPage() {
             hideHopsFromSub: draft.hideHops,
             autoProfile: draft.autoProfile,
             ...autoLabelInput(draft.autoLabel),
+            ...linkCamouflagePatch(draft.linkCamouflage, cascade!.linkCamouflage),
             positions: toPositionInputs(draft.pools),
             directions: toDirectionInputs(draft.directions),
             // Политика входа только при правке: отсутствие ключа у сервера
@@ -892,6 +895,36 @@ export function CascadeEditPage() {
                 warnOnDivergence
                 duplicate={duplicateLabels.has((draft.autoLabel ?? '').trim())}
               />
+            )}
+
+            {/* 23.1: куда маскируются линки между нодами. Стоящие линки цель
+                не меняют, пока оператор не правит это поле. */}
+            {draft.linkCamouflage !== undefined && (
+              <Stack gap={6}>
+                <FieldLabel>{t('cascadeEdit.linkCamouflage')}</FieldLabel>
+                <TextInput
+                  aria-label={t('cascadeEdit.linkCamouflage')}
+                  value={draft.linkCamouflage}
+                  placeholder={cascade?.linkCamouflageDefault ?? ''}
+                  onChange={(e) => patch({ linkCamouflage: e.currentTarget.value })}
+                  styles={{ input: { fontFamily: MONO } }}
+                />
+                <Hint>{t('cascadeEdit.linkCamouflageHint', { def: cascade?.linkCamouflageDefault ?? '' })}</Hint>
+                {(cascade?.linkTargets ?? []).map((l) => (
+                  <Text
+                    key={`${l.fromNodeId}|${l.toNodeId}|${l.directionTag}`}
+                    size="sm"
+                    style={{ fontFamily: MONO }}
+                  >
+                    {t('cascadeEdit.linkTargetRow', {
+                      from: nodeById.get(l.fromNodeId)?.name ?? l.fromNodeId,
+                      to: nodeById.get(l.toNodeId)?.name ?? l.toNodeId,
+                      tag: l.directionTag,
+                      target: l.dest,
+                    })}
+                  </Text>
+                ))}
+              </Stack>
             )}
           </SectionCard>
 
@@ -1598,6 +1631,9 @@ interface Draft {
   /** Закреплённое имя линии Auto (11.3): пусто = вычисляется, `undefined` =
    *  сервер поля не отдаёт и в запрос оно не идёт. */
   autoLabel?: string;
+  /** 23.1: цель маскировки новых линков, пусто = по умолчанию, `undefined` =
+   *  сервер поля не отдаёт и в запрос оно не идёт. */
+  linkCamouflage?: string;
   /** The entry and any transits. The exit is `directions`. */
   pools: PositionDraft[];
   directions: DirectionDraft[];
@@ -1650,6 +1686,7 @@ function toDraft(c: Cascade, byId: Map<string, Node>, entryPolicyKnown: boolean)
       hideHops: c.hideHopsFromSub ?? true,
       autoProfile: c.autoProfile ?? false,
       autoLabel: labelDraft(c.autoLabel),
+      linkCamouflage: linkCamouflageDraft(c.linkCamouflage),
       pools: [...c.positions]
         .sort((a, b) => a.position - b.position)
         .map((p) => ({

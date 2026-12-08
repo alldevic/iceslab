@@ -1,4 +1,5 @@
 import { entryProtocolsOf } from './cascade.validation.js';
+import { DEFAULT_LINK_CAMOUFLAGE_SNI, parseLinkCamouflage, parseLinkCred } from './cascade.config.js';
 import { storedLinkParams } from './direction-merge.js';
 import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { legUnderlay, linkInListen, tunnelAddresses, tunnelIface } from './cascade-tunnel.js';
@@ -139,6 +140,9 @@ export const CASCADE_DTO_FIELDS = [
   'entryPolicy',
   'nextDirectionTag',
   'tunnels',
+  'linkCamouflage',
+  'linkCamouflageDefault',
+  'linkTargets',
   'positions[].linkParams',
   'directions[].label',
   'directions[].lineLabel',
@@ -147,6 +151,15 @@ export const CASCADE_DTO_FIELDS = [
   'directions[].linkPort',
   'directions[].outboundId',
 ] as const;
+
+/** The camouflage target a vless leg holds NOW (23.1). Never a key. */
+export interface CascadeLinkTargetDto {
+  fromNodeId: string;
+  toNodeId: string;
+  directionTag: number;
+  serverName: string;
+  dest: string;
+}
 
 export interface CascadeDto {
   id: string;
@@ -159,6 +172,12 @@ export interface CascadeDto {
   /** Offer the Auto line in the subscription: one profile that names no
    *  direction and lets the entry pick the fastest exit by measured RTT. */
   autoProfile: boolean;
+  /** 23.1: the REALITY target new legs take; null = the default, which
+   *  `linkCamouflageDefault` names. Stored legs keep what they hold. */
+  linkCamouflage: { serverName: string; dest?: string } | null;
+  linkCamouflageDefault: string;
+  /** 23.1: the target each vless leg holds now (the row's own, not the setting). */
+  linkTargets: CascadeLinkTargetDto[];
   /** The pinned name of the Auto line, or null while it is derived (11.3). */
   autoLabel: string | null;
   /** What a subscriber's client shows for the Auto line, pinned or derived. */
@@ -216,6 +235,7 @@ interface CascadeRow {
    *  missing value reads as off, which is the default. */
   autoProfile?: boolean;
   autoLabel?: string | null;
+  linkCamouflage?: unknown;
   /** Optional on the ROW like `autoProfile`; absent reads as none. */
   entryPolicy?: { id: string; name: string; ordinal: number } | null;
   nextDirectionTag?: number;
@@ -260,7 +280,24 @@ interface CascadeRow {
   }[];
   /** Phase 8. Optional on the ROW so a narrow select still type-checks. */
   tunnels?: { fromNodeId: string; toNodeId: string; index: number; port: number }[];
-  links?: { fromNodeId: string; toNodeId: string; directionTag: number }[];
+  /** `config` is read for the REALITY target alone (23.1) and never copied out. */
+  links?: { fromNodeId: string; toNodeId: string; directionTag: number; config?: unknown }[];
+}
+
+function linkTargetsOf(c: CascadeRow): CascadeLinkTargetDto[] {
+  const out: CascadeLinkTargetDto[] = [];
+  for (const l of c.links ?? []) {
+    const cred = l.config === undefined ? null : parseLinkCred(l.config);
+    if (cred?.protocol !== 'vless' || !cred.reality) continue;
+    out.push({
+      fromNodeId: l.fromNodeId,
+      toNodeId: l.toNodeId,
+      directionTag: l.directionTag,
+      serverName: cred.reality.serverName,
+      dest: cred.reality.dest,
+    });
+  }
+  return out.sort((a, b) => a.directionTag - b.directionTag || a.toNodeId.localeCompare(b.toNodeId));
 }
 
 /** The tunnels as the screen sees them, with the open-port answer the renderer
@@ -317,6 +354,9 @@ export function mapCascade(c: CascadeRow): CascadeDto {
     mode: c.mode,
     hideHopsFromSub: c.hideHopsFromSub,
     autoProfile: c.autoProfile ?? false,
+    linkCamouflage: parseLinkCamouflage(c.linkCamouflage),
+    linkCamouflageDefault: DEFAULT_LINK_CAMOUFLAGE_SNI,
+    linkTargets: linkTargetsOf(c),
     autoLabel: c.autoLabel ?? null,
     autoLineLabel: autoLineName({ name: c.name, autoLabel: c.autoLabel }),
     entryPolicy: c.entryPolicy ?? null,

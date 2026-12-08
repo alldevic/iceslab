@@ -158,6 +158,19 @@ export interface CascadeLineRename {
   after: string;
 }
 
+export interface LinkCamouflage {
+  serverName: string;
+  dest?: string;
+}
+
+export interface CascadeLinkTarget {
+  fromNodeId: string;
+  toNodeId: string;
+  directionTag: number;
+  serverName: string;
+  dest: string;
+}
+
 export interface Cascade {
   id: string;
   name: string;
@@ -173,6 +186,16 @@ export interface Cascade {
   autoLabel?: string | null;
   /** Имя линии Auto в клиенте подписчика, закреплённое или вычисленное. */
   autoLineLabel?: string;
+  /**
+   * 23.1: цель маскировки REALITY для НОВЫХ линков каскада. `null` = по
+   * умолчанию (`linkCamouflageDefault`), `undefined` у сервера старше поля.
+   * Стоящие линки держат свою цель (`linkTargets`) и сходят с неё только при
+   * смене этой настройки.
+   */
+  linkCamouflage?: LinkCamouflage | null;
+  linkCamouflageDefault?: string;
+  /** Цель, которую держит каждый vless-линк сейчас (не ключи). */
+  linkTargets?: CascadeLinkTarget[];
   /** Только в ответе на сохранение: линии, сменившие имя для подписчиков. */
   lineRenames?: CascadeLineRename[];
   hops: CascadeHop[];
@@ -305,6 +328,8 @@ export interface CreateCascadeV4Input {
    * `null` = снять, id = поставить. Уходит только если оператор её правил.
    */
   entryPolicyId?: string | null;
+  /** 23.1: Update: нет ключа = не править, `null` = по умолчанию. */
+  linkCamouflage?: LinkCamouflage | null;
 }
 
 export type UpdateCascadeV4Input = Partial<CreateCascadeV4Input> & {

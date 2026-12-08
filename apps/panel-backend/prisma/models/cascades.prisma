@@ -39,6 +39,11 @@ model Cascade {
   // lands). xray users keep choosing by their UUID. NULL = none, the plain
   // profile. Restrict: a policy standing as an entry policy is not deleted
   // under the cascade; the API refuses first, naming it.
+  // 23.1: the REALITY camouflage target a NEW leg of this cascade takes,
+  // {"serverName": "...", "dest"?: "host:port"}. NULL = the default
+  // (LINK_CAMOUFLAGE_SNI); stored legs keep the target they hold and move only
+  // when the operator changes this.
+  linkCamouflage  Json?        @map("link_camouflage")
   entryPolicyId   String?      @map("entry_policy_id") @db.Uuid
   entryPolicy     RoutePolicy? @relation("CascadeEntryPolicy", fields: [entryPolicyId], references: [id], onDelete: Restrict)
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)

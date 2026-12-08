@@ -101,6 +101,7 @@ const PAIRS: Pair[] = [
   { front: 'CascadePosition', back: 'CascadePositionDto', file: 'cascades/cascade.mapper.ts' },
   { front: 'CascadeDirection', back: 'CascadeDirectionDto', file: 'cascades/cascade.mapper.ts' },
   { front: 'CascadeTunnel', back: 'CascadeTunnelDto', file: 'cascades/cascade.mapper.ts' },
+  { front: 'CascadeLinkTarget', back: 'CascadeLinkTargetDto', file: 'cascades/cascade.mapper.ts' },
   { front: 'CascadeStatus', back: 'CascadeStatusDto', file: 'cascades/cascade.service.ts' },
 ];
 

@@ -324,11 +324,12 @@ export async function newLinkCred(
  * leg landing there; only the short id stays per leg.
  *
  * The camouflage target is a large, always-up site that a datacenter connecting
- * to it looks unremarkable doing. It is fixed rather than configurable for now
- * because a bad choice here is invisible until traffic gets blocked, and the
- * operator has no way to evaluate it.
+ * to it looks unremarkable doing. A NEW pair takes the cascade's setting
+ * (`linkCamouflage`, null = LINK_CAMOUFLAGE_SNI); the panel measures a chosen
+ * target before saving it, because a bad choice is invisible until traffic
+ * gets blocked.
  */
-function newLinkReality(): NonNullable<VlessLinkCred['reality']> {
+function newLinkReality(camouflage?: LinkCamouflage | null): NonNullable<VlessLinkCred['reality']> {
   const { privateKey, publicKey } = generateRealityKeyPair();
   return {
     privateKey,
@@ -336,7 +337,7 @@ function newLinkReality(): NonNullable<VlessLinkCred['reality']> {
     // shortId is a hex string of even length, up to 16 bytes; 8 is what the
     // panel already uses for user-facing inbounds.
     shortId: randomBytes(8).toString('hex'),
-    ...linkCamouflage(),
+    ...linkCamouflage(camouflage),
   };
 }
 
@@ -352,7 +353,10 @@ function newLinkReality(): NonNullable<VlessLinkCred['reality']> {
  * the nodes until the cascade was saved again; the push calls this instead of
  * waiting for an operator who has no way to see it.
  */
-export function giveRealityToPlainVless(legs: { to: string; cred: LinkCred }[]): LinkCred[] | null {
+export function giveRealityToPlainVless(
+  legs: { to: string; cred: LinkCred }[],
+  camouflage?: LinkCamouflage | null,
+): LinkCred[] | null {
   const plain = (c: LinkCred): boolean => c.protocol === 'vless' && !c.reality;
   if (!legs.some((l) => plain(l.cred))) return null;
   const keyByNode = new Map<string, NonNullable<VlessLinkCred['reality']>>();
@@ -363,7 +367,7 @@ export function giveRealityToPlainVless(legs: { to: string; cred: LinkCred }[]):
     if (!plain(l.cred)) return l.cred;
     let key = keyByNode.get(l.to);
     if (!key) {
-      key = newLinkReality();
+      key = newLinkReality(camouflage);
       keyByNode.set(l.to, key);
     }
     return { ...(l.cred as VlessLinkCred), reality: { ...key, shortId: randomBytes(8).toString('hex') } };
@@ -388,8 +392,43 @@ export function giveRealityToPlainVless(legs: { to: string; cred: LinkCred }[]):
  */
 const LINK_CAMOUFLAGE_SNI = 'www.apple.com';
 
-function linkCamouflage(): { serverName: string; dest: string } {
-  return { serverName: LINK_CAMOUFLAGE_SNI, dest: `${LINK_CAMOUFLAGE_SNI}:443` };
+/**
+ * Stored targets known to be unusable: their certificate record is over what a
+ * REALITY listener relays (REALITY_RECORD_LIMIT), so no handshake through them
+ * ever completes. E23: www.microsoft.com sends 8273 bytes in one record. A leg
+ * stored with one is dead already, so a save moves it to the cascade's target;
+ * every other stored target is the operator's and is kept.
+ */
+export const OVERSIZED_LINK_CAMOUFLAGE: ReadonlySet<string> = new Set(['www.microsoft.com']);
+
+/** The default target of a new leg, for the screen to name. */
+export const DEFAULT_LINK_CAMOUFLAGE_SNI = LINK_CAMOUFLAGE_SNI;
+
+/** The cascade's own choice of target: `dest` defaults to `serverName:443`. */
+export interface LinkCamouflage {
+  serverName: string;
+  dest?: string;
+}
+
+/** The target as written into a leg's REALITY block. Null is the default. */
+export function linkCamouflage(setting?: LinkCamouflage | null): { serverName: string; dest: string } {
+  const serverName = setting?.serverName ?? LINK_CAMOUFLAGE_SNI;
+  return { serverName, dest: setting?.dest ?? `${serverName}:443` };
+}
+
+/** Whether two settings name the same target (null = the default). */
+export function sameLinkCamouflage(a?: LinkCamouflage | null, b?: LinkCamouflage | null): boolean {
+  const x = linkCamouflage(a);
+  const y = linkCamouflage(b);
+  return x.serverName === y.serverName && x.dest === y.dest;
+}
+
+/** The column read back: whatever jsonb holds is not trusted. */
+export function parseLinkCamouflage(raw: unknown): LinkCamouflage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { serverName, dest } = raw as Record<string, unknown>;
+  if (typeof serverName !== 'string' || serverName === '') return null;
+  return typeof dest === 'string' && dest !== '' ? { serverName, dest } : { serverName };
 }
 
 /** One node-to-node leg of a v4 cascade, carrying traffic for ONE direction. */
@@ -445,6 +484,12 @@ export async function generateTopologyLinks(
    * stored yet, which is what a create is.
    */
   existing?: ReadonlyMap<string, LinkCred>,
+  /**
+   * The cascade's camouflage setting. It applies to a REALITY pair minted NOW
+   * (a new key, a new node); a stored pair keeps the target it has, and moves
+   * only when the operator changes the setting (`retargetStoredLinks`).
+   */
+  camouflage?: LinkCamouflage | null,
 ): Promise<TopologyLink[]> {
   /**
    * The legs are PLANNED first and given credentials after, which is new in
@@ -548,10 +593,20 @@ export async function generateTopologyLinks(
       .filter((q) => q.to === p.to && q.protocol === 'vless')
       .map((q) => keptFor(q))
       .find((c): c is Extract<LinkCred, { protocol: 'vless' }> => c?.protocol === 'vless' && !!c.reality);
-    // The keys stay, the target is always today's. A leg stored with an older
-    // target keeps pointing at it otherwise, and E23 is exactly such a target:
-    // every leg minted before it was fixed would stay dead until re-created.
-    keyByNode.set(p.to, stored?.reality ? { ...stored.reality, ...linkCamouflage() } : newLinkReality());
+    // A stored pair is kept AS IT IS, target included. It used to be moved to
+    // "today's" target on every save, so saving a cascade whose legs carried
+    // another one (the old fork's www.cloudflare.com) changed the leg on both
+    // ends and restarted the chain. The target changes by the operator's act
+    // only: the cascade's setting (retargetStoredLinks).
+    // Except a target that cannot work at all (E23, OVERSIZED_LINK_CAMOUFLAGE).
+    keyByNode.set(
+      p.to,
+      stored?.reality
+        ? OVERSIZED_LINK_CAMOUFLAGE.has(stored.reality.serverName)
+          ? { ...stored.reality, ...linkCamouflage(camouflage) }
+          : stored.reality
+        : newLinkReality(camouflage),
+    );
   }
 
   const links: TopologyLink[] = [];
@@ -566,7 +621,7 @@ export async function generateTopologyLinks(
       // The node's pair, this leg's short id. A leg that had no block, or one
       // whose block predates the node's, is counted: that is a handshake the
       // operator will see reconnect, once.
-      const shortId = cred.reality?.shortId ?? newLinkReality().shortId;
+      const shortId = cred.reality?.shortId ?? newLinkReality(camouflage).shortId;
       // ⚠ Only a STORED leg can rotate. A leg minted just above arrives with a
       // throwaway pair of its own that is replaced here by the node's, and
       // counting that made every brand-new cascade announce a rotation it never
@@ -596,8 +651,8 @@ export async function generateTopologyLinks(
   }
   if (retargeted > 0) {
     getLogger().info(
-      `[cascade] ${retargeted} leg(s) kept their REALITY keys and moved to the camouflage target ` +
-        `${LINK_CAMOUFLAGE_SNI}, which changed since they were minted.`,
+      `[cascade] ${retargeted} leg(s) kept their REALITY keys and moved off a camouflage target no listener can ` +
+        `relay (E23, ${[...OVERSIZED_LINK_CAMOUFLAGE].join(', ')}) to ${linkCamouflage(camouflage).serverName}.`,
     );
   }
   return links;

@@ -2,6 +2,7 @@ import type { LinkCell } from '@iceslab/shared';
 import { LINK_PORT_BASE, type LinkCred } from './cascade.config.js';
 import { CHAIN_TPROXY_PORT, chainSocksPort, chainSocksUser } from './chain.ports.js';
 import { chainMatchIsEmpty, type ChainPolicy } from './chain-policy.js';
+import type { SharedReceiver } from './link-receivers.js';
 import { LINK_TLS_SERVER_NAME, pemLines, type LinkTls } from './link-tls.js';
 import { dialFamilyOf, LEG_DNS_TAG, singboxDialFields } from './dial-family.js';
 
@@ -63,6 +64,12 @@ export interface ChainLegOut {
    * finding the default route and leaving from this node's own country.
    */
   via?: string;
+  /**
+   * Shadowsocks only: the server key of a receiver that several senders dial.
+   * The password is then `<server key>:<this leg's key>`, the SS2022 multi-user
+   * form. Absent for every other leg, which dials with its own key alone.
+   */
+  serverPsk?: string;
 }
 
 /**
@@ -103,6 +110,13 @@ export interface ChainLegIn {
    * `listen`, the render is what it always was.
    */
   dualStack?: boolean;
+  /**
+   * Several senders into this node on a shadowsocks / hy2 / tuic step (a pool
+   * on the previous step): the listener takes one user per distinct credential,
+   * and `cred` supplies the node's TLS pair, salt and server key. Absent for
+   * one sender, whose listener is what it always was.
+   */
+  shared?: SharedReceiver;
 }
 
 export interface ChainRenderInput {
@@ -366,25 +380,34 @@ function tuicOutbound(
   };
 }
 
-function hy2Inbound(cred: Extract<LinkCred, { protocol: 'hy2' }>): Json {
+/** A user per distinct sender, named like the vless link users. */
+function sharedUsers<T>(shared: SharedReceiver, one: (c: LinkCred) => T): (T & { name: string })[] {
+  return shared.users.map((u) => ({ ...one(u.cred), name: chainLinkUser(u.tag) }));
+}
+
+function hy2Inbound(cred: Extract<LinkCred, { protocol: 'hy2' }>, shared?: SharedReceiver): Json {
   return {
     type: 'hysteria2',
     tag: 'link-in',
     listen: '0.0.0.0',
     listen_port: cred.port,
-    users: [{ password: cred.authPassword }],
+    users: shared
+      ? sharedUsers(shared, (c) => ({ password: (c as typeof cred).authPassword }))
+      : [{ password: cred.authPassword }],
     obfs: { type: 'salamander', password: cred.obfsPassword },
     tls: legTlsIn(cred.tls),
   };
 }
 
-function tuicInbound(cred: Extract<LinkCred, { protocol: 'tuic' }>): Json {
+function tuicInbound(cred: Extract<LinkCred, { protocol: 'tuic' }>, shared?: SharedReceiver): Json {
   return {
     type: 'tuic',
     tag: 'link-in',
     listen: '0.0.0.0',
     listen_port: cred.port,
-    users: [{ uuid: cred.uuid, password: cred.password }],
+    users: shared
+      ? sharedUsers(shared, (c) => ({ uuid: (c as typeof cred).uuid, password: (c as typeof cred).password }))
+      : [{ uuid: cred.uuid, password: cred.password }],
     congestion_control: cred.congestion,
     tls: legTlsIn(cred.tls),
   };
@@ -424,6 +447,7 @@ function ssOutbound(
   tag: number,
   host: string,
   cred: Extract<LinkCred, { protocol: 'shadowsocks' }>,
+  serverPsk?: string,
 ): Json {
   return {
     type: 'shadowsocks',
@@ -431,7 +455,7 @@ function ssOutbound(
     server: host,
     server_port: cred.port,
     method: cred.method,
-    password: cred.psk,
+    password: serverPsk ? `${serverPsk}:${cred.psk}` : cred.psk,
   };
 }
 
@@ -490,11 +514,11 @@ function foreignOutbound(f: ChainForeignOut): Json {
 function linkInbound(leg: ChainLegIn): Json {
   switch (cellOf(leg.cred)) {
     case 'shadowsocks':
-      return ssInbound(leg.cred as Extract<LinkCred, { protocol: 'shadowsocks' }>);
+      return ssInbound(leg.cred as Extract<LinkCred, { protocol: 'shadowsocks' }>, leg.shared);
     case 'hy2':
-      return hy2Inbound(leg.cred as Extract<LinkCred, { protocol: 'hy2' }>);
+      return hy2Inbound(leg.cred as Extract<LinkCred, { protocol: 'hy2' }>, leg.shared);
     case 'tuic':
-      return tuicInbound(leg.cred as Extract<LinkCred, { protocol: 'tuic' }>);
+      return tuicInbound(leg.cred as Extract<LinkCred, { protocol: 'tuic' }>, leg.shared);
     case 'vless':
       return vlessInbound(leg);
     default: {
@@ -515,14 +539,19 @@ function linkInbound(leg: ChainLegIn): Json {
  *
  *  No `network`: tcp and udp both, so UDP through the cascade rides the leg.
  *  The port check holds both sockets for it (LINK_CELL_TRANSPORTS, A-117). */
-function ssInbound(cred: Extract<LinkCred, { protocol: 'shadowsocks' }>): Json {
+function ssInbound(cred: Extract<LinkCred, { protocol: 'shadowsocks' }>, shared?: SharedReceiver): Json {
   return {
     type: 'shadowsocks',
     tag: 'link-in',
     listen: '0.0.0.0',
     listen_port: cred.port,
     method: cred.method,
+    // Several senders: SS2022 multi-user. `password` is the node's server key
+    // and each sender dials as `<server key>:<its key>`.
     password: cred.psk,
+    ...(shared
+      ? { users: sharedUsers(shared, (c) => ({ password: (c as typeof cred).psk })) }
+      : {}),
   };
 }
 
@@ -833,7 +862,7 @@ export function renderChainConfig(input: ChainRenderInput): Json {
     switch (cellOf(leg.cred)) {
       case 'shadowsocks':
         return {
-          ...ssOutbound(leg.tag, leg.host, leg.cred as Extract<LinkCred, { protocol: 'shadowsocks' }>),
+          ...ssOutbound(leg.tag, leg.host, leg.cred as Extract<LinkCred, { protocol: 'shadowsocks' }>, leg.serverPsk),
           tag,
         };
       case 'hy2':

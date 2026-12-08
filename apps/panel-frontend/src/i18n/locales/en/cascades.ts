@@ -242,6 +242,10 @@ export const cascades = {
     autoProfile: 'Auto line in the subscription',
     autoProfileHint:
       'A separate entry that names no country: the entry picks the lowest-latency direction itself and re-picks it on every new connection. A user whose squad restricts exits does not get it, because Auto can leave through any of them and would walk past that restriction.',
+    linkCamouflage: 'Camouflage target of the links between nodes',
+    linkCamouflageHint:
+      'The site a REALITY link between two nodes pretends to talk to. Empty means {{def}} for new links. Links already standing keep the target listed below; changing this field moves them all to the new one and restarts the chain on both of their ends. The panel checks that the target can carry a handshake before it saves.',
+    linkTargetRow: '{{from}} → {{to}} · d{{tag}}: {{target}}',
     autoProfileNeedsTwo:
       'Needs at least two directions with nodes. With one, Auto leads exactly where the row above it does.',
     lineLabel: 'Line name',

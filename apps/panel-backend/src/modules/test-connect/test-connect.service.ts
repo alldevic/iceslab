@@ -368,7 +368,7 @@ export async function testProfileConnect(profileId: string): Promise<ProbeResult
  * every probe. Undefined when the guard refused: the TLS probe beside it says
  * so already, and a second refusal would only repeat it.
  */
-async function destFlight(
+export async function destFlight(
   host: string,
   port: number,
   sni: string,
