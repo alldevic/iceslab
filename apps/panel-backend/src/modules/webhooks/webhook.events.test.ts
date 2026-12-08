@@ -59,6 +59,7 @@ const FORWARDED = [
   'node.anomaly-cleared',
   'node.deleted',
   'cascade.exits-changed',
+  'cascade.link-changed',
   'geo.autoRolloutBlocked',
   'profile.created',
   'profile.updated',
@@ -149,6 +150,22 @@ describe('the webhook registry', () => {
     eventBus.emit('cascade.exits-changed', payload);
     await settle();
     expect(emittedPayloads).toEqual([['cascade.exits-changed', payload]]);
+  });
+
+  it('hands cascade.link-changed to emitWebhook with the same payload', async () => {
+    registerWebhookEventHandlers();
+    const payload = {
+      nodeId: 'n1',
+      nodeName: 'entry',
+      tag: 'out-d1-0-b1',
+      group: 'out-d1',
+      state: 'down' as const,
+      failedDials2m: 130,
+      cascades: [{ id: 'c1', name: 'ru-nl' }],
+    };
+    eventBus.emit('cascade.link-changed', payload);
+    await settle();
+    expect(emittedPayloads).toEqual([['cascade.link-changed', payload]]);
   });
 
   it('hands node.anomaly and node.anomaly-cleared to emitWebhook with the same payload', async () => {

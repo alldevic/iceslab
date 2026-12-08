@@ -124,6 +124,21 @@ export interface DomainEventMap {
   // to external webhooks (webhook.events.ts). Exits are the directions' nodes;
   // a direction on a named outbound has no node status and is not counted.
   'cascade.exits-changed': { cascadeId: string; cascadeName: string; live: number; total: number };
+  // cascade.link-changed → a link of a cascade's chain went down (failed dials
+  // or probes over the panel's thresholds, 23.4) or is up again after two quiet
+  // polls. Edge-triggered off the stored state of the node's links, so it fires
+  // on the change, not on every poll. Forwarded to webhooks (webhook.events.ts).
+  // `tag` is the member of a backup group or the single leg `out-d<tag>`.
+  'cascade.link-changed': {
+    nodeId: string;
+    nodeName: string;
+    tag: string;
+    group?: string;
+    state: 'up' | 'down';
+    failedDials2m: number;
+    consecutiveFails?: number;
+    cascades: { id: string; name: string }[];
+  };
   // geo.rolledOut → a rollout moved these nodes' pins of one geo set (phase
   // 9.2). Their next push lays out the new file and names it, so they need
   // one now; nobody else's push carries a new list.

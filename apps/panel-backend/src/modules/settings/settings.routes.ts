@@ -18,6 +18,8 @@ import { dnsAssignRefusal, planDnsTransfer, pushDnsNodes, recomputeCarriedDns, R
 import { assertCustomPresetExists, RoutingPresetNotFoundError } from '../routing-presets/routing-presets.assign.js';
 import { DEFAULT_PRESET_KEY, readDefaultPresetId } from '../routing-presets/routing-presets.default.js';
 import { checkDnsRules, RoutingPresetRulesError } from '../routing-presets/routing-presets.rules.js';
+import { ChainRestartRequiredError } from '../cascades/chain-restart.js';
+import { chainRestartBySettings } from '../cascades/cascade.service.js';
 import { audit } from '../audit/audit.hook.js';
 import { getCategorySource, parseCategorySource } from '../geo-sets/geo-category-source.js';
 import { assertCategorySource, GeoCategorySourceError, nodesTouchedBySource } from '../geo-sets/geo-category-check.js';
@@ -121,6 +123,10 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *   - `panelTimezone` (IANA name)                 - the clock a time window is read by
  *                                                   (the automatic geo rollout, 22.4).
  *                                                   Default UTC.
+ *   - `linkAlerts` (boolean), `linkDownDials` (1..100000), `linkDownProbes` (1..100) - the alerts
+ *                                                   about the links of a cascade's chain and
+ *                                                   when a link counts as down (23.4). Default
+ *                                                   on, 100 failed dials in 2 min, 3 failed probes.
  *   - `geoCategorySource` ({geosite, geoip} set names) - which geo sets `geosite:<tag>` and
  *                                                   `geoip:<tag>` mean, for the split presets
  *                                                   and for rules of nodes (22.2). Default the
@@ -130,6 +136,7 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  */
 
 const PUBLIC_KEYS = new Set(['brandName']);
+const CHAIN_PROBE_KEYS = new Set(['chainProbeInterval', 'chainProbeTolerance', 'chainBackupTolerance']);
 
 /**
  * Read-only values the delivery screen has to show and must not offer to edit.
@@ -190,7 +197,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
        * setting was added, and go stale invisibly, because a missing key looks
        * exactly like the state this is fixing.
        */
-      for (const key of Object.keys(UpdateSettingsSchema.shape)) out[key] = null;
+      for (const key of Object.keys(UpdateSettingsSchema.shape)) if (key !== 'confirmChainRestart') out[key] = null;
       for (const r of rows) out[r.key] = r.value;
       // Values the screen must show and must not offer to edit. Emitted after
       // the rows so a stale hand-written row can never shadow the truth.
@@ -200,7 +207,23 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
 
     admin.put('/api/settings', async (req, reply) => {
       const input = UpdateSettingsSchema.parse(req.body);
-      const entries = Object.entries(input).filter(([, v]) => v !== undefined);
+      const entries = Object.entries(input).filter(([k, v]) => v !== undefined && k !== 'confirmChainRestart');
+      // 23.5: a change of the chain probe settings reaches every chain with its
+      // next push and restarts it; asked first, before anything is written.
+      const probeSent = entries.filter(([k]) => CHAIN_PROBE_KEYS.has(k));
+      if (probeSent.length > 0 && input.confirmChainRestart === false) {
+        const was = new Map(
+          (await prisma.appSetting.findMany({ where: { key: { in: probeSent.map(([k]) => k) } }, select: { key: true, value: true } })).map(
+            (r) => [r.key, stableJson(r.value)],
+          ),
+        );
+        const probeEntries = probeSent.filter(([k, v]) => (was.get(k) ?? stableJson(null)) !== stableJson(v));
+        const nodes = probeEntries.length > 0 ? await chainRestartBySettings(probeEntries) : [];
+        if (nodes.length > 0) {
+          const err = new ChainRestartRequiredError(nodes);
+          return reply.code(409).send({ error: err.code, message: err.message, nodes: err.nodes, estimatedDropSeconds: err.estimatedDropSeconds });
+        }
+      }
       if (input.subscriptionDnsRules) {
         try {
           await checkDnsRules(input.subscriptionDnsRules);

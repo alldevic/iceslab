@@ -226,7 +226,22 @@ export interface Node {
    * ⚠ Читается только в паре с `chainSentAt`: см. `lib/domain/chainStatus.ts`.
    * `null` это обычное состояние ноды вне каскадов, а не поломка.
    */
-  chainStatus?: { running: boolean; version?: string; error?: string } | null;
+  chainStatus?: {
+    running: boolean;
+    version?: string;
+    error?: string;
+    /** 23.4: состояние линков цепи, см. `lib/domain/chainLinks.ts`. */
+    linkStates?: {
+      tag: string;
+      group?: string;
+      state: 'up' | 'down';
+      since: string;
+      selected?: boolean;
+      lastDelayMs?: number;
+      consecutiveFails?: number;
+      failedDials2m?: number;
+    }[];
+  } | null;
   /** Когда панель последний раз послала этой ноде блок цепи. */
   chainSentAt?: string | null;
   /**

@@ -36,6 +36,15 @@ export const CHAIN_PROBE_INTERVAL_PATTERN = /^[1-9]\d{0,3}[smh]$/;
 /** 23.3: ceiling of the chain's probe tolerances, ms. */
 export const CHAIN_TOLERANCE_MAX_MS = 5000;
 
+/** 23.4: failed dials in the agent's two-minute window at which a link counts as down (a panel setting `linkDownDials`). */
+export const LINK_DOWN_DIALS_DEFAULT = 100;
+/** 23.4: failed probes in a row at which a link counts as down (`linkDownProbes`). */
+export const LINK_DOWN_PROBES_DEFAULT = 3;
+export const LINK_DOWN_DIALS_MAX = 100000;
+export const LINK_DOWN_PROBES_MAX = 100;
+/** 23.4: polls in a row under the thresholds before a down link is up again. */
+export const LINK_RECOVER_POLLS = 2;
+
 /** The only part of a step this counter reads. */
 export interface CascadeStepNodes {
   nodeIds: readonly (string | null | undefined)[];

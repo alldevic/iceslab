@@ -65,6 +65,9 @@ const WRITABLE = [
   'subscriptionWgDns',
   'subscriptionWgDropIpv6',
   'wgShowUnusedTunnels',
+  'linkAlerts',
+  'linkDownDials',
+  'linkDownProbes',
 ];
 
 describe('the settings response', () => {

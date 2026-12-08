@@ -429,6 +429,8 @@ export const common = {
     downNote: 'The line clears itself as soon as the node reports the process running.',
     downNoReason: 'The chain process is not running, the node gave no reason',
     noData: 'Chain sent, the node has not reported on it yet',
+    // 23.4: the process runs, a link between the nodes does not.
+    linkDown: 'Link unavailable: {{tags}}',
     up: 'Chain running',
     upVersion: 'Chain running · {{version}}',
     staleUp: 'By the last report the chain was running',

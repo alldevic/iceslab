@@ -375,7 +375,30 @@ export type UpdateCascadeV4Input = Partial<CreateCascadeV4Input> & {
    * после явного подтверждения оператором; по умолчанию ключа нет вовсе.
    */
   confirmEntryChange?: true;
+  /**
+   * 23.5: согласие на сохранение, которое перезапустит цепочку на нодах (409
+   * `CHAIN_RESTART_REQUIRED`). Один запрос, как и флаг выше.
+   */
+  confirmChainRestart?: boolean;
 };
+
+/** 23.5: 409 `CHAIN_RESTART_REQUIRED` of a cascade or a settings save: whose chain restarts. */
+export interface ChainRestartRefusal {
+  nodes: { id: string; name: string }[];
+  seconds: number;
+}
+
+export function refusedChainRestart(err: unknown): ChainRestartRefusal | null {
+  if (!err || typeof err !== 'object') return null;
+  const res = (err as { response?: { status?: number; data?: unknown } }).response;
+  if (!res || res.status !== 409) return null;
+  const data = res.data as { error?: string; nodes?: unknown; estimatedDropSeconds?: unknown } | undefined;
+  if (!data || data.error !== 'CHAIN_RESTART_REQUIRED' || !Array.isArray(data.nodes)) return null;
+  const nodes = data.nodes
+    .filter((n): n is { id: string; name: string } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
+    .map((n) => ({ id: String(n.id), name: n.name }));
+  return { nodes, seconds: typeof data.estimatedDropSeconds === 'number' ? data.estimatedDropSeconds : 5 };
+}
 
 /** The API's own sentence when it refuses a shape it cannot store. Input
  *  checked first: whatever onError hands over, null included, is not trusted. */

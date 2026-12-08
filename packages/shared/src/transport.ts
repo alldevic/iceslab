@@ -2356,6 +2356,39 @@ export interface ChainLinkStat {
   failedDials2m: number;
 }
 
+/**
+ * 23.4: a link of the chain as the PANEL keeps it, derived from `ChainLinkStat`
+ * rows by the poller (`nodes/chain-links.ts`) and stored in `nodes.chain_status`
+ * in place of the raw rows, which change on every poll.
+ *
+ * `state` moves with hysteresis; the three counters are a snapshot taken when
+ * the row was last written (a change of state, a change of the selected member,
+ * or the ten-minute heartbeat `observedAt` stamps), not a live reading.
+ */
+export interface ChainLinkState {
+  /** Outbound tag: a member of a group with a backup link, or a single leg `out-d<tag>`. */
+  tag: string;
+  /** The member's urltest group (absent on a single leg). */
+  group?: string;
+  state: 'up' | 'down';
+  /** When `state` last changed (ISO). */
+  since: string;
+  /** Polls in a row under the thresholds while `down`; the link is `up` at the second. */
+  recovering?: number;
+  /** The group has this member selected. */
+  selected?: boolean;
+  lastDelayMs?: number;
+  consecutiveFails?: number;
+  failedDials2m?: number;
+}
+
+/** `nodes.chain_status` as the panel stores it: the agent's block, its raw `links` replaced by `linkStates`. */
+export type StoredChainStatus = Omit<ChainStatus, 'links'> & {
+  linkStates?: ChainLinkState[];
+  /** When the snapshot counters of `linkStates` were taken (ISO). */
+  linksObservedAt?: string;
+};
+
 export interface HealthcheckResponse {
   status: 'ok' | 'degraded';
   cores: CoreStatus[];

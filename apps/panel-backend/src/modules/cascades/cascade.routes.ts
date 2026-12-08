@@ -7,6 +7,7 @@ import {
   RotateTunnelsSchema,
 } from './cascade.schemas.js';
 import { CASCADE_DTO_FIELDS } from './cascade.mapper.js';
+import { ChainRestartRequiredError } from './chain-restart.js';
 import * as svc from './cascade.service.js';
 import { prisma } from '../../prisma.js';
 import { audit } from '../audit/audit.hook.js';
@@ -99,6 +100,16 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
       largest: err.largest,
       limit: err.limit,
       suggestions: err.suggestions,
+    });
+  }
+  if (err instanceof ChainRestartRequiredError) {
+    // 409 and not 400: well-formed, and acceptable with one more field. The
+    // screen lists the nodes and repeats the save with confirmChainRestart.
+    return reply.code(409).send({
+      error: err.code,
+      message: err.message,
+      nodes: err.nodes,
+      estimatedDropSeconds: err.estimatedDropSeconds,
     });
   }
   if (err instanceof svc.CascadeNameTakenError) {

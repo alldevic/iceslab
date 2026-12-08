@@ -229,3 +229,35 @@ describe('a cascade with no live exit says so', () => {
     expect(error.mock.calls.some((c) => String(c[1]).includes('lookup failed'))).toBe(true);
   });
 });
+
+describe('a link of the chain, down and up again (23.4)', () => {
+  const base = {
+    nodeId: 'n1',
+    nodeName: 'entry_1',
+    tag: 'out-d1-0-b1',
+    group: 'out-d1',
+    failedDials2m: 130,
+    cascades: [{ id: 'c1', name: 'ru*nl' }],
+  };
+  it('says which node, link and cascade on the way down, once', async () => {
+    eventBus.emit('cascade.link-changed', { ...base, state: 'down' });
+    await settle();
+    expect(telegram).toHaveLength(1);
+    expect(telegram[0]).toContain('link down');
+    expect(telegram[0]).toContain('entry\\_1');
+    expect(telegram[0]).toContain('out-d1-0-b1');
+    expect(telegram[0]).toContain('ru\\*nl');
+    expect(telegram[0]).toContain('130 failed dials');
+  });
+  it('names failed probes when the agent counted them', async () => {
+    eventBus.emit('cascade.link-changed', { ...base, state: 'down', consecutiveFails: 3 });
+    await settle();
+    expect(telegram[0]).toContain('3 failed probes in a row');
+  });
+  it('says so on recovery', async () => {
+    eventBus.emit('cascade.link-changed', { ...base, state: 'up', failedDials2m: 0 });
+    await settle();
+    expect(telegram).toHaveLength(1);
+    expect(telegram[0]).toContain('up again');
+  });
+});

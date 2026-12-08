@@ -104,4 +104,22 @@ export function registerCascadeEventHandlers(): void {
       }
     }
   });
+  // 23.4: one link of a cascade's chain, down or up again. The message names the
+  // node, the link and the cascades it carries; the state is already stored, so
+  // there is no message a poll for as long as the link stays down.
+  eventBus.on('cascade.link-changed', (e) => {
+    const where = e.cascades.length > 0 ? `\ncascade: \`${escapeMarkdown(e.cascades.map((c) => c.name).join(', '))}\`` : '';
+    const link = `\nnode: \`${escapeMarkdown(e.nodeName)}\`\nlink: \`${escapeMarkdown(e.tag)}\``;
+    if (e.state === 'down') {
+      const why =
+        e.consecutiveFails !== undefined && e.consecutiveFails > 0
+          ? `${e.failedDials2m} failed dials in 2 min, ${e.consecutiveFails} failed probes in a row`
+          : `${e.failedDials2m} failed dials in 2 min`;
+      getLogger().warn(`[cascade] link ${e.tag} on ${e.nodeName} is down (${why})`);
+      notifyTelegramAsync(`🔴 *Cascade link down*${where}${link}\n${escapeMarkdown(why)}`);
+    } else {
+      getLogger().info(`[cascade] link ${e.tag} on ${e.nodeName} is up again`);
+      notifyTelegramAsync(`✅ *Cascade link up again*${where}${link}`);
+    }
+  });
 }

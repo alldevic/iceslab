@@ -129,6 +129,14 @@ export const settings = {
       badNumber: 'A whole number from 0 to 5000.',
       desc: 'Empty = the built-in value: 1m, 50 ms, 300 ms for a group with a backup link. A backup can carry traffic when it is faster than the primary by more than the tolerance. The values reach a node with the next push of its chain.',
     },
+    linkAlerts: {
+      title: 'Cascade link alerts',
+      alerts: 'Alert when a link is unavailable (Telegram and the cascade.link-changed webhook)',
+      dials: 'A link is down at failed dials in 2 min, from',
+      probes: 'or at failed probes in a row, from',
+      badNumber: 'A whole number, 1 or more.',
+      desc: 'Empty = 100 failed dials and 3 probes. The link state on the screens is kept with the alerts off. A link is up again after two quiet polls in a row (about a minute).',
+    },
     geoCategorySource: {
       title: 'Source of geosite and geoip categories',
       geosite: 'geosite: (domains)',

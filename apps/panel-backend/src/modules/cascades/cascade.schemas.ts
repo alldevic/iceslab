@@ -377,6 +377,11 @@ export const UpdateCascadeSchema = z
      * question at all.
      */
     confirmEntryChange: z.boolean().optional(),
+    /**
+     * Consent to a save that restarts the chain on some nodes (23.5, 409
+     * CHAIN_RESTART_REQUIRED). One request, nothing stores it, like the one above.
+     */
+    confirmChainRestart: z.boolean().optional(),
   })
   .superRefine((val, ctx) => {
     if ((val.positions === undefined) !== (val.directions === undefined)) {

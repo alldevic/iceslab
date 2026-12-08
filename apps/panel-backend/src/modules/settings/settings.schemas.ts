@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   CHAIN_PROBE_INTERVAL_PATTERN,
   CHAIN_TOLERANCE_MAX_MS,
+  LINK_DOWN_DIALS_MAX,
+  LINK_DOWN_PROBES_MAX,
   DEFAULT_FORMAT_NAMES,
   GEO_SET_NAME,
   ROUTING_PRESET_IDS,
@@ -149,6 +151,16 @@ export const UpdateSettingsSchema = z.object({
     .optional(),
   chainProbeTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
   chainBackupTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
+  // 23.5: not a setting: the consent to the chain restart the three above cause
+  // (409 CHAIN_RESTART_REQUIRED), for one request. Never stored, never listed.
+  confirmChainRestart: z.boolean().optional(),
+  // 23.4: alerts about the links of a cascade's chain (Telegram and the
+  // `cascade.link-changed` webhook; on unless false), and when a link counts as
+  // down: failed dials in two minutes (100), or failed probes in a row (3).
+  // null = the default. The state of the links is tracked either way.
+  linkAlerts: z.boolean().optional(),
+  linkDownDials: z.number().int().min(1).max(LINK_DOWN_DIALS_MAX).nullable().optional(),
+  linkDownProbes: z.number().int().min(1).max(LINK_DOWN_PROBES_MAX).nullable().optional(),
   subscriptionPublicHost: z
     .string()
     .max(253)

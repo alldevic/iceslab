@@ -58,6 +58,11 @@ export function ChainStatusLine({ facts, compact = false }: { facts: ChainFacts;
     );
   }
 
+  // 23.4: процесс работает, а линк между нодами нет: это то, ради чего резерв.
+  if (facts.downLinks && facts.downLinks.length > 0) {
+    return <Dot color={RED} text={t('chain.linkDown', { tags: facts.downLinks.join(', ') })} compact={compact} />;
+  }
+
   return (
     <Dot
       color={MOSS}

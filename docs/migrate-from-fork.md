@@ -23,7 +23,7 @@ traffic history, the admin account and its 2FA, API tokens, the node trust
 - A window of downtime for the panel: from the stop of backend and frontend
   (step 5 below) to the moment `/health` answers. The images are built BEFORE
   the stop (step 2), so the window holds no build: the copy of the database,
-  58 migrations, the transforms and the verification (they grow with the size of
+  59 migrations, the transforms and the verification (they grow with the size of
   the database; the 20.3 stand, a small synthetic one, took seconds), the swap
   and the start of the containers. The script prints the measured window at the
   end ("the panel was down for ..."). Measure it on a copy first if it matters
@@ -69,7 +69,7 @@ Then:
 6. **on a copy of the database** (`<db>_migrating`): the 7 migrations of this
    fork whose effect the old database already has are marked applied, the 15
    names only the old fork has leave the journal, `prisma migrate deploy` applies
-   the other 48 + 10, then the transforms below, then the verification (the
+   the other 48 + 11, then the transforms below, then the verification (the
    schema equals this fork's, the journal is exactly this fork's, no row of a
    common table is lost, the checksums of secrets are equal);
 7. `TRUST_PROXY_HOPS` is written into `.env.production` with the value the old

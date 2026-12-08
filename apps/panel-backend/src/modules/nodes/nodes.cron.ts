@@ -1,5 +1,6 @@
 import type {
   ChainStatus,
+  StoredChainStatus,
   EngineName,
   GeoStatus,
   HostMetricsResponse,
@@ -10,6 +11,7 @@ import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
 import { NodeTransport, NodeRequestError } from './nodes.transport.js';
 import { pushEntriesIfExitIpv6Moved } from '../cascades/cascade.exit-ipv6-push.js';
+import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, storedChainOf } from './chain-links.js';
 import { intendedFromReport } from './node-intended-engines.js';
 import { singboxPinFor } from './hysteria-tls-shape.js';
 import { inboundSyncQueue, reconcileNodeRevisions } from '../inbounds/inbounds.queue.js';
@@ -92,6 +94,9 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
   // so "down" would be false, and its stored status is stale, so "ok" would be
   // a claim about a row that did not move.
   let errored = 0;
+  // 23.4: the thresholds a link counts as down by, and whether to say so. One
+  // read a tick, not one a node.
+  const linkCfg = await linkSettings();
   await Promise.all(
     nodes.map(async (node) => {
       try {
@@ -172,9 +177,20 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       // unreachable, keep what is stored. `null` is different and does get
       // written: it means the node answered and has no chain, which is what
       // every node says until the panel starts sending the block.
+      // 23.4: the raw `links` rows move every poll, so what is compared and
+      // written is the block with their derived states in place of them
+      // (chain-links.ts); a change of state is also what the event is about.
+      const storedChain = (node.chainStatus as StoredChainStatus | null) ?? null;
+      const nowIso = new Date().toISOString();
+      const linkDerivation = result.chain
+        ? deriveLinkStates(storedChain?.linkStates, result.chain, linkCfg.thresholds, nowIso)
+        : null;
+      const nextChain: StoredChainStatus | null | undefined =
+        result.chain && linkDerivation
+          ? storedChainOf(result.chain, linkDerivation.states, storedChain, nowIso)
+          : result.chain;
       const chainChanged =
-        result.chain !== undefined &&
-        JSON.stringify(result.chain) !== JSON.stringify(node.chainStatus ?? null);
+        nextChain !== undefined && chainWorthWriting(storedChain, nextChain, Date.now());
       // The geo directory, same rule: undefined keeps what is stored. Compared
       // without its stamp, so an unchanged directory is not a write a tick;
       // `observedAt` is therefore when this content was first seen.
@@ -241,9 +257,9 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
             ...(chainChanged
               ? {
                   chainStatus:
-                    result.chain === null
+                    nextChain === null || nextChain === undefined
                       ? Prisma.DbNull
-                      : (result.chain as unknown as Prisma.InputJsonValue),
+                      : (nextChain as unknown as Prisma.InputJsonValue),
                 }
               : {}),
             ...(geoChanged
@@ -259,6 +275,23 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
               : {}),
           },
         });
+      }
+      // 23.4: a link went down or came back. After the write, so a handler
+      // that reads the node sees the state it is told about.
+      if (linkCfg.alerts && linkDerivation && linkDerivation.changes.length > 0) {
+        for (const c of linkDerivation.changes) {
+          const cascades = await cascadesOfLink(node.id, c.tag).catch(() => []);
+          eventBus.emit('cascade.link-changed', {
+            nodeId: node.id,
+            nodeName: node.name,
+            tag: c.tag,
+            ...(c.group ? { group: c.group } : {}),
+            state: c.to,
+            failedDials2m: c.failedDials2m,
+            ...(c.consecutiveFails !== undefined ? { consecutiveFails: c.consecutiveFails } : {}),
+            cascades,
+          });
+        }
       }
       // 19.15: the entries of the cascades this node exits are drawn by whether it
       // leaves by IPv6; when that answer moved they are pushed now, not at their

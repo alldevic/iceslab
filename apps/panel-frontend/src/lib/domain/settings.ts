@@ -64,6 +64,10 @@ export interface AdminSettings extends PublicSettings {
   chainProbeInterval?: string | null;
   chainProbeTolerance?: number | null;
   chainBackupTolerance?: number | null;
+  /** 23.4: оповещения о линках (включены, пока не false) и пороги «недоступен». */
+  linkAlerts?: boolean | null;
+  linkDownDials?: number | null;
+  linkDownProbes?: number | null;
   /** 22.2: the geo sets `geosite:`/`geoip:` mean; null/absent = the built-in ones. */
   geoCategorySource?: { geosite: string; geoip: string } | null;
   /** R3-b - raw custom xray routing rules. */
@@ -178,6 +182,11 @@ export interface UpdateSettingsInput {
   chainProbeInterval?: string | null;
   chainProbeTolerance?: number | null;
   chainBackupTolerance?: number | null;
+  /** 23.5: consent to the chain restart a change of the three above causes (409 CHAIN_RESTART_REQUIRED). */
+  confirmChainRestart?: boolean;
+  linkAlerts?: boolean;
+  linkDownDials?: number | null;
+  linkDownProbes?: number | null;
   geoCategorySource?: { geosite: string; geoip: string } | null;
   subscriptionCustomRoutingRules?: Record<string, unknown>[] | null;
   subscriptionCustomDomainLists?: {

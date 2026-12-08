@@ -39,6 +39,7 @@ const WATCHED: (keyof DomainEventMap)[] = [
   'binding.deleted',
   'cascade.changed',
   'cascade.exits-changed',
+  'cascade.link-changed',
 ];
 
 const snapshot = (): Record<string, number> =>

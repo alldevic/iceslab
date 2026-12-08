@@ -19,6 +19,7 @@ import { autoLineName, directionLineName } from './cascade.line-label.js';
 import { isDeepStrictEqual } from 'node:util';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
+import { assertChainUnchanged, chainBaseline, chainRestartNodesOf, type ChainRestartNode } from './chain-restart.js';
 import { getCategorySource, rewriteGeoEntries } from '../geo-sets/geo-category-source.js';
 import { xrayGeoEntry } from '../geo-sets/geo-refs.js';
 import { chainNodePolicyOf, chainPoliciesOf } from './chain-policy.js';
@@ -108,7 +109,7 @@ import {
 } from './chain.config.js';
 import { dialAsSharedUser, sharedReceiver } from './link-receivers.js';
 import { chainProbeSettings } from './chain-probe-settings.js';
-import { CHAIN_CLASH_API_PORT, CHAIN_TPROXY_PORT, chainClashSecret, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
+import { CHAIN_TPROXY_PORT, chainClashSecret, chainHandoffUser, chainSocksPort, chainSocksUser, chainTProxyMark } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { tunnelIpv6OfNode } from '../amneziawg/awg-ipv6.js';
 import { canRunChainAtSave, carriesCellAtSave, chainEngineOf } from './cell-carriage.js';
@@ -3023,6 +3024,18 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
   const setCamouflage =
     input.linkCamouflage && !sameLinkCamouflage(input.linkCamouflage, storedCamouflage) ? input.linkCamouflage : null;
   if (setCamouflage) await assertLinkCamouflageFits(setCamouflage);
+  // 23.5: what the nodes hold now, read before the write; asked only of a
+  // caller that opted in with `confirmChainRestart: false` (absent = as before, true = agreed). Last of the gates: a refusal no
+  // consent lifts must come before a question that would be asked for nothing.
+  const chainBefore =
+    input.confirmChainRestart !== false
+      ? null
+      : await chainBaseline(getChainForNode, [
+          ...oldNodeIds,
+          ...(hops ?? []).map((h) => h.nodeId),
+          ...(positions ?? []).flatMap((p) => p.nodeIds),
+          ...(directions ?? []).flatMap((d) => d.nodeIds),
+        ]);
 
   try {
     const c = await prisma.$transaction(async (tx) => {
@@ -3084,8 +3097,11 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
         const topology = validateCascadeTopology(positions, directions);
         await writeTopologyV4(tx, id, topology.positions, topology.directions);
       }
+      // 23.5: the chain the saved state draws, on the saved state itself and
+      // before it is committed; a chain that would restart rolls this back.
+      if (chainBefore) await assertChainUnchanged(tx, getChainForNode, chainBefore);
       return tx.cascade.findUniqueOrThrow({ where: { id }, include: hopInclude });
-    });
+    }, { timeout: 30_000 });
     // Re-push old + new members (deduped): old-only nodes drop their fragments,
     // new/kept nodes get the refreshed chain. An enabled-only toggle carries
     // neither shape, so newNodeIds is empty and we re-push the existing members.
@@ -3117,6 +3133,24 @@ export async function updateCascade(id: string, input: UpdateCascadeInput): Prom
     if (isCascadeNameClash(err)) throw new CascadeNameTakenError(input.name ?? '');
     throw err;
   }
+}
+
+/**
+ * 23.5: the nodes whose chain the panel settings `chainProbe*` / `chainBackupTolerance`
+ * would restart if `entries` were saved: what the nodes hold now against the chain
+ * drawn with the new values, on a write that is rolled back.
+ */
+export async function chainRestartBySettings(entries: [string, unknown][]): Promise<ChainRestartNode[]> {
+  const nodes = await prisma.node.findMany({ where: { chainSentAt: { not: null } }, select: { id: true } });
+  if (nodes.length === 0) return [];
+  const baseline = await chainBaseline(getChainForNode, nodes.map((n) => n.id));
+  return chainRestartNodesOf(getChainForNode, baseline, async (tx) => {
+    for (const [key, value] of entries) {
+      const jsonValue = value as unknown as object;
+      // A cleared key is a deleted row to the reader (null = the constant).
+      await tx.appSetting.upsert({ where: { key }, create: { key, value: jsonValue }, update: { value: jsonValue } });
+    }
+  });
 }
 
 /**

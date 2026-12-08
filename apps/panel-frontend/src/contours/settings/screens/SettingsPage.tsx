@@ -18,6 +18,7 @@ import {
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
+import { refusedChainRestart } from '@/lib/domain/cascades';
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -283,6 +284,8 @@ function CustomizationCard() {
       <GeoCategorySourceField />
 
       <ChainProbeFields />
+
+      <LinkAlertFields />
 
       <Stack gap={6}>
         <FieldLabel>{t('settings.language.title')}</FieldLabel>
@@ -1663,19 +1666,37 @@ function ChainProbeFields() {
   const ms = (v: string): number | null => (v.trim() === '' ? null : Number(v));
   const bad = [tolerance, backup].some((v) => v.trim() !== '' && !/^\d{1,4}$/.test(v.trim()));
   const save = useMutation({
-    mutationFn: () =>
+    // `confirmed`: the operator agreed to the chain restart the save causes (23.5).
+    mutationFn: (confirmed?: boolean) =>
       updateSettings({
         chainProbeInterval: interval.trim() === '' ? null : interval.trim(),
         chainProbeTolerance: ms(tolerance),
         chainBackupTolerance: ms(backup),
+        confirmChainRestart: confirmed === true,
       }),
     onSuccess: () => {
       setDraft({});
       qc.invalidateQueries({ queryKey: ['settings'] });
       notifications.show({ color: 'green', message: t('settingsNotify.savedOk') });
     },
-    onError: (err) =>
-      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) }),
+    onError: (err) => {
+      const restart = refusedChainRestart(err);
+      if (restart) {
+        modals.openConfirmModal({
+          title: t('cascadeEdit.chainRestartTitle'),
+          children: (
+            <Text size="sm">
+              {t('cascadeEdit.chainRestartBody', { nodes: restart.nodes.map((n) => n.name).join(', '), seconds: restart.seconds })}
+            </Text>
+          ),
+          labels: { confirm: t('cascadeEdit.chainRestartConfirm'), cancel: t('common.cancel') },
+          confirmProps: { color: 'red' },
+          onConfirm: () => save.mutate(true),
+        });
+        return;
+      }
+      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) });
+    },
   });
   return (
     <Stack gap={6}>
@@ -1704,11 +1725,74 @@ function ChainProbeFields() {
         onChange={(e) => setDraft({ ...draft, backup: e.currentTarget.value })}
       />
       <Box>
-        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate()}>
+        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(false)}>
           {t('common.save')}
         </Action>
       </Box>
       <Hint>{t('settings.chainProbe.desc')}</Hint>
+    </Stack>
+  );
+}
+
+/**
+ * 23.4: оповещения о недоступном линке цепи и пороги, по которым линк считается
+ * недоступным. Пустое поле = встроенное значение.
+ */
+function LinkAlertFields() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
+  const data = settingsQuery.data;
+  const [draft, setDraft] = useState<{ dials?: string; probes?: string }>({});
+  const dials = draft.dials ?? (data?.linkDownDials ?? '').toString();
+  const probes = draft.probes ?? (data?.linkDownProbes ?? '').toString();
+  const num = (v: string): number | null => (v.trim() === '' ? null : Number(v));
+  const bad = [dials, probes].some((v) => v.trim() !== '' && (!/^\d{1,6}$/.test(v.trim()) || Number(v) < 1));
+  const done = {
+    onSuccess: () => {
+      setDraft({});
+      qc.invalidateQueries({ queryKey: ['settings'] });
+      notifications.show({ color: 'green', message: t('settingsNotify.savedOk') });
+    },
+    onError: (err: unknown) =>
+      notifications.show({ color: 'red', title: t('settingsNotify.saveErrorTitle'), message: apiErrorMessage(err) }),
+  };
+  const toggle = useMutation({ mutationFn: (linkAlerts: boolean) => updateSettings({ linkAlerts }), ...done });
+  const save = useMutation({
+    mutationFn: () => updateSettings({ linkDownDials: num(dials), linkDownProbes: num(probes) }),
+    ...done,
+  });
+  return (
+    <Stack gap={6}>
+      <FieldLabel>{t('settings.linkAlerts.title')}</FieldLabel>
+      <Switch
+        label={t('settings.linkAlerts.alerts')}
+        checked={data?.linkAlerts !== false}
+        disabled={!data || toggle.isPending}
+        onChange={(e) => toggle.mutate(e.currentTarget.checked)}
+      />
+      <TextInput
+        label={t('settings.linkAlerts.dials')}
+        placeholder="100"
+        value={dials}
+        disabled={!data}
+        error={bad ? t('settings.linkAlerts.badNumber') : undefined}
+        onChange={(e) => setDraft({ ...draft, dials: e.currentTarget.value })}
+      />
+      <TextInput
+        label={t('settings.linkAlerts.probes')}
+        placeholder="3"
+        value={probes}
+        disabled={!data}
+        error={bad ? t('settings.linkAlerts.badNumber') : undefined}
+        onChange={(e) => setDraft({ ...draft, probes: e.currentTarget.value })}
+      />
+      <Box>
+        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate()}>
+          {t('common.save')}
+        </Action>
+      </Box>
+      <Hint>{t('settings.linkAlerts.desc')}</Hint>
     </Stack>
   );
 }

@@ -17,6 +17,8 @@ import {
   nodeInOtherCascadeRefusal,
   nodeInOtherCascadeWords,
   updateCascadeV4,
+  refusedChainRestart,
+  type ChainRestartRefusal,
   type Cascade,
   type CascadeProtocol,
 } from '@/lib/domain/cascades';
@@ -85,6 +87,8 @@ import {
   WarnIcon,
 } from '@/contours/cascades/components/CascadeEditor';
 import { TunnelsCard } from '@/contours/cascades/components/TunnelsCard';
+import { LinkStatusText, StepLinks } from '@/contours/cascades/components/StepLinks';
+import { rankLink, stepLinks } from '@/lib/domain/chainLinks';
 import {
   AMBER,
   CARD,
@@ -176,6 +180,9 @@ import {
  * written back in the new shape: an existing
  * cascade renders correctly today and needs no migration on this side.
  */
+/** The consent code of the 23.5 question (the same set as the entry ones). */
+const CHAIN_RESTART = 'CHAIN_RESTART_REQUIRED';
+
 export function CascadeEditPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
@@ -287,7 +294,28 @@ export function CascadeEditPage() {
   /** Согласие на один вопрос: запомнить его код и повторить запрос с флагом. */
   function consent(code: string) {
     consented.current.add(code);
-    saveMutation.mutate(true);
+    // The entry flag goes only with an entry consent: agreeing to a restart
+    // must not answer a later entry question for the operator.
+    saveMutation.mutate(code !== CHAIN_RESTART || consented.current.has('ENTRY_CHANGE_DROPS_USERS') || consented.current.has('ENTRY_NODES_DROPPED'));
+  }
+
+  /**
+   * 23.5: the save changes what a node's chain is drawn from, and a chain that
+   * differs is restarted by the agent: connections through it drop for a few
+   * seconds. Last of the server's questions, so the entry ones were answered.
+   */
+  function confirmChainRestart(asked: ChainRestartRefusal) {
+    modals.openConfirmModal({
+      title: t('cascadeEdit.chainRestartTitle'),
+      children: (
+        <Text size="sm">
+          {t('cascadeEdit.chainRestartBody', { nodes: asked.nodes.map((n) => n.name).join(', '), seconds: asked.seconds })}
+        </Text>
+      ),
+      labels: { confirm: t('cascadeEdit.chainRestartConfirm'), cancel: t('common.cancel') },
+      confirmProps: { color: 'red' },
+      onConfirm: () => consent(CHAIN_RESTART),
+    });
   }
 
   /**
@@ -385,6 +413,7 @@ export function CascadeEditPage() {
             // Политика входа только при правке: отсутствие ключа у сервера
             // значит «не трогать», null снимает её.
             ...entryPolicyPatch(draft.entryPolicyId, storedEntryPolicy(cascade!.entryPolicy, entryPolicyKnown)),
+            confirmChainRestart: consented.current.has(CHAIN_RESTART),
           },
           confirmed === true,
         ),
@@ -465,6 +494,13 @@ export function CascadeEditPage() {
       if (nodesGone) {
         if (entryQuestionRepeats('ENTRY_NODES_DROPPED', consented.current, withConsent)) repeatedQuestion();
         else confirmEntryNodes(nodesGone);
+        return;
+      }
+      // 23.5: сохранение перезапустит цепочку на нодах.
+      const restart = refusedChainRestart(err);
+      if (restart) {
+        if (consented.current.has(CHAIN_RESTART)) repeatedQuestion();
+        else confirmChainRestart(restart);
         return;
       }
       // Отказ по ноге называет НОДЫ, а не форму целиком, и место у него своё:
@@ -1105,8 +1141,11 @@ export function CascadeEditPage() {
                   primaryPort={LEG_PORT_BASE + i}
                   step={i}
                   onChange={(next) => setPool(i, { backupLinks: next, backupTouched: true })}
+                  status={(rank) => <LinkStatusText link={rankLink(stepLinks(pool.nodeIds.map((id) => nodeById.get(id))), rank)} />}
                 />
               )}
+              {/* 23.4: что отправители шага сообщили о своих линках. */}
+              <StepLinks links={stepLinks(pool.nodeIds.map((id) => nodeById.get(id)))} />
               </Fragment>
             ))}
 

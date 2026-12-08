@@ -48,6 +48,10 @@ export function registerWebhookEventHandlers(): void {
   // connections in that state, so without this a receiver hears it from the
   // subscribers.
   forward('cascade.exits-changed');
+  // A link of a cascade's chain going down or coming back (23.4): the cascade
+  // still has its exits, so the event above does not fire, but one of its ways
+  // is dead (or the only one is).
+  forward('cascade.link-changed');
   // The automatic geo rollout stopped on a version that breaks rules (22.4):
   // nobody is looking at the panel when it runs at night.
   forward('geo.autoRolloutBlocked');
