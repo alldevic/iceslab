@@ -140,9 +140,10 @@ func TestARestoreAfterAPushAdoptsTheChainWithoutRestartingIt(t *testing.T) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
-// A node with no inbound of its own: restoreFromStore does nothing for it, and
-// the chain is taken up by the panel's first push.
-func TestTheFirstPushAfterARestartAdoptsTheChainOfANodeWithoutInbounds(t *testing.T) {
+// A node with no inbound of its own (a cascade exit): restoreFromStore takes
+// up the chain block alone (25.7), a live process is adopted without a restart,
+// and the panel's first push finds it running.
+func TestTheRestoreAfterARestartAdoptsTheChainOfANodeWithoutInbounds(t *testing.T) {
 	a := newChainAgent(t)
 	life1, stop1 := context.WithCancel(context.Background())
 	s1, _, _ := a.run(t, life1)
@@ -164,8 +165,12 @@ func TestTheFirstPushAfterARestartAdoptsTheChainOfANodeWithoutInbounds(t *testin
 
 	s2, m2, _ := a.run(t, context.Background())
 	s2.restoreFromStore(context.Background())
+	t.Cleanup(func() { _ = m2.Apply(context.Background(), nil) })
 	if n := a.startCount(); n != 1 {
 		t.Fatalf("the restore started the chain of an inbound-less node: %d starts", n)
+	}
+	if st := m2.Status(); st == nil || !st.Running || chainPid(t, a) != pid {
+		t.Fatalf("the restore did not adopt the chain of an inbound-less node: %+v", st)
 	}
 	// The panel's push, the same chain in the spelling the panel renders.
 	var again dto.ApplyInboundsRequest

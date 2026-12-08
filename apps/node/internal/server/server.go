@@ -2106,6 +2106,24 @@ func (s *Server) restoreFromStore(ctx context.Context) {
 		return
 	}
 	if len(req.Inbounds) == 0 {
+		// Nothing to draw in the cores. A chain-only node (a cascade exit) still
+		// has the block in force in the store: the chain is taken up again, and
+		// ONLY the chain, so that a restart does not leave its process
+		// unsupervised until the panel's next push (25.7). A live process on the
+		// same config is adopted, not restarted.
+		if req.Chain != nil && s.cfg.Chain != nil {
+			s.pushMu.Lock()
+			err := s.cfg.Chain.Apply(ctx, req.Chain)
+			if err == nil {
+				s.ensureChainFirewall(ctx, req.Chain)
+			}
+			s.pushMu.Unlock()
+			if err != nil {
+				s.logger.Error("restore from disk: the chain block did not come up", "err", err)
+				return
+			}
+			s.logger.Info("restored the chain from disk", "path", s.cfg.InboundsStorePath)
+		}
 		return
 	}
 	// The files were checked when this push landed; a file gone since is said

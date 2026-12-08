@@ -284,7 +284,7 @@ func (m *Manager) Status() *dto.ChainStatusDto {
 			// The process itself: how it exited and the last thing it wrote
 			// to stderr. E21 went out as "left no reason" while the agent's own
 			// log said "signal: killed"; the reason existed and was not kept.
-			st.Error = m.proc.ExitReason()
+			st.Error = stripANSI(m.proc.ExitReason())
 		}
 		if st.Error == "" {
 			// Nothing has run yet, or it exited without a status. Saying so
@@ -622,7 +622,7 @@ func (m *Manager) Decommission(reason string) {
 func (m *Manager) fail(err error) error {
 	m.mu.Lock()
 	m.held = true
-	m.lastErr = err.Error()
+	m.lastErr = stripANSI(err.Error())
 	m.mu.Unlock()
 	return err
 }
@@ -647,7 +647,7 @@ func (m *Manager) check(ctx context.Context, blob json.RawMessage) error {
 		// The engine's own words, trimmed: they name the offending part, and
 		// this sentence is the whole value of the refusal.
 		return fmt.Errorf("the chain engine rejected the config: %w (%s)",
-			err, strings.TrimSpace(string(out)))
+			err, stripANSI(strings.TrimSpace(string(out))))
 	}
 	return nil
 }

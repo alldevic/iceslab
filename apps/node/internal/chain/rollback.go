@@ -38,6 +38,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -105,6 +106,13 @@ func blockKey(b *dto.NodeChain) []byte {
 	return k
 }
 
+// ansiSeq matches the terminal escape sequences sing-box colours its log lines
+// with (CSI ... final byte, and the OSC form): they have no place in a reason
+// an operator reads in the panel.
+var ansiSeq = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+
+func stripANSI(s string) string { return ansiSeq.ReplaceAllString(s, "") }
+
 // refusedFile is the file beside chain.pid that holds the block given up on.
 func (m *Manager) refusedFile() string {
 	return filepath.Join(filepath.Dir(m.pidPath()), "chain.refused")
@@ -150,7 +158,7 @@ func (m *Manager) refusedBefore(block *dto.NodeChain) error {
 	defer m.mu.Unlock()
 	if m.rejected == nil || m.rolledBack == nil {
 		if rec, ok := m.loadRefused(); ok && rec.Key == shaHex(key) {
-			m.rejected, m.rolledBack = key, &dto.ChainRollback{Reason: rec.Reason, At: rec.At}
+			m.rejected, m.rolledBack = key, &dto.ChainRollback{Reason: stripANSI(rec.Reason), At: rec.At}
 		}
 	}
 	if m.rejected == nil || m.rolledBack == nil || !bytes.Equal(m.rejected, key) {
@@ -301,6 +309,7 @@ func (m *Manager) listening(block *dto.NodeChain) bool {
 
 // rollback puts prev back in force after block did not come up.
 func (m *Manager) rollback(ctx context.Context, failed engine, block, prev *dto.NodeChain, reason string) error {
+	reason = stripANSI(reason)
 	m.cfg.Logger.Error("the new chain config did not come up, returning to the previous one", "reason", reason)
 	_ = failed.Stop(context.Background())
 	m.reapLeftover()
