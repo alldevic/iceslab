@@ -7,6 +7,7 @@ import { cleanDatabase } from '../../../tests/helpers/db.js';
 import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { applyInboundsRequestForNode } from '../inbounds/inbounds.queue.js';
 import { getChainForNode } from './cascade.service.js';
+import { LinkCamouflageSchema } from './cascade.schemas.js';
 import { destFlight } from '../test-connect/test-connect.service.js';
 import type { ServerFlight } from '../test-connect/reality-dest-flight.js';
 
@@ -257,6 +258,8 @@ describe('the operator changes the target', () => {
       serverName: 'www.microsoft.com',
       largest: 8273,
       limit: 8192,
+      reasonCode: 'RECORD_TOO_LARGE',
+      reasonArg: 8273,
     });
     expect(body.suggestions).toContain('www.apple.com');
     expect(body.message).toContain('8273');
@@ -296,6 +299,51 @@ describe('the operator changes the target', () => {
       const res = await put(c, entry, [nl], { linkCamouflage: { serverName } });
       expect(res.statusCode, serverName).toBe(400);
     }
+  });
+});
+
+describe('the dest of the target (24.6)', () => {
+  const dests = (d: string) => LinkCamouflageSchema.safeParse({ serverName: 'www.samsung.com', dest: d });
+  const codeOf = (d: string) => {
+    const r = dests(d);
+    return r.success ? null : r.error.issues.map((i) => i.message);
+  };
+
+  it('takes a name, an IPv4 and a bracketed IPv6, port 1..65535', () => {
+    for (const d of ['www.samsung.com:443', 'a.b-c.example:8443', '1.2.3.4:1', '203.0.113.7:65535', '[::1]:443', '[2001:db8::7]:8443', 'localhost:443']) {
+      expect(codeOf(d), d).toBeNull();
+    }
+    expect(dests('').success).toBe(true);
+  });
+
+  it('refuses port 0, a port over 65535 and a missing port, by code', () => {
+    expect(codeOf('www.samsung.com:0')).toEqual(['LINK_DEST_PORT']);
+    expect(codeOf('www.samsung.com:00')).toEqual(['LINK_DEST_PORT']);
+    expect(codeOf('x.example:99999')).toEqual(['LINK_DEST_PORT']);
+    expect(codeOf('x.example:65536')).toEqual(['LINK_DEST_PORT']);
+    expect(codeOf('www.samsung.com')).toEqual(['LINK_DEST_FORMAT']);
+    expect(codeOf('www.samsung.com:')).toEqual(['LINK_DEST_FORMAT']);
+  });
+
+  it('refuses a host that is neither a name nor an address, by code', () => {
+    for (const d of ['-a.example:443', 'a..b:443', 'a_b.example:443', '999.1.1.1:443', '1.2.3:443', '[::1:443', '[zz]:443', '[1]:443', ':443', '[:::1]:443']) {
+      expect(codeOf(d), d).toEqual([expect.stringMatching(/^LINK_DEST_(HOST|FORMAT)$/)]);
+    }
+    expect(LinkCamouflageSchema.safeParse({ serverName: 'x', dest: 'a.example:443' }).error?.issues[0]?.message).toBe('LINK_SERVER_NAME');
+  });
+
+  it('an API save with a bad dest is 400 with the code at linkCamouflage.dest and writes nothing', async () => {
+    const entry = await makeNode('ru-entry');
+    const nl = await makeNode('nl-exit');
+    const c = await create(entry, [nl]);
+    for (const [dest, code] of [['www.samsung.com:0', 'LINK_DEST_PORT'], ['x.example:99999', 'LINK_DEST_PORT'], ['x.example', 'LINK_DEST_FORMAT']] as const) {
+      const res = await put(c, entry, [nl], { linkCamouflage: { serverName: 'www.samsung.com', dest } });
+      expect(res.statusCode, dest).toBe(400);
+      const issue = JSON.parse(res.body).issues[0];
+      expect(issue.path).toEqual(['linkCamouflage', 'dest']);
+      expect(issue.message).toBe(code);
+    }
+    expect(destFlight).not.toHaveBeenCalled();
   });
 });
 

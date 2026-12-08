@@ -282,6 +282,23 @@ export const cascades = {
     linkCamouflageHint:
       'Сайт, под который маскируется REALITY-линк между двумя нодами. Пусто = {{def}} для новых линков. Стоящие линки держат цель из списка ниже; смена поля переводит их все на новую и перезапускает цепь на обоих концах. Перед сохранением панель проверяет, что цель пропустит рукопожатие.',
     linkTargetRow: '{{from}} → {{to}} · d{{tag}}: {{target}}',
+    camouflageRefused: 'Цель маскировки {{name}} отклонена: {{reason}}',
+    camouflageReason: {
+      ALERT: 'цель ответила TLS-алертом {{arg}} вместо ServerHello.',
+      NO_SERVER_HELLO: 'цель не прислала ServerHello.',
+      HELLO_RETRY: 'цель запросила другой key share (HelloRetryRequest); REALITY нужен X25519 сразу.',
+      NOT_TLS13: 'цель не согласовала TLS 1.3.',
+      KEY_SHARE_GROUP: 'цель ответила группой key share {{arg}}; REALITY нужен X25519.',
+      RECORD_TOO_LARGE:
+        'цель шлёт запись рукопожатия в {{largest}} байт, а REALITY сдаётся выше {{limit}}: любое рукопожатие через неё не пройдёт. Выберите другую цель, например {{suggestions}}.',
+      UNKNOWN: 'она не может нести рукопожатие REALITY.',
+    },
+    camouflageIssue: {
+      LINK_SERVER_NAME: 'Имя маскировки должно быть именем хоста, например www.apple.com.',
+      LINK_DEST_FORMAT: 'Адрес маскировки должен иметь вид хост:порт, например www.apple.com:443.',
+      LINK_DEST_HOST: 'Хост адреса маскировки: имя, адрес IPv4 или IPv6 в квадратных скобках.',
+      LINK_DEST_PORT: 'Порт адреса маскировки: от 1 до 65535.',
+    },
     autoProfileNeedsTwo:
       'Нужны хотя бы два направления с нодами. С одним Auto ведёт туда же, куда и запись над ним.',
     lineLabel: 'Имя линии',

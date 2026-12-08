@@ -288,6 +288,40 @@ export const CascadeDirectionSchema = z.object({
 });
 
 /**
+ * 24.6: the camouflage `dest`, `host:port`. The host is a name (LDH labels, dots)
+ * or an IPv4 or a bracketed IPv6 (`[::1]:443`); the port is 1..65535. Port 0 used
+ * to pass and silently meant 443, and `x:99999` passed and put a dead target in
+ * every vless link. The messages are CODES the screen translates (ru/en).
+ */
+export const LINK_DEST_ERRORS = {
+  format: 'LINK_DEST_FORMAT',
+  host: 'LINK_DEST_HOST',
+  port: 'LINK_DEST_PORT',
+  serverName: 'LINK_SERVER_NAME',
+} as const;
+
+const DEST_NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const DEST_IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+/** The first thing wrong with a `host:port`, as a code, or null. */
+export function linkDestProblem(dest: string): string | null {
+  const m = /^(\[[0-9a-f:.]+\]|[^:[\]]+):(\d+)$/.exec(dest);
+  if (!m) return LINK_DEST_ERRORS.format;
+  const host = m[1]!;
+  const port = Number(m[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return LINK_DEST_ERRORS.port;
+  if (host.startsWith('[')) {
+    // Bracketed v6: at least two colons, hex groups only.
+    const v6 = host.slice(1, -1);
+    return /^[0-9a-f:.]+$/.test(v6) && (v6.match(/:/g)?.length ?? 0) >= 2 && !/:::|^:[^:]|[^:]:$/.test(v6)
+      ? null
+      : LINK_DEST_ERRORS.host;
+  }
+  if (/^[\d.]+$/.test(host)) return DEST_IPV4.test(host) ? null : LINK_DEST_ERRORS.host;
+  return DEST_NAME.test(host) && host.length <= 253 ? null : LINK_DEST_ERRORS.host;
+}
+
+/**
  * 23.1: the camouflage target of a cascade's new REALITY legs. Shape only; the
  * panel measures it before saving (409 LINK_CAMOUFLAGE_REFUSED). `dest`
  * defaults to `serverName:443`.
@@ -298,15 +332,18 @@ export const LinkCamouflageSchema = z
       .string()
       .trim()
       .toLowerCase()
-      .min(3)
-      .max(253)
-      .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, 'must be a host name'),
+      .min(3, LINK_DEST_ERRORS.serverName)
+      .max(253, LINK_DEST_ERRORS.serverName)
+      .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, LINK_DEST_ERRORS.serverName),
     dest: z
       .string()
       .trim()
       .toLowerCase()
-      .max(260)
-      .regex(/^[a-z0-9.-]+:\d{1,5}$/, 'must be host:port')
+      .max(260, LINK_DEST_ERRORS.format)
+      .superRefine((v, ctx) => {
+        const problem = v === '' ? null : linkDestProblem(v);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem });
+      })
       .nullish()
       .transform((v) => v || undefined),
   })

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { LINK_CELLS, type LinkCell } from '@iceslab/shared';
 import { renderChainConfig, type ChainRenderInput } from './chain.config.js';
+import { generateLinkTls } from './link-tls.js';
 import { chainPoliciesOf } from './chain-policy.js';
 import { CHAIN_SOCKS_USER } from './chain.ports.js';
 import {
@@ -281,6 +282,38 @@ describe('a leg carries a request between two engines', () => {
       30000,
     );
   }
+
+  /**
+   * 24.6: the two shapes of a tuic leg both carry traffic on the real engine.
+   * The loop above runs the NEW one (a plausible SNI, ALPN h3, the certificate
+   * with that SAN); this is the one stored before, link.iceslab.local and no
+   * ALPN, which a panel update must not break.
+   */
+  it.skipIf(!SINGBOX_BIN)(
+    'through a tuic leg stored before 24.6 (no name, no ALPN)',
+    async () => {
+      const socksPort = await freePort();
+      const password = randomBytes(12).toString('hex');
+      const fresh = (await newLinkCred('tuic', await freePort())) as Extract<LinkCred, { protocol: 'tuic' }>;
+      expect(fresh.sni).toBeTruthy();
+      const legacy: LinkCred = { ...fresh, tls: await generateLinkTls() };
+      delete (legacy as { sni?: string }).sni;
+      const { entry, exit } = renderPair(legacy, socksPort, password);
+      expect(JSON.stringify(entry)).toContain('link.iceslab.local');
+      expect(JSON.stringify(entry)).not.toContain('"alpn"');
+      expect(await through('tuic-legacy', entry, exit, socksPort, password)).toContain(nonce);
+    },
+    30000,
+  );
+
+  it.skipIf(!SINGBOX_BIN)('a new tuic leg renders the name and h3 on the wire config', async () => {
+    const cred = await newLinkCred('tuic', await freePort(), 'bbr', { serverName: 'www.samsung.com' });
+    const { entry, exit } = renderPair(cred, await freePort(), 'x');
+    for (const side of [entry, exit]) {
+      expect(JSON.stringify(side)).toContain('"server_name":"www.samsung.com"');
+      expect(JSON.stringify(side)).toContain('"alpn":["h3"]');
+    }
+  });
 
   /**
    * E24, the half the engines can check: a cell switch redraws BOTH ends so

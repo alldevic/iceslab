@@ -394,21 +394,24 @@ function cellOf(cred: LinkCred): LinkCell {
  * The name is a constant, not a domain: a leg has no name to verify, so the
  * trust anchor IS the certificate, and the SNI exists because TLS insists.
  */
-function legTlsIn(tls: LinkTls): Json {
+function legTlsIn(tls: LinkTls, sni?: string): Json {
   return {
     enabled: true,
-    server_name: LINK_TLS_SERVER_NAME,
+    server_name: sni ?? LINK_TLS_SERVER_NAME,
+    // 24.6: a leg minted with a name speaks h3, like the QUIC it imitates.
+    ...(sni ? { alpn: ['h3'] } : {}),
     certificate: pemLines(tls.certPem),
     key: pemLines(tls.keyPem),
   };
 }
 
-function legTlsOut(tls: LinkTls): Json {
+function legTlsOut(tls: LinkTls, sni?: string): Json {
   return {
     enabled: true,
     // Never true. See above.
     insecure: false,
-    server_name: LINK_TLS_SERVER_NAME,
+    server_name: sni ?? LINK_TLS_SERVER_NAME,
+    ...(sni ? { alpn: ['h3'] } : {}),
     certificate: pemLines(tls.certPem),
   };
 }
@@ -440,7 +443,7 @@ function tuicOutbound(
     uuid: cred.uuid,
     password: cred.password,
     congestion_control: cred.congestion,
-    tls: legTlsOut(cred.tls),
+    tls: legTlsOut(cred.tls, cred.sni),
   };
 }
 
@@ -473,7 +476,7 @@ function tuicInbound(cred: Extract<LinkCred, { protocol: 'tuic' }>, shared?: Sha
       ? sharedUsers(shared, (c) => ({ uuid: (c as typeof cred).uuid, password: (c as typeof cred).password }))
       : [{ uuid: cred.uuid, password: cred.password }],
     congestion_control: cred.congestion,
-    tls: legTlsIn(cred.tls),
+    tls: legTlsIn(cred.tls, cred.sni),
   };
 }
 
@@ -694,7 +697,9 @@ function splitDest(dest: string, serverName: string): [string, number] {
   const at = dest.lastIndexOf(':');
   if (at <= 0) return [serverName, 443];
   const port = Number.parseInt(dest.slice(at + 1), 10);
-  return [dest.slice(0, at), Number.isFinite(port) && port > 0 ? port : 443];
+  const host = dest.slice(0, at);
+  // A bracketed IPv6 (`[::1]:443`, 24.6) is the host without them.
+  return [host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host, Number.isFinite(port) && port > 0 ? port : 443];
 }
 
 /**

@@ -98,6 +98,8 @@ function handleError(err: unknown, reply: FastifyReply): FastifyReply {
       message: err.message,
       serverName: err.serverName,
       largest: err.largest,
+      reasonCode: err.reasonCode,
+      reasonArg: err.reasonArg,
       limit: err.limit,
       suggestions: err.suggestions,
     });

@@ -185,6 +185,24 @@ export function realityFlightRefusal(flight: ServerFlight): string | undefined {
 }
 
 /**
+ * 24.6: `realityFlightRefusal` as a code the screen translates, with the one
+ * number a sentence needs. The same branches in the same order; the English
+ * text stays for the API's `message` and for callers that print it.
+ */
+export function realityFlightRefusalCode(flight: ServerFlight): { code: string; arg?: string | number } | undefined {
+  const sh = flight.serverHello;
+  if (!sh) {
+    return flight.alert !== undefined ? { code: 'ALERT', arg: flight.alert } : { code: 'NO_SERVER_HELLO' };
+  }
+  if (sh.retry) return { code: 'HELLO_RETRY' };
+  if (sh.version !== TLS13) return { code: 'NOT_TLS13' };
+  const x25519 = sh.group === X25519 && sh.shareLen === 32;
+  if (!x25519 && sh.group !== X25519MLKEM768) return { code: 'KEY_SHARE_GROUP', arg: `0x${(sh.group ?? 0).toString(16)}` };
+  const largest = Math.max(flight.helloLength ?? 0, ...flight.records.map((r) => r.length));
+  return largest > REALITY_RECORD_LIMIT ? { code: 'RECORD_TOO_LARGE', arg: largest } : undefined;
+}
+
+/**
  * Send one ClientHello to `host:port` and collect the flight: until the server
  * falls quiet for `idleMs`, sends an alert, or `timeoutMs` passes. Never
  * throws; a network failure comes back as `error`.

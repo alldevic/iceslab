@@ -70,7 +70,11 @@ export function dialAsSharedUser(
     return { cred: { ...cred, obfsPassword: f.obfsPassword, tls: f.tls } };
   }
   if (cred.protocol === 'tuic' && f.protocol === 'tuic') {
-    return { cred: { ...cred, tls: f.tls } };
+    // The name travels with the pair it is in the certificate of (24.6).
+    const dial: typeof cred = { ...cred, tls: f.tls };
+    if (f.sni) dial.sni = f.sni;
+    else delete dial.sni;
+    return { cred: dial };
   }
   if (cred.protocol === 'shadowsocks' && f.protocol === 'shadowsocks') {
     return { cred, serverPsk: f.psk };

@@ -152,6 +152,14 @@ interface TuicLinkCred {
   congestion: LinkCongestion;
   /** See Hy2LinkCred.tls. */
   tls: LinkTls;
+  /**
+   * 24.6: the name a NEW tuic leg sends as SNI (the certificate carries it as
+   * SAN), with ALPN `h3`. Absent on every leg stored before: those render
+   * byte for byte as they always did, `link.iceslab.local` and no ALPN, and a
+   * save never adds it (23.1: a save does not change a live link). Only a leg
+   * minted now, or recreated (cell or port changed), has it.
+   */
+  sni?: string;
 }
 
 /**
@@ -275,6 +283,7 @@ export async function newLinkCred(
   cell: LinkProtocol,
   port: number,
   congestion: LinkCongestion = DEFAULT_LINK_CONGESTION,
+  camouflage?: LinkCamouflage | null,
 ): Promise<LinkCred> {
   switch (cell) {
     case 'shadowsocks':
@@ -296,15 +305,22 @@ export async function newLinkCred(
         obfsPassword: randomBytes(16).toString('base64url'),
         tls: await generateLinkTls(),
       };
-    case 'tuic':
+    case 'tuic': {
+      // 24.6: hy2 hides its SNI behind Salamander, tuic shows it, and a fixed
+      // `link.iceslab.local` with no ALPN is a fingerprint. The name is the
+      // cascade's camouflage target: the same one its REALITY legs wear, so the
+      // legs of one cascade do not disagree about who they pretend to talk to.
+      const sni = linkCamouflage(camouflage).serverName;
       return {
         protocol: 'tuic',
         port,
         uuid: randomUUID(),
         password: randomBytes(24).toString('base64url'),
         congestion,
-        tls: await generateLinkTls(),
+        tls: await generateLinkTls(sni),
+        sni,
       };
+    }
     case 'vless':
       return { protocol: 'vless', port, uuid: randomUUID(), reality: newLinkReality() };
     default: {
@@ -616,7 +632,7 @@ export async function generateTopologyLinks(
   for (const p of plan) {
     const port = LINK_PORT_BASE + p.step;
     const kept = keptFor(p);
-    let cred = kept ?? (await newLinkCred(p.protocol, port, p.congestion));
+    let cred = kept ?? (await newLinkCred(p.protocol, port, p.congestion, camouflage));
     if (cred.protocol === 'vless') {
       const nodeKey = keyByNode.get(p.to)!;
       // The node's pair, this leg's short id. A leg that had no block, or one
@@ -755,7 +771,7 @@ export async function generateBackupLinks(
   }
   const links: TopologyBackupLink[] = [];
   for (const p of plan) {
-    let cred = keptFor(p) ?? (await newLinkCred(p.protocol, backupLinkPort(p.rank, p.step), p.congestion));
+    let cred = keptFor(p) ?? (await newLinkCred(p.protocol, backupLinkPort(p.rank, p.step), p.congestion, camouflage));
     if (cred.protocol === 'vless') {
       const shortId = cred.reality?.shortId ?? newLinkReality(camouflage).shortId;
       cred = { ...cred, reality: { ...keyByListener.get(`${p.to}|${p.rank}`)!, shortId } };
@@ -1027,6 +1043,7 @@ export function serializeLinkCred(cred: LinkCred): SerializedLinkCred {
         password: cred.password,
         congestion: cred.congestion,
         tls: { certPem: cred.tls.certPem, keyPem: cred.tls.keyPem },
+        ...(cred.sni ? { sni: cred.sni } : {}),
       };
     case 'vless':
       /**
@@ -1098,6 +1115,7 @@ export function parseLinkCred(raw: unknown): LinkCred | null {
       password: o.password,
       congestion: parseCongestion(o.congestion),
       tls,
+      ...(typeof o.sni === 'string' && o.sni !== '' ? { sni: o.sni } : {}),
     };
   }
   if (typeof o.uuid !== 'string') return null;

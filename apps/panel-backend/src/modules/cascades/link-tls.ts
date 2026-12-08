@@ -66,8 +66,8 @@ export interface LinkTls {
   keyPem: string;
 }
 
-/** Mint the pair for one leg. */
-export async function generateLinkTls(): Promise<LinkTls> {
+/** Mint the pair for one leg. `serverName` is the SAN of a leg that names something plausible (24.6, tuic). */
+export async function generateLinkTls(serverName: string = LINK_TLS_SERVER_NAME): Promise<LinkTls> {
   const keys = (await webcrypto.subtle.generateKey(ALGORITHM, true, ['sign', 'verify'])) as {
     publicKey: Key;
     privateKey: Key;
@@ -75,8 +75,8 @@ export async function generateLinkTls(): Promise<LinkTls> {
 
   const cert = await x509.X509CertificateGenerator.create({
     serialNumber: randomSerialHex(),
-    subject: `CN=${LINK_TLS_SERVER_NAME}`,
-    issuer: `CN=${LINK_TLS_SERVER_NAME}`,
+    subject: `CN=${serverName}`,
+    issuer: `CN=${serverName}`,
     notBefore: new Date(),
     notAfter: new Date(Date.now() + LINK_CERT_LIFETIME_MS),
     signingAlgorithm: ALGORITHM,
@@ -93,7 +93,7 @@ export async function generateLinkTls(): Promise<LinkTls> {
       new x509.ExtendedKeyUsageExtension([OID_SERVER_AUTH], true),
       // The name has to be in the SAN as well as the subject: a certificate
       // with a CN and no SAN is rejected by every modern stack, ours included.
-      new x509.SubjectAlternativeNameExtension([{ type: 'dns', value: LINK_TLS_SERVER_NAME }]),
+      new x509.SubjectAlternativeNameExtension([{ type: 'dns', value: serverName }]),
     ],
   });
 

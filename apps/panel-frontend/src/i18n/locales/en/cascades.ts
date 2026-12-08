@@ -274,6 +274,23 @@ export const cascades = {
     linkCamouflageHint:
       'The site a REALITY link between two nodes pretends to talk to. Empty means {{def}} for new links. Links already standing keep the target listed below; changing this field moves them all to the new one and restarts the chain on both of their ends. The panel checks that the target can carry a handshake before it saves.',
     linkTargetRow: '{{from}} → {{to}} · d{{tag}}: {{target}}',
+    camouflageRefused: 'The camouflage target {{name}} was refused: {{reason}}',
+    camouflageReason: {
+      ALERT: 'the target answered with TLS alert {{arg}} instead of a ServerHello.',
+      NO_SERVER_HELLO: 'the target sent no ServerHello.',
+      HELLO_RETRY: 'the target asked for another key share (HelloRetryRequest); REALITY needs X25519 at once.',
+      NOT_TLS13: 'the target did not negotiate TLS 1.3.',
+      KEY_SHARE_GROUP: 'the target answered with key share group {{arg}}; REALITY needs X25519.',
+      RECORD_TOO_LARGE:
+        'the target sends a handshake record of {{largest}} bytes and REALITY gives up above {{limit}}, so every handshake through it fails. Pick another target, for example {{suggestions}}.',
+      UNKNOWN: 'it cannot carry a REALITY handshake.',
+    },
+    camouflageIssue: {
+      LINK_SERVER_NAME: 'The camouflage name must be a host name such as www.apple.com.',
+      LINK_DEST_FORMAT: 'The camouflage address must look like host:port, for example www.apple.com:443.',
+      LINK_DEST_HOST: 'The camouflage address host must be a name, an IPv4 address or an IPv6 address in brackets.',
+      LINK_DEST_PORT: 'The camouflage address port must be from 1 to 65535.',
+    },
     autoProfileNeedsTwo:
       'Needs at least two directions with nodes. With one, Auto leads exactly where the row above it does.',
     lineLabel: 'Line name',

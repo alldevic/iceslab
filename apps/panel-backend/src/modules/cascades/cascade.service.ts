@@ -99,7 +99,7 @@ import type {
 import { MAX_DIRECTION_TAG } from './cascade.schemas.js';
 import { destFlight } from '../test-connect/test-connect.service.js';
 import { REALITY_RECORD_LIMIT, REALITY_TARGET_SUGGESTIONS } from '@iceslab/shared';
-import { realityFlightRefusal } from '../test-connect/reality-dest-flight.js';
+import { realityFlightRefusal, realityFlightRefusalCode } from '../test-connect/reality-dest-flight.js';
 import { mapCascade, type CascadeDto, type CascadeLineRename, type CascadeSaveResult } from './cascade.mapper.js';
 import {
   CHAIN_PROBE_INTERVAL,
@@ -203,6 +203,9 @@ export class CascadeLinkCamouflageRefusedError extends Error {
     public reason: string,
     /** The largest handshake record seen, when the flight was read. */
     public largest: number | null,
+    /** 24.6: the reason as a code the screen translates (`arg`: alert number, key share group). */
+    public reasonCode: string = 'UNKNOWN',
+    public reasonArg: string | number | null = null,
   ) {
     super(`The camouflage target ${serverName} was refused: ${reason}`);
     this.name = 'CascadeLinkCamouflageRefusedError';
@@ -2836,14 +2839,16 @@ function renamedLines(before: Map<number, string>, after: Map<number, string>): 
 async function assertLinkCamouflageFits(c: LinkCamouflage): Promise<void> {
   const { serverName, dest } = linkCamouflage(c);
   const at = dest.lastIndexOf(':');
-  const host = at > 0 ? dest.slice(0, at) : dest;
+  const rawHost = at > 0 ? dest.slice(0, at) : dest;
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
   const port = at > 0 ? Number(dest.slice(at + 1)) || 443 : 443;
   const m = await destFlight(host, port, serverName);
   if (!m?.flight) return;
   const refusal = realityFlightRefusal(m.flight);
   if (!refusal) return;
   const sizes = [m.flight.helloLength ?? 0, ...m.flight.records.map((r) => r.length)];
-  throw new CascadeLinkCamouflageRefusedError(serverName, refusal, Math.max(...sizes));
+  const why = realityFlightRefusalCode(m.flight);
+  throw new CascadeLinkCamouflageRefusedError(serverName, refusal, Math.max(...sizes), why?.code, why?.arg ?? null);
 }
 
 /** The setting as the column stores it: the optional `dest` only when given. */

@@ -16,6 +16,7 @@ import {
   listCascades,
   nodeInOtherCascadeRefusal,
   nodeInOtherCascadeWords,
+  linkCamouflageRefusal,
   updateCascadeV4,
   refusedChainRestart,
   type ChainRestartRefusal,
@@ -546,6 +547,11 @@ export function CascadeEditPage() {
       const taken = nodeInOtherCascadeRefusal(err);
       if (taken) {
         setSaveRefusal(nodeInOtherCascadeWords(taken, t));
+        return;
+      }
+      const camouflage = linkCamouflageRefusal(err, t);
+      if (camouflage) {
+        setSaveRefusal(camouflage);
         return;
       }
       const shape = cascadeShapeError(err);

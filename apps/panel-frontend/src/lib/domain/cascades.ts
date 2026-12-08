@@ -413,6 +413,77 @@ export function cascadeShapeError(err: unknown): string | null {
 }
 
 /**
+ * 24.6: the camouflage target the server refused, in the panel's words (ru/en)
+ * and not the API's English sentence. Two shapes:
+ *   409 LINK_CAMOUFLAGE_REFUSED { serverName, reasonCode, reasonArg, largest,
+ *       limit, suggestions }: the target cannot carry a REALITY handshake;
+ *   400 VALIDATION_ERROR with an issue at `linkCamouflage.*` whose message is
+ *       one of the LINK_* codes (the name or the `host:port` has a bad shape).
+ * Input checked first; null is "not this refusal" and the caller goes on.
+ */
+// Literal keys on purpose: the screens' key scan reads `t('...')` calls.
+function camouflageIssueWords(code: string, t: (key: string) => string): string | null {
+  switch (code) {
+    case 'LINK_DEST_FORMAT':
+      return t('cascadeEdit.camouflageIssue.LINK_DEST_FORMAT');
+    case 'LINK_DEST_HOST':
+      return t('cascadeEdit.camouflageIssue.LINK_DEST_HOST');
+    case 'LINK_DEST_PORT':
+      return t('cascadeEdit.camouflageIssue.LINK_DEST_PORT');
+    case 'LINK_SERVER_NAME':
+      return t('cascadeEdit.camouflageIssue.LINK_SERVER_NAME');
+    default:
+      return null;
+  }
+}
+
+function camouflageReasonWords(code: unknown, t: (key: string, opts?: Record<string, string>) => string, o: Record<string, string>): string {
+  switch (code) {
+    case 'ALERT':
+      return t('cascadeEdit.camouflageReason.ALERT', o);
+    case 'NO_SERVER_HELLO':
+      return t('cascadeEdit.camouflageReason.NO_SERVER_HELLO', o);
+    case 'HELLO_RETRY':
+      return t('cascadeEdit.camouflageReason.HELLO_RETRY', o);
+    case 'NOT_TLS13':
+      return t('cascadeEdit.camouflageReason.NOT_TLS13', o);
+    case 'KEY_SHARE_GROUP':
+      return t('cascadeEdit.camouflageReason.KEY_SHARE_GROUP', o);
+    case 'RECORD_TOO_LARGE':
+      return t('cascadeEdit.camouflageReason.RECORD_TOO_LARGE', o);
+    default:
+      return t('cascadeEdit.camouflageReason.UNKNOWN', o);
+  }
+}
+
+export function linkCamouflageRefusal(err: unknown, t: (key: string, opts?: Record<string, string>) => string): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const res = (err as { response?: unknown }).response;
+  if (!res || typeof res !== 'object') return null;
+  const { status, data } = res as { status?: unknown; data?: unknown };
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  if (status === 409 && d.error === 'LINK_CAMOUFLAGE_REFUSED') {
+    const num = (v: unknown) => (typeof v === 'number' ? String(v) : '?');
+    const reason = camouflageReasonWords(d.reasonCode, t, {
+      arg: typeof d.reasonArg === 'string' || typeof d.reasonArg === 'number' ? String(d.reasonArg) : '',
+      largest: num(d.largest),
+      limit: num(d.limit),
+      suggestions: Array.isArray(d.suggestions) ? d.suggestions.filter((s) => typeof s === 'string').join(', ') : '',
+    });
+    return t('cascadeEdit.camouflageRefused', { name: typeof d.serverName === 'string' ? d.serverName : '', reason });
+  }
+  if (status === 400 && d.error === 'VALIDATION_ERROR' && Array.isArray(d.issues)) {
+    for (const i of d.issues as { path?: unknown; message?: unknown }[]) {
+      if (!i || !Array.isArray(i.path) || i.path[0] !== 'linkCamouflage') continue;
+      const words = typeof i.message === 'string' ? camouflageIssueWords(i.message, t) : null;
+      if (words) return words;
+    }
+  }
+  return null;
+}
+
+/**
  * The server's refusal to switch a cascade on, in its own words (A-126).
  *
  * Since 1bf18ca switching a cascade on runs the topology gates on the stored

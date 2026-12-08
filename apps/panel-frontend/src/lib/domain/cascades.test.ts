@@ -3,6 +3,7 @@ import {
   cascadeDeleteRefusal,
   cascadeShapeError,
   cascadeToggleRefusal,
+  linkCamouflageRefusal,
   nodeInOtherCascadeRefusal,
   nodeInOtherCascadeWords,
 } from '@/lib/domain/cascades';
@@ -109,6 +110,48 @@ describe('nodeInOtherCascadeRefusal (A-101)', () => {
   it('мусор, чужой код, не 409 или без имён: null', () => {
     for (const e of [null, 'x', new Error('net'), { response: null }, res(409, null), res(409, { ...body, error: 'CONFLICT' }), res(400, body), res(409, { ...body, nodeName: '' }), res(409, { ...body, cascadeName: 7 })]) {
       expect(nodeInOtherCascadeRefusal(e)).toBeNull();
+    }
+  });
+});
+describe('linkCamouflageRefusal (24.6)', () => {
+  const t = (k: string, o?: Record<string, string>) => `${k} ${JSON.stringify(o ?? {})}`;
+
+  it('409: the reason, the size, the limit and the suggestions reach the words', () => {
+    const w = linkCamouflageRefusal(
+      res(409, {
+        error: 'LINK_CAMOUFLAGE_REFUSED',
+        serverName: 'big.example.com',
+        reasonCode: 'RECORD_TOO_LARGE',
+        reasonArg: 9000,
+        largest: 9000,
+        limit: 8192,
+        suggestions: ['www.apple.com', 'www.samsung.com'],
+      }),
+      t,
+    )!;
+    expect(w).toContain('cascadeEdit.camouflageRefused');
+    expect(w).toContain('big.example.com');
+    expect(w).toContain('cascadeEdit.camouflageReason.RECORD_TOO_LARGE');
+    expect(w).toContain('9000');
+    expect(w).toContain('8192');
+    expect(w).toContain('www.apple.com, www.samsung.com');
+  });
+
+  it('an unknown reason code still reads as a refusal', () => {
+    expect(linkCamouflageRefusal(res(409, { error: 'LINK_CAMOUFLAGE_REFUSED', reasonCode: 'X' }), t)).toContain('camouflageReason.UNKNOWN');
+  });
+
+  it('400: a LINK_* issue at linkCamouflage is translated, others are not read', () => {
+    const issue = (path: string[], message: string) => res(400, { error: 'VALIDATION_ERROR', issues: [{ path, message }] });
+    expect(linkCamouflageRefusal(issue(['linkCamouflage', 'dest'], 'LINK_DEST_PORT'), t)).toContain('camouflageIssue.LINK_DEST_PORT');
+    expect(linkCamouflageRefusal(issue(['linkCamouflage', 'serverName'], 'LINK_SERVER_NAME'), t)).toContain('LINK_SERVER_NAME');
+    expect(linkCamouflageRefusal(issue(['name'], 'LINK_DEST_PORT'), t)).toBeNull();
+    expect(linkCamouflageRefusal(issue(['linkCamouflage', 'dest'], 'Invalid input'), t)).toBeNull();
+  });
+
+  it('input first: garbage and other statuses are null', () => {
+    for (const e of [null, 'x', new Error('net'), { response: null }, res(500, { error: 'LINK_CAMOUFLAGE_REFUSED' }), res(409, { error: 'CONFLICT' })]) {
+      expect(linkCamouflageRefusal(e, t)).toBeNull();
     }
   });
 });
