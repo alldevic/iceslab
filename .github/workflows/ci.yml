@@ -1066,6 +1066,7 @@ jobs:
           build-args: |
             NODE_VERSION=${{ steps.node.outputs.version }}-alpine
             AGENT_VERSION=${{ steps.agent.outputs.version }}
+            ICESLAB_COMMIT=${{ github.sha }}
           # Cache via GHA cache (free, ephemeral), speeds up incremental
           # builds dramatically without needing a paid registry tier.
           cache-from: type=gha,scope=${{ matrix.image.name }}

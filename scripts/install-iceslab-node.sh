@@ -195,11 +195,21 @@
 #     # and restarts the agent, nothing else: /etc/iceslab-node (env, mTLS keys,
 #     # the stored push, firewall-rules), the unit, the firewall and the cores
 #     # stay as they are, and it needs no payload or bootstrap token. The
-#     # cascade chain (its own sing-box process, in a systemd scope of its own)
-#     # keeps running through the agent's restart and is adopted by the new
-#     # agent, so connections riding the cascade are not cut. Cores are not
+#     # agent's restart DOES cut the clients' connections to the node's own
+#     # cores (xray, hysteria, ...: they are the agent's children and restart
+#     # with it) for 2-4 s. Only the cascade chain (its own sing-box process, in
+#     # a systemd scope of its own) keeps running through the restart and is
+#     # adopted by the new agent. Cores are not
 #     # touched unless named: --upgrade --engines singbox,xray runs those cores'
 #     # bootstraps (the panel's own core versions are the node page's business).
+#     # The previous binary is kept as /usr/local/bin/iceslab-node.prev. The
+#     # upgrade counts as done when, for ~30 s after the restart, the unit stays
+#     # active, its NRestarts does not grow and the agent's port answers; if it
+#     # does not, the previous binary is put back and the agent restarted, and
+#     # the installer exits non-zero. To go back by hand: systemctl stop
+#     # iceslab-node; systemctl stop 'iceslab-chain-*.scope'; cp -p
+#     # /usr/local/bin/iceslab-node.prev /usr/local/bin/iceslab-node;
+#     # systemctl start iceslab-node.
 #     # Stopping the agent on its own (systemctl stop iceslab-node) leaves the
 #     # chain running too; --reset and --uninstall stop it.
 #     # One exception, once: an agent older than this feature keeps its chain in
@@ -671,7 +681,8 @@ do_uninstall() {
   systemctl daemon-reload || true
 
   log "Removing binary"
-  rm -f /usr/local/bin/iceslab-node
+  rm -f /usr/local/bin/iceslab-node /usr/local/bin/iceslab-node.prev /usr/local/bin/iceslab-node.new
+  rm -f /usr/local/bin/iceslab-node.prev.tmp /usr/local/bin/iceslab-node.rb "${CHAIN_LOGROTATE:-/etc/logrotate.d/iceslab-node-chain}"
 
   log "Removing env directory (/etc/iceslab-node)"
   rm -rf /etc/iceslab-node
@@ -809,6 +820,103 @@ stop_chain() {
   pkill -KILL -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || true
 }
 
+AGENT_BIN=/usr/local/bin/iceslab-node
+NODE_ENV_FILE=/etc/iceslab-node/env
+
+# node_env_value KEY: the value the agent's env file gives KEY, "" when absent.
+node_env_value() {
+  sed -n "s/^$1=//p" "$NODE_ENV_FILE" 2>/dev/null | tail -n1 || true
+}
+
+# agent_answers: the agent's own port, read from its env file, answers. The API
+# is mTLS with a pinned panel client certificate, which the installer does not
+# hold: a bare request is refused AFTER the TLS handshake (curl 35/56/58/60/83),
+# and that refusal is what a live agent gives. A dead port (7), a timeout (28) or
+# no listener is not an answer.
+agent_answers() {
+  local host port rc=0
+  port=$(node_env_value NODE_PORT)
+  host=$(node_env_value NODE_HOST)
+  case "$host" in
+    ""|0.0.0.0|::|"[::]") host=127.0.0.1 ;;
+    *:*) [[ "$host" == \[* ]] || host="[$host]" ;;
+  esac
+  curl -ksS --max-time 3 -o /dev/null "https://${host}:${port:-1337}/healthz" >/dev/null 2>&1 || rc=$?
+  case $rc in 0|35|56|58|60|83) return 0 ;; esac
+  return 1
+}
+
+agent_nrestarts() { systemctl show -p NRestarts --value iceslab-node 2>/dev/null || true; }
+
+# verify_agent_upgrade: the restarted agent is trusted only after UPGRADE_VERIFY_SEC
+# (30) seconds in which the unit stays active, NRestarts does not move (an agent
+# that starts, answers once and dies a few seconds later is restarted by
+# systemd: Restart=always) and the port answers, from its first answer to the
+# last second. Sets UPGRADE_VERIFY_WHY on failure.
+verify_agent_upgrade() {
+  local window="${UPGRADE_VERIFY_SEC:-30}" n0 n i answered=0
+  UPGRADE_VERIFY_WHY=""
+  n0=$(agent_nrestarts)
+  for ((i = 1; i <= window; i++)); do
+    sleep 1
+    if ! systemctl is-active --quiet iceslab-node 2>/dev/null || systemctl is-failed --quiet iceslab-node 2>/dev/null; then
+      UPGRADE_VERIFY_WHY="the unit is not active ${i}s after the restart"
+      return 1
+    fi
+    n=$(agent_nrestarts)
+    if [[ "$n" != "$n0" ]]; then
+      UPGRADE_VERIFY_WHY="the agent was restarted by systemd (NRestarts ${n0:-?} -> ${n:-?}) ${i}s after the restart"
+      return 1
+    fi
+    if agent_answers; then
+      answered=1
+    elif [[ $answered -eq 1 ]]; then
+      UPGRADE_VERIFY_WHY="the agent stopped answering on its port ${i}s after the restart"
+      return 1
+    fi
+  done
+  if [[ $answered -ne 1 ]]; then
+    UPGRADE_VERIFY_WHY="the agent never answered on its port in ${window}s"
+    return 1
+  fi
+  return 0
+}
+
+# rollback_agent_upgrade: the previous binary back (a copy: .prev stays for the
+# next manual rollback) and the agent restarted. 1 when there is none to put back.
+rollback_agent_upgrade() {
+  [[ -f "$AGENT_BIN.prev" ]] || return 1
+  systemctl stop iceslab-node >/dev/null 2>&1 || true
+  cp -p "$AGENT_BIN.prev" "$AGENT_BIN.rb" && mv -f "$AGENT_BIN.rb" "$AGENT_BIN" || return 1
+  systemctl restart iceslab-node.service >/dev/null 2>&1 || true
+  sleep "${UPGRADE_ROLLBACK_WAIT_SEC:-3}"
+  systemctl is-active --quiet iceslab-node 2>/dev/null
+}
+
+# install_chain_logrotate: the cascade chain's sing-box writes
+# /etc/iceslab-node/chain/chain.log; the agent trims it only while it runs, and a
+# stopped or crashing agent left it growing without bound (~1.2 GB a day in a
+# failure). copytruncate: sing-box keeps its descriptor. Written on an upgrade
+# too: an existing node gets it without a reinstall. chain.log is 0600 and holds
+# the domains of the connections the chain carried: keep it out of backups of
+# /etc/iceslab-node.
+CHAIN_LOGROTATE=/etc/logrotate.d/iceslab-node-chain
+install_chain_logrotate() {
+  [[ -d "$(dirname "$CHAIN_LOGROTATE")" ]] || return 0
+  cat >"$CHAIN_LOGROTATE" <<'EOF'
+/etc/iceslab-node/chain/chain.log {
+    daily
+    maxsize 50M
+    rotate 2
+    copytruncate
+    missingok
+    notifempty
+    compress
+    delaycompress
+}
+EOF
+}
+
 # upgrade_tail (--upgrade): the agent binary is already replaced. Optionally the
 # cores named by --engines, then restart the agent and only the agent.
 upgrade_tail() {
@@ -824,19 +932,22 @@ upgrade_tail() {
     export HYSTERIA_PORT_RANGE="$HY_PORT_RANGE"
     install_engines "$ICESLAB_NODE_DIR/apps/node/scripts"
   fi
-  log "Restarting iceslab-node (the agent only)"
+  log "Restarting iceslab-node (the agent only; the clients of the node's own cores reconnect within 2-4 s)"
   systemctl restart iceslab-node.service
-  for i in $(seq 1 30); do
-    if systemctl is-active --quiet iceslab-node 2>/dev/null && ! systemctl is-failed --quiet iceslab-node 2>/dev/null; then
-      ready=true
-      break
-    fi
-    sleep 1
-  done
-  if $ready; then
-    ok "iceslab-node ${AGENT_VERSION} active in ${i}s"
+  log "Watching the agent for ${UPGRADE_VERIFY_SEC:-30}s (active, no restarts, port answering)"
+  if verify_agent_upgrade; then
+    ready=true
+    ok "iceslab-node ${AGENT_VERSION} stayed active and answered for ${UPGRADE_VERIFY_SEC:-30}s, no restarts"
   else
-    warn "iceslab-node did NOT reach active state. Check: journalctl -u iceslab-node -f"
+    warn "iceslab-node ${AGENT_VERSION} failed the upgrade check: ${UPGRADE_VERIFY_WHY}"
+    warn "Check: journalctl -u iceslab-node -e -o short-iso"
+    if rollback_agent_upgrade; then
+      fail "UPGRADE FAILED and rolled back: ${AGENT_BIN}.prev is the agent again and it is active. Reason: ${UPGRADE_VERIFY_WHY}"
+    elif [[ -f "$AGENT_BIN.prev" ]]; then
+      fail "UPGRADE FAILED, the previous binary was put back (${AGENT_BIN}.prev) but the agent is not active either. Reason: ${UPGRADE_VERIFY_WHY}. Check: journalctl -u iceslab-node -e"
+    else
+      fail "UPGRADE FAILED and there is no previous binary to put back (${AGENT_BIN}.prev). Reason: ${UPGRADE_VERIFY_WHY}"
+    fi
   fi
   chain_pid=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null | head -n1 || true)
   if [[ -n "$chain_before" ]]; then
@@ -846,7 +957,8 @@ upgrade_tail() {
       warn "the cascade chain was restarted (pid ${chain_before} -> ${chain_pid:-none})"
     fi
   fi
-  printf '\n  Upgraded    agent %s; kept /etc/iceslab-node, the unit, the firewall and the cores\n' "$AGENT_VERSION"
+  printf '\n  Upgraded    agent %s; kept /etc/iceslab-node, the unit, the firewall and the cores (the cores restarted with the agent: their clients reconnected within 2-4 s)\n' "$AGENT_VERSION"
+  printf '  Previous    %s.prev (manual rollback: see UPGRADE IN PLACE in this script)\n' "$AGENT_BIN"
   printf '  Logs        journalctl -u iceslab-node -f -o short-iso\n\n'
   if [[ ${#FAILED_ENGINES[@]} -gt 0 ]]; then
     warn "not every core went on: ${FAILED_ENGINES[*]}"
@@ -1756,10 +1868,23 @@ update_checkout() {
     fail "cannot reset $dir to the fetched '$ref'"
 }
 
+# clone_checkout <dir> <repo> <ref>: a first checkout of a branch, a tag or a full
+# commit SHA. `git clone --branch` takes no SHA (the panel's install command
+# names the commit it was built from), so a SHA is fetched into an empty repo.
+clone_checkout() {
+  local dir=$1 repo=$2 ref=$3
+  if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    git init -q "$dir" && git -C "$dir" remote add origin "$repo" || fail "cannot start a checkout in $dir"
+    update_checkout "$dir" "$ref"
+  else
+    git clone --depth 1 --branch "$ref" "$repo" "$dir"
+  fi
+}
+
 step "Source checkout (${ICESLAB_NODE_REF})"
 if [[ ! -d "$ICESLAB_NODE_DIR/.git" ]]; then
   log "Cloning $ICESLAB_NODE_REPO@$ICESLAB_NODE_REF"
-  git clone --depth 1 --branch "$ICESLAB_NODE_REF" "$ICESLAB_NODE_REPO" "$ICESLAB_NODE_DIR"
+  clone_checkout "$ICESLAB_NODE_DIR" "$ICESLAB_NODE_REPO" "$ICESLAB_NODE_REF"
 else
   log "Updating existing checkout"
   # Refuse to nuke an operator-edited checkout silently. See the same
@@ -1800,11 +1925,30 @@ fi
 AGENT_OUT=/usr/local/bin/iceslab-node
 # An upgrade builds beside the running binary and renames it over: the new file
 # is complete when it appears, and a failed build leaves the working agent alone.
-if [[ $UPGRADE -eq 1 ]]; then AGENT_OUT=/usr/local/bin/iceslab-node.new; fi
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${AGENT_VERSION}" -o "$AGENT_OUT" .
+# It also builds on a node that is serving clients: one thread, lowest CPU and
+# I/O priority, so the build does not starve the cores and the cascade chain.
+BUILD_PREFIX=(env)
+if [[ $UPGRADE -eq 1 ]]; then
+  AGENT_OUT=/usr/local/bin/iceslab-node.new
+  command -v nice >/dev/null && BUILD_PREFIX=(nice -n 19 env)
+  if command -v ionice >/dev/null; then BUILD_PREFIX=(ionice -c 3 "${BUILD_PREFIX[@]}"); fi
+  BUILD_PREFIX+=(GOMAXPROCS=1)
+fi
+CGO_ENABLED=0 "${BUILD_PREFIX[@]}" go build -trimpath -ldflags="-s -w -X main.version=${AGENT_VERSION}" -o "$AGENT_OUT" .
 chmod +x "$AGENT_OUT"
-if [[ $UPGRADE -eq 1 ]]; then mv -f "$AGENT_OUT" /usr/local/bin/iceslab-node; fi
+if [[ $UPGRADE -eq 1 ]]; then
+  # The binary being replaced is kept: the check after the restart puts it back
+  # when the new agent fails, and an operator can by hand (UPGRADE IN PLACE).
+  if [[ -x /usr/local/bin/iceslab-node ]]; then
+    cp -p /usr/local/bin/iceslab-node /usr/local/bin/iceslab-node.prev.tmp &&
+      mv -f /usr/local/bin/iceslab-node.prev.tmp /usr/local/bin/iceslab-node.prev ||
+      warn "cannot keep the previous binary as /usr/local/bin/iceslab-node.prev: a failed upgrade will not roll back"
+  fi
+  mv -f "$AGENT_OUT" /usr/local/bin/iceslab-node
+fi
 ok "built /usr/local/bin/iceslab-node ${AGENT_VERSION} ($(stat -c %s /usr/local/bin/iceslab-node) bytes)"
+
+install_chain_logrotate
 
 if [[ $UPGRADE -eq 1 ]]; then
   upgrade_tail

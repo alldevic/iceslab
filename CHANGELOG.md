@@ -34,6 +34,22 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   `systemctl stop 'iceslab-chain-*.scope'`, otherwise the old agent starts a
   second chain on the busy ports. `--reset` still wipes the node and restarts
   everything.
+- **`--upgrade` checks the new agent and rolls back.** The replaced binary stays
+  as `/usr/local/bin/iceslab-node.prev`. After the restart the installer watches
+  the agent for 30 s: the unit active, `NRestarts` unchanged and the agent port
+  answering (an agent that starts, answers once and dies is restarted by systemd
+  and now fails the check). On failure it puts `.prev` back, restarts the agent
+  and exits non-zero with the reason. The agent builds under `nice`/`ionice` with
+  `GOMAXPROCS=1`. Manual rollback, `--reset` by installers older than 23.6 (does
+  not stop the chain scope), `systemctl stop iceslab-node` (no longer stops the
+  chain) and deleting a node from the panel (stop its chain first, for agents
+  older than 25.2): [docs/rollback.md](docs/rollback.md), "Rolling back a node
+  agent".
+- **`chain.log` is rotated.** The installer writes
+  `/etc/logrotate.d/iceslab-node-chain` (`copytruncate`, 50 MB, two old files; also
+  on `--upgrade`), removed by `--reset`/`--uninstall`. The file (0600) holds the
+  domains of the connections the chain carried: exclude `/etc/iceslab-node` from
+  backups.
 - **Turning on a backup link** restarts the chain once on both ends of the step
   (1.2 s on the stand). The cascade screen says so before the save and lists the
   nodes (`409 CHAIN_RESTART_REQUIRED` for a caller that asks with

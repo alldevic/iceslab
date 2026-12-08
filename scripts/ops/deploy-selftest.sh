@@ -490,6 +490,33 @@ else
     bad "a running container with no healthcheck was rejected (exit $rc)"
 fi
 
+# ───── A detached HEAD needs an explicit ref ─────
+#
+# A box held on a commit SHA (the commit a panel was moved to) must not go to the
+# trunk on the next deploy that names no ref: deploy.sh stops at step 1, before
+# any docker call, and says what to pass. With the SHA given it deploys.
+note "deploy.sh on a detached HEAD"
+(cd "$ROOT" && git_quiet checkout --detach HEAD)
+DETACHED_SHA="$(cd "$ROOT" && git rev-parse HEAD)"
+rc="$(run_deploy deploy.sh)"
+out="$(cat "${LOG}.out")"
+if [[ "$rc" != "0" && ! -s "$LOG" ]]; then
+    ok "a detached HEAD without ICESLAB_REF stops before any docker call"
+else
+    bad "a detached HEAD without ICESLAB_REF went on (exit $rc)"
+fi
+if [[ "$out" == *"$DETACHED_SHA"* && "$out" == *"ICESLAB_REF="* ]]; then
+    ok "and the message names the commit and what to pass"
+else
+    bad "the message lacks the commit or the hint: $out"
+fi
+rc="$(ICESLAB_REF="$DETACHED_SHA" run_deploy deploy.sh)"
+if [[ "$rc" == "0" && -s "$LOG" ]]; then
+    ok "ICESLAB_REF=<sha> deploys that commit"
+else
+    bad "ICESLAB_REF=<sha> did not deploy (exit $rc)"
+fi
+
 echo
 if [[ $FAIL -eq 0 ]]; then
     printf '\033[1;32m%d/%d check(s) passed\033[0m\n' "$PASS" "$((PASS + FAIL))"

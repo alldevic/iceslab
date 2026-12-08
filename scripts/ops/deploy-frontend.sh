@@ -60,7 +60,7 @@ if [[ "${ICESLAB_DEPLOY_REEXEC:-0}" == 1 ]]; then
     step 1 "sync source (done before the hand-over: ${SHA_BEFORE:-?} -> ${SHA_AFTER})"
     step_done
 else
-    step 1 "sync source (ICESLAB_REF=${ICESLAB_REF:-auto: branch or main})"
+    step 1 "sync source (ICESLAB_REF=${ICESLAB_REF:-the checked-out branch})"
     git_sync_to_ref
     if [[ "$SHA_BEFORE" == "$SHA_AFTER" ]]; then
         log_info "  ${SYNC_TARGET}: no new commits, re-deploying ${SHA_AFTER}"

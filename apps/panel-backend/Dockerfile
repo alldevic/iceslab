@@ -215,6 +215,14 @@ ENV SINGBOX_BIN=/usr/local/bin/sing-box
 
 WORKDIR /app/apps/panel-backend
 
+# The commit this image is built from (40 hex), for the install command the
+# panel prints for a node: the installer of THIS commit, not of a branch that
+# moves. Passed by deploy.sh / the installer / CI; empty (a plain `docker build`)
+# keeps the branch the command used before. Last before USER, so a new commit
+# invalidates only this layer.
+ARG ICESLAB_COMMIT=""
+ENV ICESLAB_COMMIT=${ICESLAB_COMMIT}
+
 # I5: run the long-lived backend as the unprivileged `node` user (uid 1000,
 # ships with the image). Safe without extra setup: the app writes nothing to
 # disk at runtime (logs to stdout, state in Postgres/Redis), reads only

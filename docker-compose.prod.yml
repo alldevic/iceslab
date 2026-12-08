@@ -76,6 +76,10 @@ services:
     build:
       context: .
       dockerfile: apps/panel-backend/Dockerfile
+      args:
+        # The commit the panel prints in the node install command (set by
+        # deploy.sh and the installer; empty keeps the branch link).
+        ICESLAB_COMMIT: ${ICESLAB_COMMIT:-}
     image: iceslab-backend:latest
     container_name: iceslab-prod-migrate
     logging: *default-logging
@@ -96,6 +100,10 @@ services:
     build:
       context: .
       dockerfile: apps/panel-backend/Dockerfile
+      args:
+        # The commit the panel prints in the node install command (set by
+        # deploy.sh and the installer; empty keeps the branch link).
+        ICESLAB_COMMIT: ${ICESLAB_COMMIT:-}
     image: iceslab-backend:latest
     container_name: iceslab-prod-backend
     logging: *default-logging

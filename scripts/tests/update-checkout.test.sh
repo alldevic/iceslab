@@ -20,6 +20,12 @@ check() { [[ $(git -C "$t/w" rev-parse HEAD) == "$2" ]] || fail "$1: HEAD is not
 update_checkout "$t/w" main; check branch "$c3"
 update_checkout "$t/w" v9.9.9; check tag "$c2"
 update_checkout "$t/w" "$c1"; check sha "$c1"
+# a first checkout by a full commit SHA (git clone --branch takes none)
+eval "$(awk '/^clone_checkout\(\) \{/,/^}/' "$inst")"
+clone_checkout "$t/w2" "file://$t/up" "$c1"; check_at() { [[ $(git -C "$1" rev-parse HEAD) == "$2" ]] || fail "$3: HEAD is not $2"; }
+check_at "$t/w2" "$c1" "clone by sha"
+clone_checkout "$t/w3" "file://$t/up" v9.9.9; check_at "$t/w3" "$c2" "clone by tag"
+rm -rf "$t/w4"; if (clone_checkout "$t/w4" "file://$t/up" 0123456789012345678901234567890123456789) 2>/dev/null; then fail "unknown sha accepted"; fi
 # a missing ref must stop, not leave the old checkout (fail exits the subshell)
 if (update_checkout "$t/w" no-such-ref) 2>/dev/null; then fail "missing ref accepted"; fi
 check missing "$c1"

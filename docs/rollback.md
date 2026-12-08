@@ -82,6 +82,44 @@ database and the list is there again when a newer build starts. A restore of a
 backup taken before 21.1 needs none of this: the old database has the one
 protocol it had.
 
+## Rolling back a node agent
+
+`install-iceslab-node.sh --upgrade` keeps the binary it replaces as
+`/usr/local/bin/iceslab-node.prev`. It puts it back by itself when the new agent
+fails its check (the unit stays active, `NRestarts` does not grow and the agent
+port answers for about 30 s after the restart) and exits non-zero. By hand, in
+this order:
+
+```bash
+systemctl stop iceslab-node
+systemctl stop 'iceslab-chain-*.scope'      # the cascade chain, its own scope
+cp -p /usr/local/bin/iceslab-node.prev /usr/local/bin/iceslab-node
+systemctl start iceslab-node
+```
+
+The chain is stopped before the old binary starts: an agent older than 23.6 has
+no chain scopes and would start a second chain on the busy ports (24000, 25000,
+26000) beside the running one.
+
+Things that differ from what one would expect:
+
+- `--reset` of an installer older than 23.6 wipes `/etc/iceslab-node` and does
+  **not** stop the chain scope: the chain stays as an orphan on its ports. Run
+  the `systemctl stop 'iceslab-chain-*.scope'` line first, or use the installer
+  of this release for `--reset`. `--upgrade` does not exist in installers older
+  than 23.6 (`Unknown arg`).
+- `systemctl stop iceslab-node` no longer stops the chain: the chain lives in
+  its own scope and keeps carrying the cascade. Stop it as above when it is meant
+  to stop.
+- Delete a node from the panel only after its chain is stopped, for agents older
+  than 25.2: such an agent that finds the node deleted (410) exits and leaves
+  the chain running with the old keys, and the exit keeps accepting the link.
+- `/etc/iceslab-node/chain/chain.log` (mode 0600) holds the domains of the
+  connections the chain carried, with times. Leave it out of backups of
+  `/etc/iceslab-node`. The installer writes a logrotate rule for it
+  (`/etc/logrotate.d/iceslab-node-chain`, `copytruncate`, 50 MB, two old files),
+  removed by `--reset` and `--uninstall`.
+
 ## What a rollback does not bring back
 
 Changes made in the panel after the backup (users, hosts, traffic), and what the

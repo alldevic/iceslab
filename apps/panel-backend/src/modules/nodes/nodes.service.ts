@@ -41,7 +41,7 @@ import { collectGeoUses } from '../geo-sets/geo-refs.js';
 import { nodeGeoFor, publicIntended } from '../geo-sets/geo-push.js';
 import { intendedEngines } from './node-engines.js';
 import { isUniqueViolationOn } from '../../lib/util/unique-violation.js';
-import { readCurrentVersion } from '../system/system.service.js';
+import { readCurrentCommit, readCurrentVersion } from '../system/system.service.js';
 export { CoreVersionIntentError } from './node-core-versions.js';
 export { NodeEnginesError } from './node-intended-engines.js';
 
@@ -261,6 +261,9 @@ export interface InstallCommandInput {
   panelIp: string | readonly string[] | null;
   /** ACME_DEFAULT_EMAIL, trimmed; empty when unset. */
   acmeEmail: string;
+  /** The commit the panel was built from (readCurrentCommit): the ref of the
+   *  command when the version names no tag. Absent keeps the fallback branch. */
+  panelCommit?: string | null | undefined;
   /** The panel's own version (readCurrentVersion). A release version pins
    *  the installer and the agent it installs to that tag (A-270). */
   panelVersion?: string;
@@ -345,7 +348,11 @@ export function buildInstallCommand(input: InstallCommandInput): string {
 
   flags.push(...hardeningFlags(input.hardening));
 
-  const ref = installRefOf(input.panelVersion);
+  // A release version names a tag; a build with no tag (this fork's 0.3.1+omega)
+  // names the commit the panel was built from, so a node gets the agent of the
+  // panel it belongs to and not the tip of a branch that has moved on since; with
+  // neither, the fallback branch, as before.
+  const ref = installRefOf(input.panelVersion) ?? input.panelCommit ?? null;
   const installer = `https://raw.githubusercontent.com/alldevic/iceslab/${ref ?? 'omega'}/scripts/install-iceslab-node.sh`;
   return [
     ...notes,
@@ -359,8 +366,8 @@ export function buildInstallCommand(input: InstallCommandInput): string {
  * reads it (readCurrentVersion): one place, for node create and for a
  * refreshed bootstrap alike (A-270).
  */
-export function panelInstallCommand(input: Omit<InstallCommandInput, 'panelVersion'>): string {
-  return buildInstallCommand({ ...input, panelVersion: readCurrentVersion() });
+export function panelInstallCommand(input: Omit<InstallCommandInput, 'panelVersion' | 'panelCommit'>): string {
+  return buildInstallCommand({ ...input, panelVersion: readCurrentVersion(), panelCommit: readCurrentCommit() });
 }
 
 /** Where the payload-file command expects the operator to put the file. */

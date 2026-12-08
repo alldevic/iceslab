@@ -182,23 +182,35 @@ run_sync() {
 }
 
 # The incident itself: the installer leaves a detached HEAD on a pinned tag, and
-# `git pull --ff-only` there silently does nothing. Sync must land on main.
+# `git pull --ff-only` there silently does nothing. Without ICESLAB_REF the sync
+# used to take `main` (a box held on a SHA went to the trunk on the next
+# unattended deploy); it now stops, names the commit and what to pass, and
+# touches nothing. ICESLAB_REF=main is the explicit way to the trunk.
 CLONE="${WORK}/clone"
 fresh_clone "$CLONE"
 (cd "$CLONE" && git_quiet checkout v1)
-line="$(run_sync "$CLONE" ICESLAB_REF=)"
+V1_FULL="$(cd "$CLONE" && git rev-parse HEAD)"
+err_out="$(cd "$CLONE" && env ICESLAB_REF= LIB_PREFIX=t bash -c "source ${LIB}; git_sync_to_ref" 2>&1 >/dev/null)" && rc=0 || rc=$?
+head_after="$(cd "$CLONE" && git rev-parse HEAD)"
+if [[ "$rc" -ne 0 ]]; then ok "a detached HEAD without ICESLAB_REF stops the sync"; else bad "a detached HEAD without ICESLAB_REF went on"; fi
+if [[ "$head_after" == "$V1_FULL" ]]; then ok "and the checkout is untouched"; else bad "HEAD moved to $head_after"; fi
+if [[ "$err_out" == *"$V1_FULL"* && "$err_out" == *"ICESLAB_REF="* ]]; then
+    ok "the message names the current commit and the variable to pass"
+else
+    bad "the message lacks the commit or the hint: $err_out"
+fi
+line="$(run_sync "$CLONE" ICESLAB_REF=main)"
 head_after="$(cd "$CLONE" && git rev-parse --short HEAD)"
 branch_after="$(cd "$CLONE" && git symbolic-ref --short -q HEAD || echo DETACHED)"
-if [[ "$head_after" == "$ORIGIN_HEAD" ]]; then
-    ok "a detached tag-pinned checkout is brought up to the trunk"
+if [[ "$head_after" == "$ORIGIN_HEAD" && "$branch_after" == "main" ]]; then
+    ok "ICESLAB_REF=main brings a detached checkout to the trunk, on its branch"
 else
-    bad "HEAD is $head_after, want origin's $ORIGIN_HEAD ($line)"
+    bad "HEAD is $head_after on $branch_after, want $ORIGIN_HEAD on main ($line)"
 fi
-if [[ "$branch_after" == "main" ]]; then
-    ok "and HEAD is re-attached to a branch, so it only happens once"
-else
-    bad "HEAD is still $branch_after"
-fi
+fresh_clone "$CLONE"
+(cd "$CLONE" && git_quiet checkout v1)
+run_sync "$CLONE" "ICESLAB_REF=$V1_FULL" >/dev/null
+if [[ "$(cd "$CLONE" && git rev-parse HEAD)" == "$V1_FULL" ]]; then ok "ICESLAB_REF=<full sha> holds that commit"; else bad "a full SHA did not hold"; fi
 
 # Pinning a release must actually pin it.
 fresh_clone "$CLONE"

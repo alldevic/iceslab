@@ -85,16 +85,19 @@ DC=(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE")
 STEP_TOTAL=6
 
 # ───── Step 1: sync source to ICESLAB_REF ─────
-# Honors ICESLAB_REF (branch like `main`, or pinned tag like v0.1.4); defaults
-# to the current branch. See git_sync_to_ref in _lib.sh for why this replaced a
+# Honors ICESLAB_REF (branch like `main`, a pinned tag like v0.1.4 or a commit
+# SHA); defaults to the current branch, and a detached HEAD with no ICESLAB_REF
+# stops (it used to take main). See git_sync_to_ref in _lib.sh for why this replaced a
 # bare `git pull` (the tag-pinned detached-HEAD silent-no-op trap).
 if [[ "${ICESLAB_DEPLOY_REEXEC:-0}" == 1 ]]; then
     # The previous copy of this script synced and handed over to this one.
     SHA_AFTER=$(git_short_sha)
+    ICESLAB_COMMIT="${ICESLAB_COMMIT:-$(git rev-parse HEAD 2>/dev/null || true)}"
+    export ICESLAB_COMMIT
     step 1 "sync source (done before the hand-over: ${SHA_BEFORE:-?} -> ${SHA_AFTER})"
     step_done
 else
-    step 1 "sync source (ICESLAB_REF=${ICESLAB_REF:-auto: branch or main})"
+    step 1 "sync source (ICESLAB_REF=${ICESLAB_REF:-the checked-out branch})"
     git_sync_to_ref
     if [[ "$SHA_BEFORE" == "$SHA_AFTER" ]]; then
         log_info "  ${SYNC_TARGET}: no new commits, re-deploying ${SHA_AFTER}"

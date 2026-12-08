@@ -785,6 +785,7 @@ step "Build images (first run ≈ 5-10 min)"
 # COMPOSE_PARALLEL_LIMIT=1 forces backend and frontend to build sequentially,
 # halving peak memory pressure (backend builder + frontend builder otherwise
 # both run pnpm install at the same time = 2× RAM spike).
+ICESLAB_COMMIT="$(git -C "$ICESLAB_DIR" rev-parse HEAD 2>/dev/null || true)" \
 COMPOSE_PARALLEL_LIMIT=1 DOCKER_BUILDKIT=1 \
   docker compose -f docker-compose.prod.yml --env-file "$ENV_FILE" build --progress=plain
 

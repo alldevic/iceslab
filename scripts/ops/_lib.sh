@@ -251,15 +251,17 @@ git_short_sha_or_die() {
     git rev-parse --short HEAD
 }
 
-# git_sync_to_ref: bring the checkout to ICESLAB_REF (a branch like `main`, or a
-# pinned tag like v0.1.4). When ICESLAB_REF is unset it uses the checked-out
-# branch, or falls back to `main` when HEAD is detached (the state the installer
-# leaves), so an unattended `deploy.sh` just tracks the trunk with no flags.
+# git_sync_to_ref: bring the checkout to ICESLAB_REF (a branch like `main`, a
+# pinned tag like v0.1.4, or a commit SHA). When ICESLAB_REF is unset it uses the
+# checked-out branch. When HEAD is detached (the installer pins a tag/sha, and a
+# deploy of a SHA leaves it so) it STOPS: it used to take `main` silently, and a
+# box held on a SHA (the commit a panel was moved to) went to the trunk on the
+# next unattended deploy. Say which ref: ICESLAB_REF=<branch|tag|sha>.
 # Replaces a bare `git pull --ff-only`, which silently no-ops on that tag-pinned
 # detached HEAD, so operators rebuilt stale code thinking they had updated
 # (caught live 2026-06-10, a panel stuck rebuilding v0.1.2). Fetches all branches
 # + tags (overriding the single-branch refspec a shallow install clone leaves),
-# then checks out the target explicitly. Pin a release with ICESLAB_REF=<tag>.
+# then checks out the target explicitly.
 #
 # Sets globals for the caller to log: SHA_BEFORE, SHA_AFTER, SYNC_TARGET.
 # Honors FORCE_RESET=1 to discard local edits. Exits non-zero on bad state.
@@ -267,15 +269,15 @@ git_sync_to_ref() {
     SHA_BEFORE=$(git_short_sha)
     SYNC_TARGET="${ICESLAB_REF:-}"
     if [[ -z "$SYNC_TARGET" ]]; then
-        # Prefer the checked-out branch. If HEAD is detached (the installer pins a
-        # tag/sha, so a fresh box lands here) and no ICESLAB_REF was given, default
-        # to `main` instead of stopping: an unattended deploy should just track the
-        # trunk. The checkout below re-attaches HEAD to that branch, so this only
-        # fires once per detached box. Pin a release with ICESLAB_REF=<tag> to hold.
+        # The checked-out branch. A detached HEAD names nothing to follow:
+        # stop, and say what is checked out and what to pass.
         SYNC_TARGET=$(git symbolic-ref --short -q HEAD || true)
         if [[ -z "$SYNC_TARGET" ]]; then
-            SYNC_TARGET="main"
-            log_warn "Detached HEAD and ICESLAB_REF unset; defaulting to 'main' (set ICESLAB_REF=<tag> to pin a release)."
+            log_err "HEAD is detached at $(git rev-parse HEAD 2>/dev/null || echo unknown) and ICESLAB_REF is not set: nothing says what to deploy."
+            log_err "Pass the ref explicitly: ICESLAB_REF=<branch|tag|commit SHA> ./scripts/ops/deploy.sh"
+            log_err "  to stay on this commit:  ICESLAB_REF=$(git rev-parse HEAD 2>/dev/null || echo '<sha>')"
+            log_err "  to follow the trunk:     ICESLAB_REF=main"
+            exit 1
         fi
     fi
     if [[ -n "$(git status --porcelain)" && "${FORCE_RESET:-0}" != "1" ]]; then
@@ -302,6 +304,10 @@ git_sync_to_ref() {
         git checkout --force "$SYNC_TARGET"                    # tag/sha: pinned checkout
     fi
     SHA_AFTER=$(git_short_sha)
+    # The commit the images below are built from: the compose build arg the panel
+    # reads to print an installer of exactly this commit (ICESLAB_COMMIT).
+    ICESLAB_COMMIT=$(git rev-parse HEAD 2>/dev/null || true)
+    export ICESLAB_COMMIT
 }
 
 # deploy_self_sum <script>: sha256 of a deploy script and of this library

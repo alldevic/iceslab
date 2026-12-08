@@ -36,6 +36,16 @@ export function readCurrentVersion(): string {
   return currentVersionCache;
 }
 
+/**
+ * The commit this panel was built from (ICESLAB_COMMIT, an image build arg
+ * deploy.sh / the installer / CI pass), 40 lowercase hex, or null when the image
+ * was built without it (a plain `docker build`) or the value is not a SHA.
+ */
+export function readCurrentCommit(): string | null {
+  const v = (process.env.ICESLAB_COMMIT ?? '').trim().toLowerCase();
+  return /^[0-9a-f]{40}$/.test(v) ? v : null;
+}
+
 interface LatestCache {
   latest: string | null;
   releaseUrl: string | null;
