@@ -8,4 +8,5 @@ package chain
 func procStart(int) (uint64, bool)     { return 0, false }
 func procCmdline(int) ([]string, bool) { return nil, false }
 func procExe(int) (string, bool)       { return "", false }
+func procList() []int                  { return nil }
 func signalGroup(int, bool)            {}

@@ -40,6 +40,21 @@ func procCmdline(pid int) ([]string, bool) {
 	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), true
 }
 
+// procList is every pid in /proc.
+func procList() []int {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil && n > 1 {
+			pids = append(pids, n)
+		}
+	}
+	return pids
+}
+
 // signalGroup signals the process group led by pid (the chain is started with
 // Setpgid), the process itself when it leads none.
 func signalGroup(pid int, kill bool) {

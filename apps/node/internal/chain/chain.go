@@ -135,6 +135,8 @@ type Config struct {
 	// SettleFor is how long a process must stay up, its ports listening, to
 	// count as started (default 1 s). A field for the tests.
 	SettleFor time.Duration
+	// Now is the clock of the scope-probe retry (time.Now); a field for the tests.
+	Now func() time.Time
 }
 
 type Manager struct {
@@ -152,8 +154,10 @@ type Manager struct {
 	// agent started, or one an earlier agent left and this one adopted.
 	proc engine
 
-	scopeOnce sync.Once
-	scopeOK   bool
+	scopeMu     sync.Mutex
+	scopeOK     bool
+	scopeKnown  bool
+	scopeFailAt time.Time
 	// socks is the last accepted set of listeners, which is what the reserved
 	// ports are reported from. Cleared when the chain is stopped.
 	socks []dto.ChainSocks
@@ -602,6 +606,13 @@ func (m *Manager) stop(why string) error {
 			"reason", why)
 	}
 	return nil
+}
+
+// Decommission (25.2) takes the chain down for good when the node was removed
+// from the panel: the process and its scope go, the pid file and the refusal
+// record with them (stop). The config and the log stay for the operator.
+func (m *Manager) Decommission(reason string) {
+	_ = m.stop(reason)
 }
 
 // fail records why the chain is not running and reports it. The block stays

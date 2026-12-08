@@ -201,18 +201,28 @@ func (m *Manager) liveRecord() (pidRecord, bool) {
 	if !alive || start != rec.Start {
 		return rec, false
 	}
-	argv, ok := procCmdline(rec.PID)
+	if !m.isChainProc(rec.PID) {
+		return rec, false
+	}
+	return rec, true
+}
+
+// isChainProc: the process's cmdline is exactly `<binary> run -c <config>` of
+// THIS chain. The client-core sing-box processes run on other config paths, so
+// they never match; nothing else is ever taken for the chain.
+func (m *Manager) isChainProc(pid int) bool {
+	if m.cfg.BinaryPath == "" {
+		return false
+	}
+	argv, ok := procCmdline(pid)
 	n := len(argv)
 	if !ok || n < 4 || argv[n-3] != "run" || argv[n-2] != "-c" || argv[n-1] != m.cfg.ConfigPath {
-		return rec, false
+		return false
 	}
 	// `<binary> run -c <config>`; a script the kernel started through its
 	// interpreter reads `<interp> <binary> run -c <config>`, so the binary may
 	// also be the second word.
-	if argv[0] != m.cfg.BinaryPath && !(n == 5 && argv[1] == m.cfg.BinaryPath) {
-		return rec, false
-	}
-	return rec, true
+	return argv[0] == m.cfg.BinaryPath || (n == 5 && argv[1] == m.cfg.BinaryPath)
 }
 
 // adoptCandidate looks for a chain process left by an earlier agent. It returns
@@ -327,6 +337,7 @@ func (a *adopted) Stop(context.Context) error {
 // adopt puts an adopted process under supervision: its log file tailed from the
 // end, and a respawn when it dies.
 func (m *Manager) adopt(ad *adopted) {
+	m.trimLog()
 	var from int64
 	if st, err := os.Stat(m.logPath()); err == nil {
 		from = st.Size()
@@ -387,6 +398,26 @@ func (m *Manager) reapOrphan(ad *adopted) {
 		_ = ad.Stop(context.Background())
 	}
 	_ = os.Remove(m.pidPath())
+	m.reapStray()
+}
+
+// reapStray (25.2) stops a chain process nobody recorded: the pid file is gone
+// or stale (a failed write, removed by hand, an installer --reset), yet the
+// process still holds the chain's ports and a new one would loop on "address
+// already in use". Found by cmdline, `<binary> run -c <this config>` exactly
+// (isChainProc), so no other process is touched.
+func (m *Manager) reapStray() {
+	for _, pid := range procList() {
+		if pid == os.Getpid() || !m.isChainProc(pid) {
+			continue
+		}
+		start, ok := procStart(pid)
+		if !ok {
+			continue
+		}
+		m.cfg.Logger.Warn("chain: stopping a chain process with no pid file, it holds the ports", "pid", pid)
+		_ = newAdopted(pidRecord{PID: pid, Start: start}, m.cfg.AdoptPoll).Stop(context.Background())
+	}
 }
 
 // reapLeftover is reapOrphan for the callers that have no candidate in hand:
@@ -423,6 +454,7 @@ func (m *Manager) newProc() *subprocess.Subprocess {
 		RestartBackoff: subprocess.DefaultRestartBackoff,
 	}
 	if m.cfg.Survive {
+		m.trimLog()
 		cfg.Detached = true
 		cfg.LogFile = m.logPath()
 		cfg.Launcher = m.launcher
@@ -437,8 +469,26 @@ func (m *Manager) launcher() []string {
 	if m.cfg.Launcher != nil {
 		return m.cfg.Launcher()
 	}
-	m.scopeOnce.Do(func() { m.scopeOK = probeScope(m.cfg) })
-	if !m.scopeOK {
+	// 25.2: a transient failure of the probe is not remembered, the next spawn
+	// asks again; only an answer that cannot change (no systemd) is kept.
+	m.scopeMu.Lock()
+	if !m.scopeKnown {
+		now := time.Now
+		if m.cfg.Now != nil {
+			now = m.cfg.Now
+		}
+		// A failed probe may cost 15 s: not repeated within scopeRetry, or every
+		// respawn and the rollback window would pay it.
+		if m.scopeFailAt.IsZero() || now().Sub(m.scopeFailAt) >= scopeRetry {
+			m.scopeOK, m.scopeKnown = probeScope(m.cfg)
+			if !m.scopeKnown {
+				m.scopeFailAt = now()
+			}
+		}
+	}
+	ok := m.scopeOK
+	m.scopeMu.Unlock()
+	if !ok {
 		return nil
 	}
 	return []string{"systemd-run", "--scope", "--quiet", "--collect",
@@ -450,16 +500,19 @@ func (m *Manager) launcher() []string {
 // machine is booted by systemd and the agent's sandbox lets it reach the manager.
 // A chain started under a scope that cannot start would never come up, which is
 // worse than a chain that dies with the agent, so the question is asked first.
-func probeScope(cfg Config) bool {
+//
+// known says the answer is final: ok, or no systemd here. A failed run of the
+// probe is not final (a busy manager, a timeout), it is asked again.
+func probeScope(cfg Config) (ok, known bool) {
 	if _, err := exec.LookPath("systemd-run"); err != nil {
-		return false
+		return false, true
 	}
 	if st, err := os.Stat("/run/systemd/system"); err != nil || !st.IsDir() {
-		return false
+		return false, true
 	}
 	truePath, err := exec.LookPath("true")
 	if err != nil {
-		return false
+		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -468,7 +521,55 @@ func probeScope(cfg Config) bool {
 	if err != nil {
 		cfg.Logger.Warn("chain: systemd-run --scope is not usable here, the chain will NOT survive an agent restart",
 			"err", err, "out", strings.TrimSpace(string(out)))
-		return false
+		return false, false
 	}
-	return true
+	return true, true
+}
+
+// scopeRetry is the least time between two probes after a transient failure.
+const scopeRetry = 5 * time.Minute
+
+// LogMaxBytes is the size past which the agent cuts chain.log when it starts or
+// adopts the chain; LogKeepBytes is the tail it keeps. Above logrotate's 50M
+// (copytruncate, installed by 25.6), so the agent only acts where logrotate did
+// not: a log that grew while the agent was down or crash-looping.
+const (
+	LogMaxBytes  int64 = 64 << 20
+	LogKeepBytes int64 = 8 << 20
+)
+
+// trimLog cuts chain.log to its last LogKeepBytes when it is over LogMaxBytes.
+// The live process may hold the file O_APPEND, so it is truncated in place and
+// the tail written back, never replaced.
+func (m *Manager) trimLog() {
+	if err := trimFile(m.logPath(), LogMaxBytes, LogKeepBytes); err != nil {
+		m.cfg.Logger.Warn("chain: cannot trim the log", "path", m.logPath(), "err", err)
+	}
+}
+
+func trimFile(path string, max, keep int64) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() <= max {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	tail := make([]byte, keep)
+	n, err := f.ReadAt(tail, st.Size()-keep)
+	f.Close()
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		return err
+	}
+	w, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+	_, err = w.Write(tail[:n])
+	return err
 }

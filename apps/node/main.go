@@ -216,6 +216,11 @@ func main() {
 	stopAdapters(adapters, logger)
 
 	if selfDestruct {
+		// 25.2: the chain lives in a scope of its own and outlives the agent, so
+		// the node being gone from the panel must take it down too: its exit
+		// would keep accepting the link on the old keys. The pid file and the
+		// refusal record go with it; config and log stay for the operator.
+		chainMgr.Decommission("the node was removed from the panel")
 		logger.Warn("self-destruct complete, exiting with code 42 (systemd will not restart)")
 		os.Exit(42)
 	}
