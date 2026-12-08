@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -438,5 +439,58 @@ func TestASoundConfigDoesNotWaitOutTheWindow(t *testing.T) {
 	}
 	if d := time.Since(t0); d > 3*time.Second { // default window 45 s
 		t.Fatalf("a sound config waited %s", d)
+	}
+}
+
+// A rollback puts the previous file back byte for byte, also when the agent
+// adopted the chain from the store's respelling of it: the operator compares
+// the file's sha before and after.
+func TestARollbackAfterAdoptionPutsBackTheFileBytesNotTheStoresSpelling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("adoption reads /proc")
+	}
+	// Not exec'd: an adopted process is recognised by its argv.
+	bin := fakeEngine(t, `if grep -q BAD "$3"; then echo "FATAL start service: listen tcp 127.0.0.1:1: bind: address already in use" >&2; exit 1; fi; sleep 60`)
+	cfg := filepath.Join(t.TempDir(), "chain", "config.json")
+	mk := func(lifetime context.Context) *Manager {
+		m := New(Config{
+			BinaryPath: bin, ConfigPath: cfg, Logger: quiet(), Lifetime: lifetime,
+			Survive: true, Launcher: func() []string { return nil },
+			AdoptPoll: 20 * time.Millisecond, AdoptBackoff: 50 * time.Millisecond,
+			Listening: func(int) bool { return true }, SettleFor: 100 * time.Millisecond,
+		})
+		t.Cleanup(func() { _ = m.stop("test over") })
+		return m
+	}
+	stored := storedSpelling(t, htmlConfig)
+	life1, stopAgent1 := context.WithCancel(context.Background())
+	m1 := mk(life1)
+	if err := m1.Apply(context.Background(), block(htmlConfig)); err != nil {
+		t.Fatal(err)
+	}
+	original, _ := os.ReadFile(cfg)
+	if string(original) != htmlConfig {
+		t.Fatalf("fixture: %s", original)
+	}
+	stopAgent1()
+
+	m2 := mk(context.Background())
+	if err := m2.Apply(context.Background(), block(stored)); err != nil {
+		t.Fatal(err)
+	}
+	if !m2.isAdopted() {
+		t.Fatal("the chain was not adopted")
+	}
+	if got, _ := os.ReadFile(cfg); string(got) != string(original) {
+		t.Fatalf("adoption rewrote the file: %s", got)
+	}
+	bad := block(strings.Replace(htmlConfig, `"warn"`, `"warn","x":"BAD"`, 1))
+	bad.RollbackSec = 5
+	err := m2.Apply(context.Background(), bad)
+	if err == nil || !strings.Contains(err.Error(), "previous one is back") {
+		t.Fatalf("not rolled back: %v", err)
+	}
+	if got, _ := os.ReadFile(cfg); string(got) != string(original) {
+		t.Fatalf("the file after the rollback differs:\n got %s\nwant %s", got, original)
 	}
 }

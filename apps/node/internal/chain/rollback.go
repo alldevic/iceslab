@@ -203,7 +203,7 @@ func (m *Manager) forgetRollback() {
 
 // settle holds the process Apply just started to coming up, and rolls back to
 // prev when it does not. Nil: it is up (or there is nothing to verify with).
-func (m *Manager) settle(ctx context.Context, proc engine, block, prev *dto.NodeChain) error {
+func (m *Manager) settle(ctx context.Context, proc engine, block, prev *dto.NodeChain, prevFile []byte) error {
 	if m.cfg.Listening == nil {
 		m.forgetRollbackFor(block)
 		return nil
@@ -227,7 +227,7 @@ func (m *Manager) settle(ctx context.Context, proc engine, block, prev *dto.Node
 		m.forgetRollbackFor(block)
 		return nil
 	}
-	return m.rollback(ctx, proc, block, prev, reason)
+	return m.rollback(ctx, proc, block, prev, prevFile, reason)
 }
 
 func (m *Manager) currentProc() engine {
@@ -308,14 +308,21 @@ func (m *Manager) listening(block *dto.NodeChain) bool {
 }
 
 // rollback puts prev back in force after block did not come up.
-func (m *Manager) rollback(ctx context.Context, failed engine, block, prev *dto.NodeChain, reason string) error {
+func (m *Manager) rollback(ctx context.Context, failed engine, block, prev *dto.NodeChain, prevFile []byte, reason string) error {
 	reason = stripANSI(reason)
 	m.cfg.Logger.Error("the new chain config did not come up, returning to the previous one", "reason", reason)
 	_ = failed.Stop(context.Background())
 	m.reapLeftover()
 
 	why := fmt.Errorf("the new chain config did not come up (%s); the previous one is back", reason)
-	if err := writeConfig(m.cfg.ConfigPath, prev.Config); err != nil {
+	// The bytes that were on disk, not prev.Config: after an agent restart that
+	// is the store's re-indented spelling, and the operator's before/after sha
+	// of the file must match.
+	back := prevFile
+	if len(back) == 0 {
+		back = prev.Config
+	}
+	if err := writeConfig(m.cfg.ConfigPath, back); err != nil {
 		m.mu.Lock()
 		m.proc = nil
 		m.mu.Unlock()

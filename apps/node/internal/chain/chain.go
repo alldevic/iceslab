@@ -445,7 +445,12 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	if fresh {
 		leftover, adoptIt = m.adoptCandidate(block.Config)
 	}
+	// The file the running process was started on, byte for byte: a rollback
+	// puts exactly these back (accepted.Config may be the store's respelling of
+	// them, same meaning, other sha). Nil when there was none to read.
+	var onDisk []byte
 	if !adoptIt {
+		onDisk, _ = os.ReadFile(m.cfg.ConfigPath)
 		if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
 			return m.fail(err)
 		}
@@ -509,7 +514,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	m.mu.Unlock()
 	// 24.1: a config that does not come up is not left to crash-loop: the
 	// previous accepted one is put back.
-	if err := m.settle(ctx, proc, block, prev); err != nil {
+	if err := m.settle(ctx, proc, block, prev, onDisk); err != nil {
 		return err
 	}
 	m.readVersion(ctx)
