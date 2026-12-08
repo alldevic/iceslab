@@ -463,8 +463,13 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	var onDisk []byte
 	if !adoptIt {
 		onDisk, _ = os.ReadFile(m.cfg.ConfigPath)
-		if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
-			return m.fail(err)
+		// The same config by meaning (canonSHA) already there, only spelled
+		// otherwise (the store's re-indented copy of a restored block): the
+		// file stays as it is, so the operator's before/after sha of it holds.
+		if len(onDisk) == 0 || canonSHA(onDisk) != canonSHA(block.Config) {
+			if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
+				return m.fail(err)
+			}
 		}
 	}
 
