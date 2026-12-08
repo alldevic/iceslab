@@ -1744,6 +1744,18 @@ export PATH=/usr/local/go/bin:$PATH
 ln -sf /usr/local/go/bin/go /usr/local/bin/go
 ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 
+# Moves an existing checkout to REF (branch, tag or commit SHA). After a
+# `git fetch origin <ref>` the fetched commit is FETCH_HEAD whatever the ref is;
+# `origin/<ref>` exists only for a branch, and resetting to it with `|| true`
+# used to build the OLD checkout silently for a tag or a SHA. Any failure stops.
+update_checkout() {
+  local dir=$1 ref=$2
+  git -C "$dir" fetch --depth 1 origin "$ref" ||
+    fail "cannot fetch '$ref' from origin: not a branch, a tag or a commit the remote serves. Pass a branch or a tag as ICESLAB_NODE_REF (and the commit as ICESLAB_NODE_REF_SHA to pin it)."
+  git -C "$dir" reset --hard FETCH_HEAD ||
+    fail "cannot reset $dir to the fetched '$ref'"
+}
+
 step "Source checkout (${ICESLAB_NODE_REF})"
 if [[ ! -d "$ICESLAB_NODE_DIR/.git" ]]; then
   log "Cloning $ICESLAB_NODE_REPO@$ICESLAB_NODE_REF"
@@ -1759,8 +1771,7 @@ else
     fi
     log "FORCE_RESET=1: discarding local edits in $ICESLAB_NODE_DIR"
   fi
-  git -C "$ICESLAB_NODE_DIR" fetch --depth 1 origin "$ICESLAB_NODE_REF"
-  git -C "$ICESLAB_NODE_DIR" reset --hard "origin/$ICESLAB_NODE_REF" || true
+  update_checkout "$ICESLAB_NODE_DIR" "$ICESLAB_NODE_REF"
 fi
 
 # See install-iceslab.sh for the threat model. Pin SHA for prod.

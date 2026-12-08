@@ -26,10 +26,14 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   in the old agent's cgroup; the installer says so): a gap of 2.3 s on the exit,
   3.8 s on the entry. Every later `--upgrade` keeps the chain: the new agent
   adopts the running process (same process id and config), 0 failures through
-  the chain itself. **On a cascade entry, the client-facing cores (xray and the
-  others) still restart with the agent**: clients connected to the entry lose
-  about 2 s on every agent update; plan agent updates of entry nodes in a quiet
-  window. `--reset` still wipes the node and restarts everything.
+  the chain itself. **On every node, all client inbounds (xray and the other
+  cores) drop for 2-4 s on each agent update**: the cores are children of the
+  agent (`KillMode=control-group`) and die with it, not only on a cascade entry;
+  plan agent updates in a quiet window. The chain itself is adopted. Rolling an
+  agent back to a version before 23.6 (which has no chain scopes): first
+  `systemctl stop 'iceslab-chain-*.scope'`, otherwise the old agent starts a
+  second chain on the busy ports. `--reset` still wipes the node and restarts
+  everything.
 - **Turning on a backup link** restarts the chain once on both ends of the step
   (1.2 s on the stand). The cascade screen says so before the save and lists the
   nodes (`409 CHAIN_RESTART_REQUIRED` for a caller that asks with
@@ -38,8 +42,8 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
 - **Failover to the backup and back** (the step's group with a backup is a
   `selector` the agent drives through the chain's `clash_api`, milestone 23.8).
   With the primary port dropped on the exit, client traffic moved to the hy2
-  backup 22 s after the first failed dial (the dial makes the agent probe the
-  primary at once; two failed probes switch the group); the panel marks the
+  backup 22 s after the block was installed (the nft drop; the first failed
+  dial makes the agent probe the primary at once; two failed probes switch the group); the panel marks the
   primary down and sends `cascade.link-changed` with its next poll of the node
   (11-18 s after the agent on the stand, at most the 30 s poll). After the drop
   was lifted the agent saw the primary healthy at its next probe and switched
