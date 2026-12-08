@@ -17,6 +17,8 @@ describe('link states on the screens (23.4)', () => {
     expect(linkRank('out-d1-0')).toBe(0);
     expect(linkRank('out-d1-0-b2')).toBe(2);
     expect(linkRank('out-d3')).toBe(0);
+    expect(linkRank('out-d1-r0')).toBe(0);
+    expect(linkRank('out-d1-r2')).toBe(2);
   });
 
   it('chainFacts names the down links and only then', () => {
@@ -32,5 +34,14 @@ describe('link states on the screens (23.4)', () => {
     expect(rankLink(links, 0)).toMatchObject({ selected: true, state: 'up' });
     expect(rankLink(links, 1)).toMatchObject({ state: 'down', nodeId: 'a' });
     expect(rankLink(links, 2)).toBeUndefined();
+  });
+
+  it('a group that left its primary shows on the node line (23.8)', () => {
+    const on = [
+      { ...states[0], state: 'down', failover: true, switchedAt: '2026-12-08T10:05:00.000Z' },
+      { ...states[1], state: 'up', selected: true, failover: true, switchedAt: '2026-12-08T10:05:00.000Z' },
+    ];
+    expect(chainFacts(node('a', on))).toMatchObject({ onBackup: { switchedAt: '2026-12-08T10:05:00.000Z' } });
+    expect(chainFacts(node('a', states))).not.toHaveProperty('onBackup');
   });
 });

@@ -57,6 +57,15 @@ export interface ChainProbe {
   interval?: string;
   toleranceMs?: number;
   backupToleranceMs?: number;
+  /** 23.8: seconds the primary must be healthy before the agent returns a group to it (`linkReturnAfter`). */
+  returnAfterSec?: number;
+}
+
+/** 23.8: a probe interval (`30s`, `1m`, `2h`) in seconds. */
+export function probeIntervalSeconds(interval: string): number {
+  const n = Number.parseInt(interval, 10);
+  const unit = interval.slice(-1);
+  return n * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
 }
 
 /** A leg out of this node, towards the next hop, carrying one direction. */
@@ -321,7 +330,7 @@ const AUTO_TAG = 0;
  * interchangeable nodes is fastest", and across directions it is the Auto line,
  * "fastest way out of here at all".
  */
-function urltestOutbound(tag: string, over: string[], probe?: ChainProbe, backup = false): Json {
+function urltestOutbound(tag: string, over: string[], probe?: ChainProbe, backup = false, interrupt = backup): Json {
   return {
     type: 'urltest',
     tag,
@@ -333,8 +342,19 @@ function urltestOutbound(tag: string, over: string[], probe?: ChainProbe, backup
       : (probe?.toleranceMs ?? CHAIN_PROBE_TOLERANCE_MS),
     // 23.3: a group with a backup moves its connections as soon as the choice
     // changes, so a dead primary does not hold them until their own timeouts.
-    ...(backup ? { interrupt_exist_connections: true } : {}),
+    ...(interrupt ? { interrupt_exist_connections: true } : {}),
   };
+}
+
+/**
+ * 23.8: the group of a direction that holds a backup link. A `selector`, not a
+ * urltest: the agent decides who carries the traffic (the primary while it is
+ * healthy, the backup only for the time of an outage), because the fastest
+ * member is not the one the operator asked for. Members go by rank; the first
+ * is the default, and a chosen member change cuts the open connections.
+ */
+function selectorOutbound(tag: string, members: string[]): Json {
+  return { type: 'selector', tag, outbounds: members, default: members[0]!, interrupt_exist_connections: true };
 }
 
 /** The name a link credential carries, which is how a TRANSIT tells directions
@@ -956,7 +976,25 @@ export function renderChainConfig(input: ChainRenderInput): Json {
       legs.forEach((leg, i) => outbounds.push(renderLeg(primaryTags[i]!, leg)));
       const backupTags = backups.map((b) => backupLegTag(tag, b.backup!.of, b.backup!.rank));
       backups.forEach((leg, i) => outbounds.push(renderLeg(backupTags[i]!, leg)));
-      outbounds.push(urltestOutbound(outTag(tag), [...primaryTags, ...backupTags], input.probe, true));
+      // 23.8: the members of the selector by rank. A rank with one leg is that
+      // leg; a pool's rank is a urltest of its legs (nested, the usual interval
+      // and the backup tolerance, no interrupt: the selector holds that).
+      const members: string[] = [];
+      const rankMember = (rank: number, legTags: string[]): void => {
+        if (legTags.length === 1) {
+          members.push(legTags[0]!);
+          return;
+        }
+        const t = `${outTag(tag)}-r${rank}`;
+        outbounds.push(urltestOutbound(t, legTags, input.probe, true, false));
+        members.push(t);
+      };
+      rankMember(0, primaryTags);
+      const ranks = [...new Set(backups.map((b) => b.backup!.rank))].sort((x, y) => x - y);
+      for (const r of ranks) {
+        rankMember(r, backupTags.filter((_, i) => backups[i]!.backup!.rank === r));
+      }
+      outbounds.push(selectorOutbound(outTag(tag), members));
       continue;
     }
     if (legs.length === 1) {

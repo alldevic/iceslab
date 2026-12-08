@@ -64,6 +64,8 @@ export interface AdminSettings extends PublicSettings {
   chainProbeInterval?: string | null;
   chainProbeTolerance?: number | null;
   chainBackupTolerance?: number | null;
+  /** 23.8: seconds a primary must be healthy before the agent returns a group to it; null/absent = 180. */
+  linkReturnAfter?: number | null;
   /** 23.4: оповещения о линках (включены, пока не false) и пороги «недоступен». */
   linkAlerts?: boolean | null;
   linkDownDials?: number | null;
@@ -182,6 +184,8 @@ export interface UpdateSettingsInput {
   chainProbeInterval?: string | null;
   chainProbeTolerance?: number | null;
   chainBackupTolerance?: number | null;
+  /** 23.8: seconds a primary must be healthy before the agent returns a group to it; null/absent = 180. */
+  linkReturnAfter?: number | null;
   /** 23.5: consent to the chain restart a change of the three above causes (409 CHAIN_RESTART_REQUIRED). */
   confirmChainRestart?: boolean;
   linkAlerts?: boolean;

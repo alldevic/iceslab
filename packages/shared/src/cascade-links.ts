@@ -36,6 +36,12 @@ export const CHAIN_PROBE_INTERVAL_PATTERN = /^[1-9]\d{0,3}[smh]$/;
 /** 23.3: ceiling of the chain's probe tolerances, ms. */
 export const CHAIN_TOLERANCE_MAX_MS = 5000;
 
+/** 23.8: seconds a primary link must be healthy in a row before the agent returns the group to it (`linkReturnAfter`). */
+export const LINK_RETURN_AFTER_DEFAULT = 180;
+export const LINK_RETURN_AFTER_MAX = 86400;
+/** 23.8: how long a probe of a member may take, ms, before the agent counts it failed. */
+export const CHAIN_FAILOVER_PROBE_TIMEOUT_MS = 5000;
+
 /** 23.4: failed dials in the agent's two-minute window at which a link counts as down (a panel setting `linkDownDials`). */
 export const LINK_DOWN_DIALS_DEFAULT = 100;
 /** 23.4: failed probes in a row at which a link counts as down (`linkDownProbes`). */

@@ -152,7 +152,7 @@ describe('chain restart warning (23.5)', () => {
     expect(JSON.parse(res.body).nodes).toHaveLength(2);
   });
 
-  it('settings: chainBackupTolerance on a cascade with a backup link asks; unchanged or a node without a chain does not', async () => {
+  it('settings: linkReturnAfter on a cascade with a backup link asks; unchanged or a node without a chain does not', async () => {
     const { a, z, c } = await setup();
     const setRaw = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: '/api/settings', headers: auth(), payload });
     const withBackup = body(a, z, c.directions[0]!.id, { confirmChainRestart: true }, { backupLinks: [{ linkProtocol: 'hy2' }] });
@@ -161,21 +161,24 @@ describe('chain restart warning (23.5)', () => {
     await pushBoth(a, z);
     const set = (payload: Record<string, unknown>) => setRaw({ confirmChainRestart: false, ...payload });
 
-    // A key no group reads for this cascade (no group without a backup reads
-    // the plain tolerance? it does): the backup one is what the group draws.
-    const refused = await set({ chainBackupTolerance: 450 });
+    // 23.8: the backup tolerance is read by a pool's rank urltest only; a single
+    // primary under the selector has none, so it changes nothing here and asks
+    // nothing. linkReturnAfter is in the chain block (`failover`): it asks.
+    expect((await set({ chainBackupTolerance: 450 })).statusCode).toBe(200);
+    await prisma.appSetting.deleteMany({ where: { key: 'chainBackupTolerance' } });
+    const refused = await set({ linkReturnAfter: 450 });
     expect(refused.statusCode, refused.body).toBe(409);
     expect(JSON.parse(refused.body).error).toBe('CHAIN_RESTART_REQUIRED');
     expect(JSON.parse(refused.body).nodes.length).toBeGreaterThan(0);
-    expect(await prisma.appSetting.count({ where: { key: 'chainBackupTolerance' } })).toBe(0);
+    expect(await prisma.appSetting.count({ where: { key: 'linkReturnAfter' } })).toBe(0);
 
-    const ok = await set({ chainBackupTolerance: 450, confirmChainRestart: true });
+    const ok = await set({ linkReturnAfter: 450, confirmChainRestart: true });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(await prisma.appSetting.count({ where: { key: 'confirmChainRestart' } })).toBe(0);
     // The same value again is no change.
-    expect((await set({ chainBackupTolerance: 450 })).statusCode).toBe(200);
+    expect((await set({ linkReturnAfter: 450 })).statusCode).toBe(200);
     // An old client (flag absent) is not asked either.
-    expect((await setRaw({ chainBackupTolerance: 400 })).statusCode).toBe(200);
+    expect((await setRaw({ linkReturnAfter: 400 })).statusCode).toBe(200);
     // An unrelated setting never asks.
     expect((await set({ brandName: 'x' })).statusCode).toBe(200);
   });

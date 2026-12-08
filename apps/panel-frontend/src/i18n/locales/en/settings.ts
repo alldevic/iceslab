@@ -127,7 +127,9 @@ export const settings = {
       tolerance: 'Tolerance of a group without a backup link, ms',
       backupTolerance: 'Tolerance of a group with a backup link, ms',
       badNumber: 'A whole number from 0 to 5000.',
-      desc: 'Empty = the built-in value: 1m, 50 ms, 300 ms for a group with a backup link. A backup can carry traffic when it is faster than the primary by more than the tolerance. The values reach a node with the next push of its chain.',
+      returnAfter: 'Return to the primary link after it has been healthy for, s',
+      badReturn: 'A whole number from 1 to 86400.',
+      desc: 'Empty = the built-in value: 1m, 50 ms, 300 ms for a group with a backup link. A backup can carry traffic when it is faster than the primary by more than the tolerance. The backup carries traffic only while the primary is down; the agent returns the group to the primary after it has been healthy for the return time (default 180 s). The values reach a node with the next push of its chain.',
     },
     linkAlerts: {
       title: 'Cascade link alerts',

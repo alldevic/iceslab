@@ -18,6 +18,9 @@ export interface LinkState {
   lastDelayMs?: number;
   consecutiveFails?: number;
   failedDials2m?: number;
+  /** 23.8: группа участника ушла с основного, трафик несёт резерв. */
+  failover?: boolean;
+  switchedAt?: string;
 }
 
 export function linkStatesOf(node: Pick<Node, 'chainStatus'> | null | undefined): LinkState[] {
@@ -32,9 +35,20 @@ export function downLinkTags(node: Pick<Node, 'chainStatus'> | null | undefined)
     .map((l) => l.tag);
 }
 
-/** Ранг линка по тегу участника: `out-d1-0` основной (0), `out-d1-0-b2` резерв 2. Одиночная нога это 0. */
+/** 23.8: группы нода держит на резерве: когда агент переключил последний раз (ISO), или null, если все на основных. */
+export function failoverOf(node: Pick<Node, 'chainStatus'> | null | undefined): { switchedAt?: string } | null {
+  const on = linkStatesOf(node).filter((l) => l.failover === true);
+  if (on.length === 0) return null;
+  const at = on.map((l) => l.switchedAt).filter((v): v is string => typeof v === 'string').sort().at(-1);
+  return at !== undefined ? { switchedAt: at } : {};
+}
+
+/**
+ * Ранг линка по тегу участника: `out-d1-0` основной (0), `out-d1-0-b2` резерв 2.
+ * Одиночная нога это 0. 23.8: `out-d1-r2` это urltest пула ранга 2 под селектором.
+ */
 export function linkRank(tag: string): number {
-  const m = /-b(\d+)$/.exec(tag);
+  const m = /-[br](\d+)$/.exec(tag);
   return m ? Number(m[1]) : 0;
 }
 
@@ -54,6 +68,11 @@ export function stepLinks(nodes: readonly (Node | undefined)[]): StepLink[] {
 }
 
 /** Худшее состояние линков заданного ранга: недоступный, иначе выбранный, иначе первый. */
+/** 23.8: резерв несёт трафик хотя бы у одного отправителя шага. */
+export function stepOnBackup(links: readonly StepLink[]): boolean {
+  return links.some((l) => l.failover === true);
+}
+
 export function rankLink(links: readonly StepLink[], rank: number): StepLink | undefined {
   const own = links.filter((l) => l.group !== undefined && linkRank(l.tag) === rank);
   return own.find((l) => l.state === 'down') ?? own.find((l) => l.selected) ?? own[0];

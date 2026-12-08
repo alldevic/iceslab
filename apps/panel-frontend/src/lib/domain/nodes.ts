@@ -240,6 +240,8 @@ export interface Node {
       lastDelayMs?: number;
       consecutiveFails?: number;
       failedDials2m?: number;
+      failover?: boolean;
+      switchedAt?: string;
     }[];
   } | null;
   /** Когда панель последний раз послала этой ноде блок цепи. */

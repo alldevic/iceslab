@@ -11,6 +11,7 @@ import { closeRedis } from '../../lib/infra/redis.js';
 import { cleanDatabase } from '../../../tests/helpers/db.js';
 import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { getChainForNode } from './cascade.service.js';
+import { CHAIN_PROBE_URL } from './chain.config.js';
 import { chainClashSecret, CHAIN_CLASH_API_PORT } from './chain.ports.js';
 import { chainSecretFor } from '../nodes/chain-secret.js';
 import { portOwnersOnNode } from '../nodes/node-ports.js';
@@ -103,7 +104,7 @@ async function create(
 type Ep = Record<string, unknown> & { type: string; tag: string };
 type Cfg = {
   inbounds: Ep[];
-  outbounds: (Ep & { outbounds?: string[]; tolerance?: number; interrupt_exist_connections?: boolean })[];
+  outbounds: (Ep & { outbounds?: string[]; tolerance?: number; interrupt_exist_connections?: boolean; default?: string })[];
   route: { rules: Record<string, unknown>[]; final?: string };
   experimental?: { clash_api: { external_controller: string; secret: string } };
 };
@@ -142,9 +143,10 @@ describe('backup links of a step (23.3)', () => {
     // Primary under its pool name, the backup beside it, one group that is out-d<tag>.
     expect(entry.outbounds.map((o) => o.tag)).toEqual(['out-d1-0', 'out-d1-0-b1', 'out-d1', 'direct']);
     const group = entry.outbounds.find((o) => o.tag === 'out-d1')!;
-    expect(group.type).toBe('urltest');
+    // 23.8: a selector by rank, the primary first and the default.
+    expect(group.type).toBe('selector');
     expect(group.outbounds).toEqual(['out-d1-0', 'out-d1-0-b1']);
-    expect(group.tolerance).toBe(300);
+    expect(group.default).toBe('out-d1-0');
     expect(group.interrupt_exist_connections).toBe(true);
     // No `direct` among the members: a failed-over group would leave from here.
     expect(group.outbounds).not.toContain('direct');
@@ -165,8 +167,25 @@ describe('backup links of a step (23.3)', () => {
 
     check(entry);
     check(exit);
+    // 23.8: the agent's instructions travel in the block, only here.
+    const block = (await getChainForNode(a))!;
+    expect(block.failover).toEqual({ returnAfterSec: 180, probeUrl: CHAIN_PROBE_URL, probeIntervalSec: 60, probeTimeoutMs: 5000 });
+    expect((await getChainForNode(z))!.failover).toBeUndefined();
     // Stable: a second read of the node renders the same bytes.
     expect(JSON.stringify(await chainOf(a))).toBe(JSON.stringify(entry));
+  });
+
+  it('the failover block follows the settings linkReturnAfter and chainProbeInterval (23.8)', async () => {
+    const [a, z] = [await makeNode('ru-01'), await makeNode('nl-01')];
+    await create([a], [z], { backups: [{ linkProtocol: 'hy2' }] });
+    await prisma.appSetting.create({ data: { key: 'linkReturnAfter', value: 300 } });
+    await prisma.appSetting.create({ data: { key: 'chainProbeInterval', value: '30s' } });
+    expect((await getChainForNode(a))!.failover).toEqual({
+      returnAfterSec: 300,
+      probeUrl: CHAIN_PROBE_URL,
+      probeIntervalSec: 30,
+      probeTimeoutMs: 5000,
+    });
   });
 
   it('hy2 primary + vless backup (REALITY on its own listener); both ends pass sing-box check', async () => {
@@ -182,12 +201,23 @@ describe('backup links of a step (23.3)', () => {
     check(exit);
   });
 
-  it('a pool of two exits x a backup: one group over both primaries and both backups', async () => {
+  it('a pool of two exits x a backup: a selector over a urltest per rank', async () => {
     const [a, z1, z2] = [await makeNode('ru-01'), await makeNode('nl-01'), await makeNode('nl-02')];
     await create([a], [z1, z2], { backups: [{ linkProtocol: 'tuic', linkParams: { congestion: 'cubic' } }] });
     const entry = await chainOf(a);
+    // 23.8: the selector holds one member per rank, a urltest of the pool's legs each.
     const group = entry.outbounds.find((o) => o.tag === 'out-d1')!;
-    expect(group.outbounds).toEqual(['out-d1-0', 'out-d1-1', 'out-d1-0-b1', 'out-d1-1-b1']);
+    expect(group.type).toBe('selector');
+    expect(group.outbounds).toEqual(['out-d1-r0', 'out-d1-r1']);
+    expect(group.default).toBe('out-d1-r0');
+    const rank = (t: string) => entry.outbounds.find((o) => o.tag === t)!;
+    expect(rank('out-d1-r0').type).toBe('urltest');
+    expect(rank('out-d1-r0').outbounds).toEqual(['out-d1-0', 'out-d1-1']);
+    expect(rank('out-d1-r1').outbounds).toEqual(['out-d1-0-b1', 'out-d1-1-b1']);
+    expect(rank('out-d1-r0').tolerance).toBe(300);
+    expect(entry.outbounds.map((o) => o.tag)).toEqual([
+      'out-d1-0', 'out-d1-1', 'out-d1-0-b1', 'out-d1-1-b1', 'out-d1-r0', 'out-d1-r1', 'out-d1', 'direct',
+    ]);
     // Each backup dials the node its primary dials.
     const by = (t: string) => entry.outbounds.find((o) => o.tag === t)!;
     expect(by('out-d1-0-b1').server).toBe(by('out-d1-0').server);
@@ -255,6 +285,7 @@ describe('backup links of a step (23.3)', () => {
     expect(c.positions[0]!.backupLinks).toBeNull();
     const entry = await chainOf(a);
     expect(entry.outbounds.map((o) => o.tag)).toEqual(['out-d1', 'direct']);
+    expect((await getChainForNode(a))!.failover).toBeUndefined();
     expect(entry.experimental).toBeUndefined();
     expect((await chainOf(z)).inbounds.map((i) => i.tag)).toEqual(['link-in']);
     expect(await prisma.cascadeBackupLink.count()).toBe(0);

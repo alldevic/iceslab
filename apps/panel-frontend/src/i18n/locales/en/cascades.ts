@@ -208,6 +208,7 @@ export const cascades = {
         up: 'up',
         down: 'down',
         selected: 'selected',
+        onBackup: 'Running on the backup: the primary link is unavailable',
         delay: 'probe {{ms}} ms',
         noDelay: 'no probe',
         dials: 'failed dials in 2 min: {{n}}',

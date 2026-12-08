@@ -1659,11 +1659,13 @@ function ChainProbeFields() {
   const qc = useQueryClient();
   const settingsQuery = useQuery({ queryKey: ['settings', 'all'], queryFn: getSettings });
   const data = settingsQuery.data;
-  const [draft, setDraft] = useState<{ interval?: string; tolerance?: string; backup?: string }>({});
+  const [draft, setDraft] = useState<{ interval?: string; tolerance?: string; backup?: string; back?: string }>({});
   const interval = draft.interval ?? data?.chainProbeInterval ?? '';
   const tolerance = draft.tolerance ?? (data?.chainProbeTolerance ?? '').toString();
   const backup = draft.backup ?? (data?.chainBackupTolerance ?? '').toString();
+  const back = draft.back ?? (data?.linkReturnAfter ?? '').toString();
   const ms = (v: string): number | null => (v.trim() === '' ? null : Number(v));
+  const badBack = back.trim() !== '' && !(/^\d{1,5}$/.test(back.trim()) && Number(back) >= 1 && Number(back) <= 86400);
   const bad = [tolerance, backup].some((v) => v.trim() !== '' && !/^\d{1,4}$/.test(v.trim()));
   const save = useMutation({
     // `confirmed`: the operator agreed to the chain restart the save causes (23.5).
@@ -1672,6 +1674,7 @@ function ChainProbeFields() {
         chainProbeInterval: interval.trim() === '' ? null : interval.trim(),
         chainProbeTolerance: ms(tolerance),
         chainBackupTolerance: ms(backup),
+        linkReturnAfter: ms(back),
         confirmChainRestart: confirmed === true,
       }),
     onSuccess: () => {
@@ -1724,8 +1727,16 @@ function ChainProbeFields() {
         error={bad ? t('settings.chainProbe.badNumber') : undefined}
         onChange={(e) => setDraft({ ...draft, backup: e.currentTarget.value })}
       />
+      <TextInput
+        label={t('settings.chainProbe.returnAfter')}
+        placeholder="180"
+        value={back}
+        disabled={!data}
+        error={badBack ? t('settings.chainProbe.badReturn') : undefined}
+        onChange={(e) => setDraft({ ...draft, back: e.currentTarget.value })}
+      />
       <Box>
-        <Action icon="tick" disabled={!data || bad || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(false)}>
+        <Action icon="tick" disabled={!data || bad || badBack || save.isPending || Object.keys(draft).length === 0} onClick={() => save.mutate(false)}>
           {t('common.save')}
         </Action>
       </Box>

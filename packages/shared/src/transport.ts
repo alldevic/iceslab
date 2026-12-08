@@ -1617,6 +1617,31 @@ export interface NodeChain {
    * interface, which the tunnel opens. Absent or empty: nothing to open.
    */
   linkIngress?: ChainLinkIngress[];
+  /**
+   * 23.8: how the agent keeps the traffic of a group with a backup link on the
+   * primary. Present ONLY on a node whose chain has such a group (a `selector`
+   * in `config`); absent otherwise, and an agent older than the field leaves
+   * the selector on its `default`.
+   *
+   * The agent probes every member of those groups through the chain's
+   * clash_api (`GET /proxies/<member>/delay?url=<probeUrl>&timeout=<ms>`) every
+   * `probeIntervalSec`, moves the group off an unhealthy selected member to the
+   * first healthy one by rank, and back to a higher-ranked member once it has
+   * been healthy for `returnAfterSec` in a row.
+   */
+  failover?: ChainFailover;
+}
+
+/** 23.8: see NodeChain.failover. */
+export interface ChainFailover {
+  /** Seconds a higher-ranked member must be healthy in a row before the group returns to it (setting `linkReturnAfter`, 180). */
+  returnAfterSec: number;
+  /** The URL a member is probed with (the chain's own probe URL). */
+  probeUrl: string;
+  /** Seconds between two probes of a member (the setting `chainProbeInterval`, 60 by default). */
+  probeIntervalSec: number;
+  /** A probe that takes longer than this many ms has failed. */
+  probeTimeoutMs: number;
 }
 
 /** One port a chain receives legs on, restricted to the hops that dial it. */
@@ -2334,6 +2359,16 @@ export interface ChainLinkStat {
   group?: string;
   /** On a group's row: the member it has selected. */
   now?: string;
+  /**
+   * 23.8, on a member's row: the agent's verdict, `down` after two failed
+   * probes in a row or the failed dials of the window, `up` after a good probe.
+   * Absent where the agent keeps no verdict (a group without a backup).
+   */
+  health?: 'up' | 'down';
+  /** 23.8, on a selector group's row: the selected member is not the first one (the backup carries the traffic). */
+  failover?: boolean;
+  /** 23.8, on a selector group's row: when the agent last moved it (ISO). */
+  switchedAt?: string;
   /** On a member's row: whether its group has selected it. */
   selected?: boolean;
   /**
@@ -2380,6 +2415,10 @@ export interface ChainLinkState {
   lastDelayMs?: number;
   consecutiveFails?: number;
   failedDials2m?: number;
+  /** 23.8: the member's group has left the first member, the backup carries the traffic. */
+  failover?: boolean;
+  /** 23.8: when the group was last moved (ISO), on the same rows as `failover`. */
+  switchedAt?: string;
 }
 
 /** `nodes.chain_status` as the panel stores it: the agent's block, its raw `links` replaced by `linkStates`. */

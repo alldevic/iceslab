@@ -25,6 +25,23 @@ describe('StepLinks', () => {
     expect(backup.querySelector('[data-state="down"]')).not.toBeNull();
     expect(backup.textContent).toMatch(/210/);
   });
+  it('says the backup works when a member row carries failover (23.8)', () => {
+    renderWithProviders(
+      <StepLinks
+        links={[
+          { nodeId: 'a', nodeName: 'entry', tag: 'out-d1-0', group: 'out-d1', state: 'down', since: '2026-12-08T10:00:00Z', failover: true, switchedAt: '2026-12-08T10:00:20Z' },
+          { nodeId: 'a', nodeName: 'entry', tag: 'out-d1-0-b1', group: 'out-d1', state: 'up', since: '2026-12-08T10:00:00Z', selected: true, failover: true },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('step-on-backup')).toBeTruthy();
+  });
+  it('no backup line while every group is on its primary', () => {
+    renderWithProviders(
+      <StepLinks links={[{ nodeId: 'a', nodeName: 'entry', tag: 'out-d1-0', group: 'out-d1', state: 'up', since: '2026-12-08T10:00:00Z', selected: true }]} />,
+    );
+    expect(screen.queryByTestId('step-on-backup')).toBeNull();
+  });
   it('is silent without links', () => {
     renderWithProviders(<StepLinks links={[]} />);
     expect(screen.queryByTestId('step-links')).toBeNull();

@@ -431,6 +431,8 @@ export const common = {
     noData: 'Chain sent, the node has not reported on it yet',
     // 23.4: the process runs, a link between the nodes does not.
     linkDown: 'Link unavailable: {{tags}}',
+    onBackup: 'Running on the backup link',
+    onBackupSince: 'since {{when}}',
     up: 'Chain running',
     upVersion: 'Chain running · {{version}}',
     staleUp: 'By the last report the chain was running',

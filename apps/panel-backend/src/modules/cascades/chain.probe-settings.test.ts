@@ -47,17 +47,29 @@ describe('chain probe settings', () => {
     expect([g.interval, g.tolerance]).toEqual(['30s', 80]);
   });
 
-  it('a group with a backup takes the backup tolerance (300 by default) and interrupts', async () => {
+  it('a group with a backup is a selector; the pool\'s ranks take the backup tolerance (300 by default)', async () => {
     const base = await pool();
     const backup = { ...(await leg(1)), cred: await newLinkCred('hy2', 24010), backup: { rank: 1, of: 0 } };
     const render = (probe?: object) =>
       renderChainConfig({ ...base, out: [...base.out, backup], clashSecret: 's', ...(probe ? { probe } : {}) }) as {
-        outbounds: { tag: string; tolerance?: number; interrupt_exist_connections?: boolean }[];
+        outbounds: { tag: string; type: string; outbounds?: string[]; default?: string; tolerance?: number; interrupt_exist_connections?: boolean }[];
         experimental?: unknown;
       };
-    const g = render().outbounds.find((o) => o.tag === 'out-d1')!;
-    expect([g.tolerance, g.interrupt_exist_connections]).toEqual([CHAIN_BACKUP_TOLERANCE_MS, true]);
-    expect(render({ backupToleranceMs: 120, toleranceMs: 10 }).outbounds.find((o) => o.tag === 'out-d1')!.tolerance).toBe(120);
+    const sel = render().outbounds.find((o) => o.tag === 'out-d1')!;
+    expect([sel.type, sel.outbounds, sel.default, sel.interrupt_exist_connections]).toEqual([
+      'selector',
+      ['out-d1-r0', 'out-d1-0-b1'],
+      'out-d1-r0',
+      true,
+    ]);
+    const r0 = render().outbounds.find((o) => o.tag === 'out-d1-r0')!;
+    expect([r0.type, r0.outbounds, r0.tolerance, r0.interrupt_exist_connections]).toEqual([
+      'urltest',
+      ['out-d1-0', 'out-d1-1'],
+      CHAIN_BACKUP_TOLERANCE_MS,
+      undefined,
+    ]);
+    expect(render({ backupToleranceMs: 120, toleranceMs: 10 }).outbounds.find((o) => o.tag === 'out-d1-r0')!.tolerance).toBe(120);
     expect(render().experimental).toBeDefined();
     // No secret, no clash_api: the block is the service's to ask for.
     const noSecret = renderChainConfig({ ...base, out: [...base.out, backup] }) as { experimental?: unknown };
@@ -80,6 +92,15 @@ describe('chain probe settings', () => {
         { key: 'chainBackupTolerance', value: 'x' },
       ]),
     ).toBeUndefined();
+  });
+
+  it('reads linkReturnAfter (seconds) and ignores what is not 1..86400', () => {
+    expect(chainProbeOf([{ key: 'linkReturnAfter', value: 300 }])).toEqual({ returnAfterSec: 300 });
+    for (const v of [0, 86401, 1.5, '180']) expect(chainProbeOf([{ key: 'linkReturnAfter', value: v }]), String(v)).toBeUndefined();
+    expect(UpdateSettingsSchema.safeParse({ linkReturnAfter: 120 }).success).toBe(true);
+    expect(UpdateSettingsSchema.safeParse({ linkReturnAfter: null }).success).toBe(true);
+    expect(UpdateSettingsSchema.safeParse({ linkReturnAfter: 0 }).success).toBe(false);
+    expect(UpdateSettingsSchema.safeParse({ linkReturnAfter: 86401 }).success).toBe(false);
   });
 
   it('the settings schema takes the three keys and refuses what the chain cannot read', () => {

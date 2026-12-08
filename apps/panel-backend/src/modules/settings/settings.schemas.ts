@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   CHAIN_PROBE_INTERVAL_PATTERN,
   CHAIN_TOLERANCE_MAX_MS,
+  LINK_RETURN_AFTER_MAX,
   LINK_DOWN_DIALS_MAX,
   LINK_DOWN_PROBES_MAX,
   DEFAULT_FORMAT_NAMES,
@@ -151,6 +152,10 @@ export const UpdateSettingsSchema = z.object({
     .optional(),
   chainProbeTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
   chainBackupTolerance: z.number().int().min(0).max(CHAIN_TOLERANCE_MAX_MS).nullable().optional(),
+  // 23.8: seconds a primary link must be healthy in a row before the agent
+  // returns a group with a backup to it (180). Part of the chain block, so a
+  // change restarts the chain of a node that has such a group.
+  linkReturnAfter: z.number().int().min(1).max(LINK_RETURN_AFTER_MAX).nullable().optional(),
   // 23.5: not a setting: the consent to the chain restart the three above cause
   // (409 CHAIN_RESTART_REQUIRED), for one request. Never stored, never listed.
   confirmChainRestart: z.boolean().optional(),

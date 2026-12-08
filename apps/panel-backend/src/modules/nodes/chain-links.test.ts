@@ -202,3 +202,66 @@ describe('the link settings in the settings schema', () => {
     }
   });
 });
+
+describe('deriveLinkStates: failover groups (23.8)', () => {
+  const group = (extra: Partial<ChainLinkStat> = {}): ChainLinkStat => ({ tag: 'out-d1', now: 'out-d1-0-b1', failedDials2m: 0, ...extra });
+
+  it('a member with health down is down at once, below every threshold', () => {
+    const d = deriveLinkStates(null, run([member('out-d1-0', { health: 'down', failedDials2m: 0, consecutiveFails: 1 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(d.states[0]).toMatchObject({ tag: 'out-d1-0', state: 'down', since: T0 });
+    expect(d.changes).toEqual([{ tag: 'out-d1-0', group: 'out-d1', to: 'down', failedDials2m: 0, consecutiveFails: 1 }]);
+  });
+
+  it('health is the only reading where it is present; thresholds stay where it is absent', () => {
+    const up = deriveLinkStates(null, run([member('m1', { health: 'up', failedDials2m: 500, consecutiveFails: 9 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(up.states[0]!.state).toBe('up');
+    const none = deriveLinkStates(null, run([member('m1', { failedDials2m: 100 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(none.states[0]!.state).toBe('down');
+  });
+
+  it('a down member comes back up after two polls with health up', () => {
+    const d1 = deriveLinkStates(null, run([member('m1', { health: 'down' })]), DEFAULT_LINK_THRESHOLDS, T0);
+    const d2 = deriveLinkStates(d1.states, run([member('m1', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T1);
+    expect(d2.states[0]).toMatchObject({ state: 'down', recovering: 1 });
+    const d3 = deriveLinkStates(d2.states, run([member('m1', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T2);
+    expect(d3.states[0]!.state).toBe('up');
+    expect(d3.changes[0]!.to).toBe('up');
+  });
+
+  it('a group with failover puts failover and switchedAt on its members; a group at home does not', () => {
+    const rows = [
+      group({ failover: true, switchedAt: T1 }),
+      member('out-d1-0', { health: 'down' }),
+      member('out-d1-0-b1', { health: 'up', selected: true }),
+    ];
+    const d = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T2);
+    expect(d.states.map((s) => [s.tag, s.failover, s.switchedAt])).toEqual([
+      ['out-d1-0', true, T1],
+      ['out-d1-0-b1', true, T1],
+    ]);
+    const home = deriveLinkStates(null, run([group({ failover: false, now: 'out-d1-0' }), member('out-d1-0', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T2);
+    expect(home.states[0]).not.toHaveProperty('failover');
+  });
+
+  it('the urltest of a pool\'s rank under the selector is a link of its own; its members too', () => {
+    const rows = [
+      group({ failover: true, now: 'out-d1-0-b1', switchedAt: T1 }),
+      { tag: 'out-d1-r0', group: 'out-d1', now: 'out-d1-0', health: 'down' as const, failedDials2m: 0 },
+      member('out-d1-0', { group: 'out-d1-r0' }),
+    ];
+    const d = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T2);
+    expect(d.states.map((s) => [s.tag, s.state, s.failover])).toEqual([
+      ['out-d1-r0', 'down', true],
+      ['out-d1-0', 'up', undefined],
+    ]);
+  });
+
+  it('a failover change is a stored change: it rewrites the row', () => {
+    const rows = [member('out-d1-0', { health: 'up' })];
+    const at = deriveLinkStates(null, run(rows), DEFAULT_LINK_THRESHOLDS, T0);
+    const sw = deriveLinkStates(at.states, run([group({ failover: true, switchedAt: T1 }), ...rows]), DEFAULT_LINK_THRESHOLDS, T1);
+    const a = storedChainOf({ running: true, reservedPorts: [] }, at.states, null, T0);
+    const b = storedChainOf({ running: true, reservedPorts: [] }, sw.states, a, T1);
+    expect(chainWorthWriting(a, b, Date.parse(T1))).toBe(true);
+  });
+});

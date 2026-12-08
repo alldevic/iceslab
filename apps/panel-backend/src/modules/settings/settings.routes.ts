@@ -127,6 +127,9 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *                                                   about the links of a cascade's chain and
  *                                                   when a link counts as down (23.4). Default
  *                                                   on, 100 failed dials in 2 min, 3 failed probes.
+ *   - `linkReturnAfter` (seconds, 1..86400)        - how long a primary link must be healthy in a row
+ *                                                   before the agent returns a group with a backup
+ *                                                   to it (23.8). Default 180.
  *   - `geoCategorySource` ({geosite, geoip} set names) - which geo sets `geosite:<tag>` and
  *                                                   `geoip:<tag>` mean, for the split presets
  *                                                   and for rules of nodes (22.2). Default the
@@ -136,7 +139,7 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  */
 
 const PUBLIC_KEYS = new Set(['brandName']);
-const CHAIN_PROBE_KEYS = new Set(['chainProbeInterval', 'chainProbeTolerance', 'chainBackupTolerance']);
+const CHAIN_PROBE_KEYS = new Set(['chainProbeInterval', 'chainProbeTolerance', 'chainBackupTolerance', 'linkReturnAfter']);
 
 /**
  * Read-only values the delivery screen has to show and must not offer to edit.

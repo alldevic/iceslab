@@ -454,6 +454,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		m.adopt(leftover)
 		m.readVersion(ctx)
 		m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
+		m.stats.reconfigureFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
 		m.cfg.Logger.Info("chain adopted, the running process was left alone",
 			"pid", leftover.rec.PID, "ways-out", len(block.Socks), "config", m.cfg.ConfigPath)
 		return nil
@@ -472,6 +473,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	m.mu.Unlock()
 	m.readVersion(ctx)
 	m.stats.reconfigure(m.cfg.Lifetime, block.Config, m.clashErr)
+	m.stats.reconfigureFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
 
 	m.cfg.Logger.Info("chain applied", "ways-out", len(block.Socks), "config", m.cfg.ConfigPath)
 	return nil

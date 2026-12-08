@@ -3,7 +3,7 @@ import { Box, Text } from '@mantine/core';
 import type { ChainFacts } from '@/lib/domain/chainStatus';
 import { coreReason } from '@/lib/domain/syncRefusal';
 import { SyncRefusalStrip } from '@/ui/SyncRefusalStrip';
-import { MIST, MOSS, RED } from '@/lib/ui/tokens';
+import { AMBER, MIST, MOSS, RED } from '@/lib/ui/tokens';
 import { relativeTime } from '@/lib/ui/relativeTime';
 
 // Краски из общих токенов; шрифт остаётся строкой на месте, строки шрифтов в
@@ -61,6 +61,12 @@ export function ChainStatusLine({ facts, compact = false }: { facts: ChainFacts;
   // 23.4: процесс работает, а линк между нодами нет: это то, ради чего резерв.
   if (facts.downLinks && facts.downLinks.length > 0) {
     return <Dot color={RED} text={t('chain.linkDown', { tags: facts.downLinks.join(', ') })} compact={compact} />;
+  }
+
+  // 23.8: линки живы, но группа ушла с основного: трафик несёт резерв.
+  if (facts.onBackup) {
+    const when = facts.onBackup.switchedAt ? relativeTime(facts.onBackup.switchedAt, t).text : null;
+    return <Dot color={AMBER} text={`${t('chain.onBackup')}${when ? ` · ${t('chain.onBackupSince', { when })}` : ''}`} compact={compact} />;
   }
 
   return (

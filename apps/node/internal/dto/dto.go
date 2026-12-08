@@ -433,6 +433,24 @@ type NodeChain struct {
 	// NodeChain.linkIngress: the agent opens these in the firewall on every
 	// push and at start from the stored push.
 	LinkIngress []ChainLinkIngress `json:"linkIngress,omitempty"`
+	// Failover (23.8) is how the agent keeps the chain's selector groups on
+	// their best healthy link. Mirrors NodeChain.failover; present only when
+	// the chain has a group with a backup link.
+	Failover *ChainFailover `json:"failover,omitempty"`
+}
+
+// ChainFailover mirrors ChainFailover in shared/transport.ts: the agent's
+// settings for the selector groups of the chain config.
+type ChainFailover struct {
+	// ReturnAfterSec is how long an earlier link must be healthy, continuously,
+	// before the group goes back to it.
+	ReturnAfterSec int `json:"returnAfterSec"`
+	// ProbeURL is what each member is probed with, through clash_api.
+	ProbeURL string `json:"probeUrl"`
+	// ProbeIntervalSec is the pace of the probes.
+	ProbeIntervalSec int `json:"probeIntervalSec"`
+	// ProbeTimeoutMs bounds one probe.
+	ProbeTimeoutMs int `json:"probeTimeoutMs"`
 }
 
 // Handoffs is every hand-off the block carries: UserCores when the panel sent
@@ -1029,6 +1047,16 @@ type ChainLinkStat struct {
 	// counted from the chain's log. A urltest group's dials count for the group
 	// and for the member it had selected.
 	FailedDials2m int `json:"failedDials2m"`
+	// Health (23.8) is, on a member of a selector group, what the agent's
+	// failover decides from the probes and the failed dials: down at once, not
+	// after the panel's three probes.
+	Health string `json:"health,omitempty"`
+	// Failover (23.8) is, on a selector group's row, whether it is on a link
+	// other than the first. A pointer: false is an answer.
+	Failover *bool `json:"failover,omitempty"`
+	// SwitchedAt (23.8) is, on a selector group's row, when the agent last
+	// moved it (RFC3339).
+	SwitchedAt string `json:"switchedAt,omitempty"`
 }
 
 type HealthcheckResponse struct {

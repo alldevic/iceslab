@@ -33,6 +33,14 @@ import { prisma } from '../../prisma.js';
  * and probes only while traffic touches the group, so on an idle cascade the
  * dials are the signal.
  *
+ * 23.8: a member of a selector group (a backup link) carries the agent's own
+ * verdict `health`. `down` is down at once: the agent has already moved the
+ * group, and waiting for the thresholds would show a working failover as a
+ * healthy link for minutes (198 s on the stand). Where `health` is present it
+ * is the only reading; the thresholds stay for what has none (a cascade
+ * without a backup). A selector group's row (`failover`, `switchedAt`) says the
+ * backup carries the traffic: it is copied onto the members of that group.
+ *
  * Up again: under both thresholds for LINK_RECOVER_POLLS polls in a row (a minute
  * at the 30 s poll). The two-minute dial window already stretches a recovery by
  * itself; the second poll keeps one quiet sample from ending an outage that is
@@ -70,7 +78,9 @@ const PLAIN_LEG = /^out-d\d+(-\d+)?$/;
 function linkRows(links: ChainLinkStat[] | undefined): Map<string, ChainLinkStat> {
   const out = new Map<string, ChainLinkStat>();
   for (const r of links ?? []) {
-    if (r.now !== undefined) continue;
+    // A group is skipped, unless it is itself a member of another (23.8: the
+    // urltest of a pool's rank under the selector): that is a link too.
+    if (r.now !== undefined && r.group === undefined) continue;
     if (r.group === undefined && !PLAIN_LEG.test(r.tag)) continue;
     out.set(r.tag, r);
   }
@@ -79,6 +89,7 @@ function linkRows(links: ChainLinkStat[] | undefined): Map<string, ChainLinkStat
 
 function overThreshold(r: ChainLinkStat | undefined, th: LinkThresholds): boolean {
   if (!r) return false;
+  if (r.health !== undefined) return r.health === 'down';
   return r.failedDials2m >= th.dials || (r.consecutiveFails !== undefined && r.consecutiveFails >= th.probes);
 }
 
@@ -94,6 +105,11 @@ export function deriveLinkStates(
   if (!chain.running) return { states: [...prev.values()], changes: [] };
 
   const rows = linkRows(chain.links);
+  // 23.8: the selector groups that stand off their first member.
+  const away = new Map<string, { switchedAt?: string }>();
+  for (const g of chain.links ?? []) {
+    if (g.now !== undefined && g.group === undefined && g.failover === true) away.set(g.tag, g.switchedAt !== undefined ? { switchedAt: g.switchedAt } : {});
+  }
   const states: ChainLinkState[] = [];
   const changes: LinkChange[] = [];
 
@@ -105,6 +121,7 @@ export function deriveLinkStates(
       ...(r.lastDelayMs !== undefined ? { lastDelayMs: r.lastDelayMs } : {}),
       ...(r.consecutiveFails !== undefined ? { consecutiveFails: r.consecutiveFails } : {}),
       failedDials2m: r.failedDials2m,
+      ...(r.group !== undefined && away.has(r.group) ? { failover: true, ...away.get(r.group) } : {}),
     };
     const head = { tag, ...(r.group !== undefined ? { group: r.group } : {}) };
     if (bad) {
@@ -166,7 +183,7 @@ export function storedChainOf(
 
 /** What identifies a state without its snapshot counters. */
 function core(s: ChainLinkState): unknown[] {
-  return [s.tag, s.group ?? null, s.state, s.since, s.recovering ?? 0, s.selected ?? null];
+  return [s.tag, s.group ?? null, s.state, s.since, s.recovering ?? 0, s.selected ?? null, s.failover ?? null, s.switchedAt ?? null];
 }
 
 function sameCore(a: readonly ChainLinkState[] | undefined, b: readonly ChainLinkState[] | undefined): boolean {

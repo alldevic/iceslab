@@ -4,7 +4,10 @@ import {
   TRANSPORTS,
   type ChainLinkIngress,
   type ChainStatus,
+  type ChainFailover,
   type ChainTunnel,
+  CHAIN_FAILOVER_PROBE_TIMEOUT_MS,
+  LINK_RETURN_AFTER_DEFAULT,
   type ChainUserCore,
   type ChainUserCoreTProxy,
   type LinkCongestion,
@@ -99,6 +102,9 @@ import { REALITY_RECORD_LIMIT, REALITY_TARGET_SUGGESTIONS } from '@iceslab/share
 import { realityFlightRefusal } from '../test-connect/reality-dest-flight.js';
 import { mapCascade, type CascadeDto, type CascadeLineRename, type CascadeSaveResult } from './cascade.mapper.js';
 import {
+  CHAIN_PROBE_INTERVAL,
+  CHAIN_PROBE_URL,
+  probeIntervalSeconds,
   renderChainConfig,
   type ChainForeignOut,
   type ChainLegIn,
@@ -3308,6 +3314,15 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
   const probe = await chainProbeSettings();
   input = { ...input, ...(probe ? { probe } : {}), ...(input.out?.some((l) => l.backup) ? { clashSecret: chainClashSecret(secret) } : {}) };
   const config = renderChainConfig(input);
+  // 23.8: the agent keeps a group with a backup on the primary; the block says how.
+  const failover: ChainFailover | undefined = input.out?.some((l) => l.backup)
+    ? {
+        returnAfterSec: probe?.returnAfterSec ?? LINK_RETURN_AFTER_DEFAULT,
+        probeUrl: CHAIN_PROBE_URL,
+        probeIntervalSec: probeIntervalSeconds(probe?.interval ?? CHAIN_PROBE_INTERVAL),
+        probeTimeoutMs: CHAIN_FAILOVER_PROBE_TIMEOUT_MS,
+      }
+    : undefined;
   // One listener per way out this node offers its user core. Only an entry has
   // any: a transit and an exit receive on a link and hand nothing over.
   const socks = (input.directionTags ?? []).map((tag) => ({ tag, port: chainSocksPort(tag) }));
@@ -3331,6 +3346,7 @@ export async function getChainForNode(nodeId: string): Promise<NodeChain | null>
     ...userCoresFor(nodeId, topology, role, secret, { awgPorts, awgIpv6, wgPort, wgIpv6, hysteriaOnSingbox }),
     ...(tunnels.length > 0 ? { tunnels } : {}),
     ...(linkIngress.length > 0 ? { linkIngress } : {}),
+    ...(failover ? { failover } : {}),
   };
 }
 

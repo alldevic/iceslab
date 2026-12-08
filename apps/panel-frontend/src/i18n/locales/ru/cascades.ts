@@ -217,6 +217,7 @@ export const cascades = {
         up: 'работает',
         down: 'недоступен',
         selected: 'выбран',
+        onBackup: 'Работает резерв: основной линк недоступен',
         delay: 'проба {{ms}} мс',
         noDelay: 'пробы нет',
         dials: 'ошибок dial за 2 мин: {{n}}',

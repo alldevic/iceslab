@@ -1,5 +1,5 @@
 import type { Node } from '@/lib/domain/nodes';
-import { downLinkTags } from '@/lib/domain/chainLinks';
+import { downLinkTags, failoverOf } from '@/lib/domain/chainLinks';
 
 /**
  * Работает ли на ноде процесс цепи, и имеем ли мы право что-то про это сказать.
@@ -25,7 +25,7 @@ export type ChainFacts =
   | { state: 'unknown'; sentAt: string }
   | { state: 'down'; sentAt: string; error: string | null }
   /** `downLinks` (23.4): теги недоступных линков, поле есть только когда они есть. */
-  | { state: 'up'; sentAt: string; version: string | null; downLinks?: string[] }
+  | { state: 'up'; sentAt: string; version: string | null; downLinks?: string[]; onBackup?: { switchedAt?: string } }
   /**
    * E57: связи с нодой нет (offline, unreachable), а отчёт о цепи остался от
    * последнего опроса. Это не текущее знание: серым, «по последнему отчёту»,
@@ -66,7 +66,14 @@ export function chainFacts(
   if (chain.running) {
     const v = typeof chain.version === 'string' ? chain.version.trim() : '';
     const downLinks = downLinkTags(node);
-    return { state: 'up', sentAt, version: v === '' ? null : v, ...(downLinks.length > 0 ? { downLinks } : {}) };
+    const onBackup = failoverOf(node);
+    return {
+      state: 'up',
+      sentAt,
+      version: v === '' ? null : v,
+      ...(downLinks.length > 0 ? { downLinks } : {}),
+      ...(onBackup ? { onBackup } : {}),
+    };
   }
 
   const e = typeof chain.error === 'string' ? chain.error.trim() : '';

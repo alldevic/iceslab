@@ -1,8 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { Box, Text } from '@mantine/core';
 import type { StepLink } from '@/lib/domain/chainLinks';
-import { linkRank } from '@/lib/domain/chainLinks';
-import { DIM, FAINT, MOSS, RED, SNOW } from '@/lib/ui/tokens';
+import { linkRank, stepOnBackup } from '@/lib/domain/chainLinks';
+import { AMBER, DIM, FAINT, MOSS, RED, SNOW } from '@/lib/ui/tokens';
 import { relativeTime } from '@/lib/ui/relativeTime';
 
 const DISPLAY = "'Inter Variable', Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
@@ -33,9 +33,15 @@ export function LinkStatusText({ link }: { link: StepLink | undefined }) {
 export function StepLinks({ links }: { links: StepLink[] }) {
   const { t } = useTranslation();
   if (links.length === 0) return null;
+  const onBackup = stepOnBackup(links);
   return (
     <Box data-testid="step-links" style={{ paddingLeft: 38, width: '100%' }}>
       <Text style={{ fontFamily: DISPLAY, fontSize: 11, lineHeight: '15px', color: DIM }}>{t('cascadeEdit.backup.links.title')}</Text>
+      {onBackup && (
+        <Text data-testid="step-on-backup" style={{ fontFamily: DISPLAY, fontSize: 12, color: AMBER }}>
+          {t('cascadeEdit.backup.links.onBackup')}
+        </Text>
+      )}
       {links.map((l) => (
         <Box
           key={`${l.nodeId}:${l.tag}`}

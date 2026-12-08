@@ -26,6 +26,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"sort"
@@ -111,10 +112,12 @@ func (r *dialRing) add(tag string) {
 	t.n[i]++
 }
 
-func (t *tagRing) count(sec int64) int {
+func (t *tagRing) count(sec int64) int { return t.countWithin(sec, windowSeconds) }
+
+func (t *tagRing) countWithin(sec int64, window int) int {
 	total := 0
 	for i := range t.sec {
-		if t.sec[i] > sec-int64(windowSeconds) && t.sec[i] <= sec {
+		if t.sec[i] > sec-int64(window) && t.sec[i] <= sec {
 			total += t.n[i]
 		}
 	}
@@ -127,6 +130,18 @@ func (r *dialRing) pruneLocked(sec int64) {
 			delete(r.byTag, tag)
 		}
 	}
+}
+
+// countWithin is the tag's events in the last d (at most DialWindow).
+func (r *dialRing) countWithin(tag string, d time.Duration) int {
+	sec := r.now().Unix()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.byTag[tag]
+	if t == nil {
+		return 0
+	}
+	return t.countWithin(sec, int(d/time.Second))
 }
 
 // counts is every tag with at least one failed dial in the window.
@@ -167,6 +182,9 @@ type linkStats struct {
 	groups []*clashGroup
 	// cancel ends the poller of the config in force.
 	cancel context.CancelFunc
+	// fo (23.8) is the failover controller of the config in force, if any.
+	fo       *failover
+	foCancel context.CancelFunc
 }
 
 func newLinkStats(now func() time.Time) *linkStats {
@@ -180,19 +198,34 @@ func (s *linkStats) observe(line string) {
 		return
 	}
 	s.ring.add(tag)
-	// A group's own dial is the selected member's.
+	// A group's own dial is the selected member's, and that member's own
+	// selection when it is a group too (a pool under a selector), a few levels.
+	for range 3 {
+		member := s.selectedOf(tag)
+		if member == "" || member == tag {
+			return
+		}
+		s.ring.add(member)
+		tag = member
+	}
+}
+
+// selectedOf is the member the urltest or selector group `tag` has selected.
+func (s *linkStats) selectedOf(tag string) string {
 	s.mu.Lock()
-	member := ""
+	fo := s.fo
 	for _, g := range s.groups {
 		if g.name == tag {
-			member = g.now
-			break
+			now := g.now
+			s.mu.Unlock()
+			return now
 		}
 	}
 	s.mu.Unlock()
-	if member != "" && member != tag {
-		s.ring.add(member)
+	if fo != nil {
+		return fo.selectedOf(tag)
 	}
+	return ""
 }
 
 // clashSpec is what the applied chain config says about clash_api.
@@ -405,13 +438,40 @@ func (s *linkStats) reconfigure(parent context.Context, cfg []byte, onErr func(e
 	}
 }
 
-// stop ends the poller and forgets the groups; the dial ring stays (it ages out).
+// reconfigureFailover replaces the failover controller with one for cfg and
+// the block's settings (none when there is no selector group with a backup),
+// keeping the old one's counters. It runs after reconfigure.
+func (s *linkStats) reconfigureFailover(parent context.Context, cfg []byte, fo *dto.ChainFailover, log *slog.Logger, onErr func(error)) {
+	s.mu.Lock()
+	prev := s.fo
+	if s.foCancel != nil {
+		s.foCancel()
+		s.foCancel = nil
+	}
+	s.fo = newFailover(cfg, fo, s.ring, s.ring.now, log, prev)
+	f := s.fo
+	var ctx context.Context
+	if f != nil {
+		ctx, s.foCancel = context.WithCancel(parent)
+	}
+	s.mu.Unlock()
+	if f != nil {
+		go f.run(ctx, onErr)
+	}
+}
+
+// stop ends the pollers and forgets the groups; the dial ring stays (it ages out).
 func (s *linkStats) stop() {
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
 	}
+	if s.foCancel != nil {
+		s.foCancel()
+		s.foCancel = nil
+	}
+	s.fo = nil
 	s.groups = nil
 	s.mu.Unlock()
 }
@@ -423,9 +483,16 @@ func (s *linkStats) stop() {
 func (s *linkStats) snapshot() []dto.ChainLinkStat {
 	counts := s.ring.counts()
 	s.mu.Lock()
+	fo := s.fo
 	defer s.mu.Unlock()
 	var out []dto.ChainLinkStat
 	seen := map[string]bool{}
+	if fo != nil {
+		for _, r := range fo.rows(counts) {
+			out = append(out, r)
+			seen[r.Tag] = true
+		}
+	}
 	for _, g := range s.groups {
 		out = append(out, dto.ChainLinkStat{Tag: g.name, Now: g.now, FailedDials2m: counts[g.name]})
 		seen[g.name] = true

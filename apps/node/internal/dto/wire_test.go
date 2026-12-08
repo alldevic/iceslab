@@ -64,6 +64,7 @@ func wirePairs() []wirePair {
 		{"GeoStatus", GeoStatusDto{}},
 		{"NodeChain", NodeChain{}},
 		{"ChainLinkIngress", ChainLinkIngress{}},
+		{"ChainFailover", ChainFailover{}},
 		{"ChainTunnel", ChainTunnel{}},
 		// Optional halves in Go, a union of three interfaces in TypeScript.
 		{"ChainUserCoreXray|ChainUserCoreHysteria|ChainUserCoreAmneziawg|ChainUserCoreSingbox", ChainUserCore{}},
