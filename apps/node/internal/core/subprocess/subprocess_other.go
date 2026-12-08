@@ -11,6 +11,8 @@ import "os/exec"
 
 func setProcessGroup(_ *exec.Cmd) {}
 
+func setOwnGroup(_ *exec.Cmd) {}
+
 func terminateGroup(cmd *exec.Cmd) error {
 	return cmd.Process.Kill()
 }

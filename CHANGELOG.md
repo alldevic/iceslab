@@ -7,6 +7,25 @@ All notable changes to Iceslab are documented here. Format loosely follows
 
 ### Added
 
+- **The cascade chain survives an agent restart; the agent updates in place**
+  (milestone 23.6). The chain's sing-box no longer dies with the agent: it is
+  started in a systemd scope of its own (`iceslab-chain-*.scope`, outside the
+  agent's cgroup, its output in `/etc/iceslab-node/chain/chain.log`), with a pid
+  file (`chain/chain.pid`: pid, start time, sha256 of its config) beside the
+  config. A restarted agent adopts a live chain whose command line is ours and
+  whose config is byte for byte the pushed block's: it supervises it and starts
+  nothing; a chain on another config is replaced, a dead one is started, an
+  adopted one that exits is restarted with the usual growing pause. Other cores
+  behave as before (the unit keeps `KillMode=control-group`, spelled out).
+  `install-iceslab-node.sh --upgrade` builds and replaces only the agent binary
+  and restarts only the agent: `/etc/iceslab-node`, the unit, the firewall and
+  the cores are not touched, no payload or token (cores only when named with
+  `--engines`). `--reset` and `--uninstall` stop the chain, which no longer
+  stops with the agent; so does nothing else: `systemctl stop iceslab-node`
+  leaves it running. The first upgrade from an agent older than this one
+  restarts the chain once (it is still in the old agent's cgroup); the
+  installer says so. Where `systemd-run --scope` is not usable the agent logs a
+  warning and the chain dies with the agent, as before.
 - **Large geo files** (milestone 22.1). A set's file may be up to
   `GEO_FILE_MAX_BYTES` (128 MiB by default, at most 192 MiB; the screen takes
   the value from the panel): runetfreedom's `geosite.dat` (91 MB) is accepted

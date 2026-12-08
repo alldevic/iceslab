@@ -46,9 +46,15 @@ func TestEveryCoreSpawnsUnderTheSharedRestartPolicy(t *testing.T) {
 	// The chain is the one explicit exception: it restarts without a cap
 	// (m21.4 A; the 21.1 stand left it down after five crashes although its
 	// binary was restored, and it carries every entry protocol's channels).
-	chainSrc, err := os.ReadFile(filepath.FromSlash("../../chain/chain.go"))
-	if err != nil {
-		t.Fatal(err)
+	// Its subprocess config moved to survive.go with 23.6 (newProc); chain.go
+	// is read as well so a MaxRestarts cannot hide in either.
+	var chainSrc []byte
+	for _, f := range []string{"chain.go", "survive.go"} {
+		b, err := os.ReadFile(filepath.FromSlash("../../chain/" + f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		chainSrc = append(chainSrc, b...)
 	}
 	if !strings.Contains(string(chainSrc), "RestartForever: true,") || strings.Contains(string(chainSrc), "MaxRestarts:") {
 		t.Errorf("the chain must restart without a cap and carry no MaxRestarts")

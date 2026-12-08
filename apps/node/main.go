@@ -123,6 +123,10 @@ func main() {
 		// The agent's lifetime: the chain process must not die with the push
 		// request that started it (E21).
 		Lifetime: ctx,
+		// 23.6: the chain outlives the agent (its own systemd scope, its output
+		// in a file, a pid file beside the config) and a restarted agent adopts
+		// it. SIGTERM to the agent ends the agent, not the chain.
+		Survive: true,
 		// Phase 8: a leg tunnel's UDP port on its receiving end, and what
 		// arrives on the interface (the leg's link-in on the inner address).
 		OpenTunnel: func(c context.Context, iface string, listenPort int) {

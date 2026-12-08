@@ -20,6 +20,13 @@ func setProcessGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 }
 
+// setOwnGroup is setProcessGroup for a Detached process: its own group, so Stop
+// reaches the whole of it, and NO Cancel: ctx ends with the agent and must not
+// end the process.
+func setOwnGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
 func terminateGroup(cmd *exec.Cmd) error {
 	return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 }

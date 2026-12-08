@@ -181,6 +181,7 @@ func runUninstallWith(t *testing.T, o uninstallOpts) uninstallRun {
 		"KNOWN_ENGINES=\"xray singbox hysteria amneziawg mtproto mtprotoproxy wireguard mieru naive\"\n" +
 		"CORE_PROCESSES=\"xray sing-box hysteria mtg caddy-naive mita\"\n" +
 		"MTPROTOPROXY_SCRIPT_PATH=/nonexistent/mtprotoproxy.py\n" +
+		"CHAIN_CONFIG_PATH=/etc/iceslab-node/chain/config.json\n" + installerFunc(t, "stop_chain") +
 		installerFunc(t, "bootstrap_of") + installerFunc(t, "stop_cores") + installerFunc(t, "remove_cores") +
 		isolated(installerFunc(t, "do_uninstall"), machine) + installerFunc(t, "uninstall_all") +
 		// After the installer's own: what is on this fake machine.
@@ -305,8 +306,17 @@ func TestKeepCoresTouchesNoCore(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("%v\n%s", r.err, r.out)
 	}
+	// The one pkill allowed is the agent's own chain (23.6: it no longer stops
+	// with the agent, so the wipe stops it); a core's is not.
+	var calls []string
+	for _, l := range strings.Split(r.calls, "\n") {
+		if !strings.HasPrefix(l, "pkill ") || !strings.Contains(l, "run -c /etc/iceslab-node/chain/config.json") {
+			calls = append(calls, l)
+		}
+	}
+	kept := strings.Join(calls, "\n")
 	for _, not := range []string{"bootstrap ", "pkill ", "awg-quick ", "wg-quick "} {
-		if at(r.calls, not) != -1 {
+		if at(kept, not) != -1 {
 			t.Errorf("--keep-cores ran %q:\n%s", not, r.calls)
 		}
 	}

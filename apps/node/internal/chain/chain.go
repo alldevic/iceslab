@@ -33,9 +33,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/icecompany-tech/iceslab/apps/node/internal/atomicfile"
-	"github.com/icecompany-tech/iceslab/apps/node/internal/core/subprocess"
 	"github.com/icecompany-tech/iceslab/apps/node/internal/dto"
 )
 
@@ -101,6 +101,22 @@ type Config struct {
 	// OpenTunnel opens the firewall for a tunnel: its UDP port when
 	// listenPort > 0, and what arrives on the interface. Nil opens nothing.
 	OpenTunnel func(ctx context.Context, iface string, listenPort int)
+
+	// Survive (23.6) makes the chain process outlive the agent and a restarted
+	// agent adopt it; see survive.go. Off, the chain is bound to Lifetime and
+	// dies with the agent, as before. The agent turns it on.
+	Survive bool
+	// PidFile and LogFile default to chain.pid and chain.log beside ConfigPath.
+	PidFile string
+	LogFile string
+	// Launcher overrides the argv prefix a Survive chain is started under (the
+	// systemd-run --scope probe and prefix by default). Tests return nil.
+	Launcher func() []string
+	// AdoptPoll and AdoptBackoff are the pace of an adopted process's liveness
+	// poll (1 s) and of the pause before its respawn (DefaultRestartBackoff);
+	// fields only so tests need not wait.
+	AdoptPoll    time.Duration
+	AdoptBackoff time.Duration
 }
 
 type Manager struct {
@@ -114,8 +130,12 @@ type Manager struct {
 	applyMu sync.Mutex
 
 	mu sync.Mutex
-	// proc is the running engine, nil when no chain is in force.
-	proc *subprocess.Subprocess
+	// proc is the running engine, nil when no chain is in force: a process this
+	// agent started, or one an earlier agent left and this one adopted.
+	proc engine
+
+	scopeOnce sync.Once
+	scopeOK   bool
 	// socks is the last accepted set of listeners, which is what the reserved
 	// ports are reported from. Cleared when the chain is stopped.
 	socks []dto.ChainSocks
@@ -344,8 +364,21 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		return m.fail(err)
 	}
 
-	if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
-		return m.fail(err)
+	// 23.6: a chain an earlier agent left running. On the very same config it
+	// is adopted below and nothing is written or restarted; on another one it is
+	// stopped below, before the new process takes the ports.
+	m.mu.Lock()
+	fresh := m.proc == nil
+	m.mu.Unlock()
+	var leftover *adopted
+	var adoptIt bool
+	if fresh {
+		leftover, adoptIt = m.adoptCandidate(block.Config)
+	}
+	if !adoptIt {
+		if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
+			return m.fail(err)
+		}
 	}
 
 	// Accepted: the config the engine approved is on disk and names these
@@ -366,6 +399,8 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	m.mu.Unlock()
 	if old != nil {
 		_ = old.Stop(context.Background())
+	} else if !adoptIt {
+		m.reapOrphan(leftover)
 	}
 
 	// The tunnels BEFORE the process: its legs are bound to their interfaces
@@ -376,20 +411,18 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		return m.fail(fmt.Errorf("raise the leg tunnels: %w", err))
 	}
 
-	proc := subprocess.New(subprocess.Config{
-		Name:   "chain",
-		Binary: m.cfg.BinaryPath,
-		Args:   []string{"run", "-c", m.cfg.ConfigPath},
-		Logger: m.cfg.Logger,
-		// Not under the five-restart policy of the user cores (the one
-		// exception, see TestEveryCoreSpawnsUnderTheSharedRestartPolicy): the
-		// chain carries the channels of every entry protocol, and on the 21.1
-		// stand it stayed down after the cap although its binary was back. It
-		// is respawned without a limit, the pause growing to a minute; the
-		// healthcheck says "not running" for as long as it is down.
-		RestartForever: true,
-		RestartBackoff: subprocess.DefaultRestartBackoff,
-	})
+	if adoptIt {
+		m.mu.Lock()
+		m.proc = leftover
+		m.mu.Unlock()
+		m.adopt(leftover)
+		m.readVersion(ctx)
+		m.cfg.Logger.Info("chain adopted, the running process was left alone",
+			"pid", leftover.rec.PID, "ways-out", len(block.Socks), "config", m.cfg.ConfigPath)
+		return nil
+	}
+
+	proc := m.newProc()
 	// The agent's lifetime, not ctx: ctx is the push request's and dies with
 	// the response (see Config.Lifetime). ctx still bounds the check above and
 	// the version read below, which are part of answering the request.
@@ -451,6 +484,8 @@ func (m *Manager) stop(why string) error {
 	if proc != nil {
 		_ = proc.Stop(context.Background())
 	}
+	// And a process an earlier agent left that this one never took up.
+	m.reapLeftover()
 	// No chain, no legs, no tunnels under them.
 	if err := m.sweepTunnels(context.Background(), nil); err != nil {
 		m.cfg.Logger.Warn("taking the leg tunnels down with the chain", "err", err)

@@ -104,6 +104,7 @@ The flags a panel's command uses, for reading or adjusting it:
 | `--ssh-port <port>` | The port sshd listens on, default `22`: every SSH firewall rule and the fail2ban jail use it. The port of the current session is allowed too. |
 | `--realistic-fallback` | A real-looking fallback for probes. |
 | `--reset` | Wipe a previous install on this VPS first. |
+| `--upgrade` | Update the agent in place: build the new agent from the checkout, replace the binary and restart the agent, nothing else. `/etc/iceslab-node` (env, mTLS keys, the stored push, firewall rules), the unit, the firewall and the cores stay; no payload or token. The cascade chain keeps running through the restart and the new agent adopts it (the first upgrade from an agent older than 23.6 restarts it once). Cores are touched only when named: `--upgrade --engines singbox`. `systemctl stop iceslab-node` leaves the chain running too; `--reset` and `--uninstall` stop it. |
 | `--uninstall` | Remove the agent, its cores and the firewall rules it opened (`--keep-cores` leaves the cores, and their rules). Your own `/etc/fail2ban/jail.local` stays; so does ufw's forward policy, which an AmneziaWG install set to ACCEPT. Packages and tools the installer added stay too (`wireguard-tools`, `fail2ban`, git, curl, unzip, the AmneziaWG build tools, Go in `/usr/local/go`), and so do ufw, still enabled, and its SSH rule, so you keep access. |
 | `--help` | Print the flags and leave: no root needed, nothing is touched. |
 

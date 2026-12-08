@@ -1,0 +1,423 @@
+package chain
+
+// 23.6: the chain survives the agent.
+//
+// Until now the chain process died with the agent: it lived in the agent's
+// cgroup, the unit's default KillMode kills a cgroup, and the agent's own
+// shutdown cancelled the context the process was bound to. So every restart of
+// the agent, an update included, cut every connection riding the cascade on the
+// node, and an in-place agent update was not something the installer could offer.
+//
+// The design, and why it is this one:
+//
+//   - The chain is started under `systemd-run --scope`: a transient scope is a
+//     cgroup of its own, so `systemctl restart iceslab-node` (KillMode left at
+//     its default, control-group) kills the agent's cgroup and not the chain's.
+//     The alternative, KillMode=process on the agent's unit, would spare EVERY
+//     core process, not only the chain: an agent that crashed or was OOM-killed
+//     would leave xray and hysteria running on stale config while the next agent
+//     start spawns a second copy onto the same ports. Only the chain is meant
+//     to outlive the agent, so only the chain leaves the cgroup.
+//   - The process is Detached (core/subprocess): not bound to the agent's
+//     context, its output in a file the agent tails, not a pipe that closes
+//     with the agent and kills the process with SIGPIPE on its next line.
+//   - A pid file beside the config says which process is ours: pid, its start
+//     time (a recycled pid is not it), and the sha256 of the config it was
+//     started on. The agent, on the first push that carries a chain block,
+//     adopts a live process whose cmdline is exactly `<sing-box> run -c <our
+//     config>`, whose start time matches, and whose config (the record and the
+//     file on disk) is byte for byte the block's: it supervises it and starts
+//     nothing. Any other case is what it was: the old process is stopped and a
+//     new one started.
+//   - An adopted process is not our child, so no Wait: it is polled. On its
+//     death the supervisor starts a fresh one, with the backoff of the
+//     RestartForever policy (2 s doubling to a minute).
+//
+// Everything is gated by Config.Survive; unset (tests, a dev box) the chain is
+// what it was and dies with the agent.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/icecompany-tech/iceslab/apps/node/internal/atomicfile"
+	"github.com/icecompany-tech/iceslab/apps/node/internal/core/subprocess"
+)
+
+// pidRecord is what the pid file holds.
+type pidRecord struct {
+	PID    int
+	Start  uint64 // /proc/<pid>/stat field 22, clock ticks since boot
+	SHA    string // sha256 hex of the config the process was started on
+	Config string
+}
+
+func (r pidRecord) encode() []byte {
+	return []byte(fmt.Sprintf("pid=%d\nstart=%d\nsha=%s\nconfig=%s\n", r.PID, r.Start, r.SHA, r.Config))
+}
+
+func parsePidRecord(b []byte) (pidRecord, bool) {
+	var r pidRecord
+	seen := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "pid":
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 1 {
+				return r, false
+			}
+			r.PID = n
+			seen++
+		case "start":
+			n, err := strconv.ParseUint(v, 10, 64)
+			if err != nil {
+				return r, false
+			}
+			r.Start = n
+			seen++
+		case "sha":
+			r.SHA = v
+			seen++
+		case "config":
+			r.Config = v
+		}
+	}
+	return r, seen == 3 && r.SHA != ""
+}
+
+func shaHex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *Manager) pidPath() string {
+	if m.cfg.PidFile != "" {
+		return m.cfg.PidFile
+	}
+	return filepath.Join(filepath.Dir(m.cfg.ConfigPath), "chain.pid")
+}
+
+func (m *Manager) logPath() string {
+	if m.cfg.LogFile != "" {
+		return m.cfg.LogFile
+	}
+	return filepath.Join(filepath.Dir(m.cfg.ConfigPath), "chain.log")
+}
+
+// recordStart is Subprocess.OnStart: the process the agent just spawned, and the
+// config it was spawned on, go into the pid file.
+func (m *Manager) recordStart(pid int) {
+	start, ok := procStart(pid)
+	cfg, err := os.ReadFile(m.cfg.ConfigPath)
+	if !ok || err != nil {
+		m.cfg.Logger.Warn("chain: cannot record the process for adoption, an agent restart will restart it",
+			"pid", pid, "readStart", ok, "readConfig", err)
+		_ = os.Remove(m.pidPath())
+		return
+	}
+	rec := pidRecord{PID: pid, Start: start, SHA: shaHex(cfg), Config: m.cfg.ConfigPath}
+	if err := atomicfile.Write(m.pidPath(), rec.encode(), 0o600); err != nil {
+		m.cfg.Logger.Warn("chain: cannot write the pid file", "path", m.pidPath(), "err", err)
+	}
+}
+
+// liveRecord is the pid file's process, when it is alive and is OUR sing-box on
+// OUR config: same start time (a recycled pid has another), cmdline
+// `<binary> run -c <config>`. The executable behind /proc/<pid>/exe is not
+// compared: an upgrade replaces the file ("(deleted)") and the cmdline is what
+// names the binary and the config.
+func (m *Manager) liveRecord() (pidRecord, bool) {
+	b, err := os.ReadFile(m.pidPath())
+	if err != nil {
+		return pidRecord{}, false
+	}
+	rec, ok := parsePidRecord(b)
+	if !ok || m.cfg.BinaryPath == "" {
+		return rec, false
+	}
+	start, alive := procStart(rec.PID)
+	if !alive || start != rec.Start {
+		return rec, false
+	}
+	argv, ok := procCmdline(rec.PID)
+	n := len(argv)
+	if !ok || n < 4 || argv[n-3] != "run" || argv[n-2] != "-c" || argv[n-1] != m.cfg.ConfigPath {
+		return rec, false
+	}
+	// `<binary> run -c <config>`; a script the kernel started through its
+	// interpreter reads `<interp> <binary> run -c <config>`, so the binary may
+	// also be the second word.
+	if argv[0] != m.cfg.BinaryPath && !(n == 5 && argv[1] == m.cfg.BinaryPath) {
+		return rec, false
+	}
+	return rec, true
+}
+
+// adoptCandidate looks for a chain process left by an earlier agent. It returns
+// it as an adopted process, and whether it runs exactly cfg. The caller adopts
+// it when it does, and stops it otherwise: a chain running another config is
+// not one to leave holding the ports.
+func (m *Manager) adoptCandidate(cfg []byte) (ad *adopted, same bool) {
+	if !m.cfg.Survive {
+		return nil, false
+	}
+	rec, ok := m.liveRecord()
+	if !ok {
+		_ = os.Remove(m.pidPath())
+		return nil, false
+	}
+	ad = newAdopted(rec, m.cfg.AdoptPoll)
+	onDisk, err := os.ReadFile(m.cfg.ConfigPath)
+	same = err == nil && rec.SHA == shaHex(cfg) && shaHex(onDisk) == rec.SHA
+	return ad, same
+}
+
+// engine is what the manager supervises: a process it started or one it adopted.
+type engine interface {
+	Running() bool
+	Stop(ctx context.Context) error
+	ExitReason() string
+}
+
+// adopted is a chain process the agent did not start. It is not our child, so
+// it is polled, not waited on.
+type adopted struct {
+	rec  pidRecord
+	poll time.Duration
+
+	mu       sync.Mutex
+	stopping bool
+	gone     chan struct{} // closed once the process is gone
+	stopTail chan struct{}
+	exitedAt time.Time
+}
+
+func newAdopted(rec pidRecord, poll time.Duration) *adopted {
+	if poll <= 0 {
+		poll = time.Second
+	}
+	return &adopted{rec: rec, poll: poll, gone: make(chan struct{}), stopTail: make(chan struct{})}
+}
+
+func (a *adopted) alive() bool {
+	start, ok := procStart(a.rec.PID)
+	return ok && start == a.rec.Start
+}
+
+func (a *adopted) Running() bool {
+	select {
+	case <-a.gone:
+		return false
+	default:
+	}
+	return a.alive()
+}
+
+func (a *adopted) ExitReason() string {
+	return fmt.Sprintf("the chain process %d, adopted after an agent restart, exited", a.rec.PID)
+}
+
+// watch polls until the process is gone, then reports unless it was stopped.
+func (a *adopted) watch(onExit func()) {
+	t := time.NewTicker(a.poll)
+	defer t.Stop()
+	for range t.C {
+		if a.alive() {
+			continue
+		}
+		a.mu.Lock()
+		stopping := a.stopping
+		a.exitedAt = time.Now()
+		a.mu.Unlock()
+		close(a.gone)
+		close(a.stopTail)
+		if !stopping {
+			onExit()
+		}
+		return
+	}
+}
+
+// Stop is SIGTERM to the group, then SIGKILL after the same grace period as a
+// child's Stop.
+func (a *adopted) Stop(context.Context) error {
+	a.mu.Lock()
+	a.stopping = true
+	a.mu.Unlock()
+	if !a.alive() {
+		return nil
+	}
+	signalGroup(a.rec.PID, false)
+	deadline := time.Now().Add(subprocess.StopGracePeriod)
+	for time.Now().Before(deadline) {
+		if !a.alive() {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	signalGroup(a.rec.PID, true)
+	for i := 0; i < 100 && a.alive(); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	return fmt.Errorf("chain process %d did not stop within %s, killed", a.rec.PID, subprocess.StopGracePeriod)
+}
+
+// adopt puts an adopted process under supervision: its log file tailed from the
+// end, and a respawn when it dies.
+func (m *Manager) adopt(ad *adopted) {
+	var from int64
+	if st, err := os.Stat(m.logPath()); err == nil {
+		from = st.Size()
+	}
+	w := subprocess.NewLogWriter(m.cfg.Logger, slog.LevelError, "chain")
+	go subprocess.TailFile(m.logPath(), from, w, ad.stopTail, 0, 0)
+	go ad.watch(func() { m.respawnAfter(ad) })
+}
+
+// respawnAfter is the RestartForever policy for an adopted process that died:
+// a fresh process after a pause growing from DefaultRestartBackoff to
+// MaxRestartBackoff, retried while the exec fails, abandoned when an Apply
+// replaced or withdrew the chain meanwhile or the agent is going down.
+func (m *Manager) respawnAfter(ad *adopted) {
+	m.cfg.Logger.Warn("chain: the adopted process exited, starting a new one", "pid", ad.rec.PID)
+	backoff := subprocess.DefaultRestartBackoff
+	if m.cfg.AdoptBackoff > 0 {
+		backoff = m.cfg.AdoptBackoff
+	}
+	for {
+		t := time.NewTimer(backoff)
+		select {
+		case <-m.cfg.Lifetime.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		m.applyMu.Lock()
+		m.mu.Lock()
+		cur := m.proc
+		m.mu.Unlock()
+		if cur != engine(ad) {
+			m.applyMu.Unlock()
+			return
+		}
+		proc := m.newProc()
+		err := proc.Start(m.cfg.Lifetime)
+		if err == nil {
+			m.mu.Lock()
+			m.proc = proc
+			m.mu.Unlock()
+			m.applyMu.Unlock()
+			return
+		}
+		m.applyMu.Unlock()
+		m.cfg.Logger.Error("chain: starting a process after the adopted one exited failed", "err", err)
+		if backoff *= 2; backoff > subprocess.MaxRestartBackoff {
+			backoff = subprocess.MaxRestartBackoff
+		}
+	}
+}
+
+// reapOrphan stops a chain process left by an earlier agent that this agent is
+// not going to keep (another config, or no chain at all), and forgets the record.
+func (m *Manager) reapOrphan(ad *adopted) {
+	if ad != nil {
+		m.cfg.Logger.Info("chain: stopping the process an earlier agent left, it runs another config", "pid", ad.rec.PID)
+		_ = ad.Stop(context.Background())
+	}
+	_ = os.Remove(m.pidPath())
+}
+
+// reapLeftover is reapOrphan for the callers that have no candidate in hand:
+// the chain is being withdrawn, or a fresh process is about to take the ports.
+func (m *Manager) reapLeftover() {
+	if !m.cfg.Survive {
+		return
+	}
+	var ad *adopted
+	if rec, ok := m.liveRecord(); ok {
+		ad = newAdopted(rec, m.cfg.AdoptPoll)
+	}
+	m.reapOrphan(ad)
+}
+
+// newProc is the Subprocess every fresh chain start uses.
+func (m *Manager) newProc() *subprocess.Subprocess {
+	cfg := subprocess.Config{
+		Name:   "chain",
+		Binary: m.cfg.BinaryPath,
+		Args:   []string{"run", "-c", m.cfg.ConfigPath},
+		Logger: m.cfg.Logger,
+		// Not under the five-restart policy of the user cores (the one
+		// exception, see TestEveryCoreSpawnsUnderTheSharedRestartPolicy): the
+		// chain carries the channels of every entry protocol, and on the 21.1
+		// stand it stayed down after the cap although its binary was back. It
+		// is respawned without a limit, the pause growing to a minute; the
+		// healthcheck says "not running" for as long as it is down.
+		RestartForever: true,
+		RestartBackoff: subprocess.DefaultRestartBackoff,
+	}
+	if m.cfg.Survive {
+		cfg.Detached = true
+		cfg.LogFile = m.logPath()
+		cfg.Launcher = m.launcher
+		cfg.OnStart = m.recordStart
+	}
+	return subprocess.New(cfg)
+}
+
+// launcher is the argv prefix of a spawn: a transient scope when systemd can
+// give one, else nothing (the chain then lives in the agent's cgroup and an
+// agent restart cuts it, said once in the log).
+func (m *Manager) launcher() []string {
+	if m.cfg.Launcher != nil {
+		return m.cfg.Launcher()
+	}
+	m.scopeOnce.Do(func() { m.scopeOK = probeScope(m.cfg) })
+	if !m.scopeOK {
+		return nil
+	}
+	return []string{"systemd-run", "--scope", "--quiet", "--collect",
+		"--unit=iceslab-chain-" + strconv.FormatInt(time.Now().UnixMilli(), 10),
+		"--description=Iceslab cascade chain (outlives iceslab-node)", "--"}
+}
+
+// probeScope runs a no-op in a transient scope once: systemd-run is there, the
+// machine is booted by systemd and the agent's sandbox lets it reach the manager.
+// A chain started under a scope that cannot start would never come up, which is
+// worse than a chain that dies with the agent, so the question is asked first.
+func probeScope(cfg Config) bool {
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return false
+	}
+	if st, err := os.Stat("/run/systemd/system"); err != nil || !st.IsDir() {
+		return false
+	}
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := cfg.Run(ctx, "systemd-run", "--scope", "--quiet", "--collect",
+		"--unit=iceslab-chain-probe-"+strconv.Itoa(os.Getpid()), "--", truePath)
+	if err != nil {
+		cfg.Logger.Warn("chain: systemd-run --scope is not usable here, the chain will NOT survive an agent restart",
+			"err", err, "out", strings.TrimSpace(string(out)))
+		return false
+	}
+	return true
+}

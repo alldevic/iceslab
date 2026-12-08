@@ -115,6 +115,33 @@ The `-X main.version` part is the version the agent reports to the panel: a
 release tag, or the short commit between releases. Without it the agent says
 `dev`. The installer builds it the same way.
 
+## Updating the agent without cutting the cascade
+
+```bash
+sudo bash <(curl -fsSL .../install-iceslab-node.sh) --upgrade
+```
+
+Builds the new agent, replaces `/usr/local/bin/iceslab-node` and restarts the
+agent; `/etc/iceslab-node`, the unit, the firewall and the cores are left alone
+(`--upgrade --engines singbox` also re-runs the named cores' bootstraps). The
+cascade chain (its own sing-box) is not part of that restart:
+
+- it runs in a transient systemd scope (`iceslab-chain-*.scope`), not in the
+  agent's cgroup, with its log in `/etc/iceslab-node/chain/chain.log` and its
+  identity (pid, start time, sha256 of its config) in `chain/chain.pid`;
+- the restarted agent adopts it when the command line is its own
+  (`<sing-box> run -c /etc/iceslab-node/chain/config.json`), the start time
+  matches the record and the config's sha256 equals the pushed block's. Nothing
+  is restarted and the connections riding the cascade stay up. Another config
+  stops the old process and starts a new one; a dead process is started; an
+  adopted process that exits is restarted (2 s growing to a minute);
+- `systemctl stop iceslab-node` stops the agent only. To take the chain down:
+  `systemctl stop 'iceslab-chain-*.scope'` (`--reset` and `--uninstall` do);
+- other cores are unchanged: they live in the agent's cgroup and stop with it;
+- the first upgrade from an agent older than 23.6 restarts the chain once. If
+  `systemd-run --scope` does not work on the node the agent says so in its log
+  and the chain dies with the agent, as before.
+
 ## Run
 
 ```bash

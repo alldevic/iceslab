@@ -223,7 +223,7 @@ func TestARefusedReinstallNeverReachesTheToken(t *testing.T) {
 	} {
 		prog := "set -euo pipefail\nlog() { echo \"log: $*\"; }\nwarn() { :; }\nfail() { echo \"fail: $*\"; exit 1; }\n" +
 			installerFunc(t, "confirm_reinstall") +
-			"EXISTING_INSTALL=1\nRESET=0\nTTY_DEV='" + c.tty + "'\n" + c.vars + "\n" +
+			"EXISTING_INSTALL=1\nRESET=0\nUPGRADE=0\nTTY_DEV='" + c.tty + "'\n" + c.vars + "\n" +
 			"confirm_reinstall\ncurl --proto '=https' https://panel.example.com/api/internal/bootstrap/bs_secret\n"
 		_ = os.Remove(calls)
 		cmd := exec.Command(bash, "-c", prog)

@@ -187,6 +187,24 @@
 #     # their protocol rules stay too then.
 #
 # Without either flag, an existing install triggers an interactive prompt.
+#
+# === UPGRADE IN PLACE ===
+#
+#   bash <(curl -fsSL .../install-iceslab-node.sh) --upgrade
+#     # replaces the agent binary (built from the checkout of ICESLAB_NODE_REF)
+#     # and restarts the agent, nothing else: /etc/iceslab-node (env, mTLS keys,
+#     # the stored push, firewall-rules), the unit, the firewall and the cores
+#     # stay as they are, and it needs no payload or bootstrap token. The
+#     # cascade chain (its own sing-box process, in a systemd scope of its own)
+#     # keeps running through the agent's restart and is adopted by the new
+#     # agent, so connections riding the cascade are not cut. Cores are not
+#     # touched unless named: --upgrade --engines singbox,xray runs those cores'
+#     # bootstraps (the panel's own core versions are the node page's business).
+#     # Stopping the agent on its own (systemctl stop iceslab-node) leaves the
+#     # chain running too; --reset and --uninstall stop it.
+#     # One exception, once: an agent older than this feature keeps its chain in
+#     # its own cgroup, so the FIRST upgrade from such an agent restarts the
+#     # chain with it (the installer says so). Later upgrades do not.
 
 set -euo pipefail
 
@@ -529,6 +547,7 @@ PAYLOAD=""
 PANEL_URL=""
 BOOTSTRAP_TOKEN=""
 RESET=0
+UPGRADE=0
 UNINSTALL=0
 KEEP_CORES=0
 # UFW lock-down. When set, only this IP/CIDR (or comma-list) is allowed to
@@ -624,6 +643,9 @@ do_uninstall() {
   log "Stopping iceslab-node service (if running)"
   systemctl stop iceslab-node 2>/dev/null || true
   systemctl disable iceslab-node 2>/dev/null || true
+  # The chain outlives the agent (its own scope): a wipe must take it down, or
+  # it keeps its ports on a config nobody owns any more.
+  stop_chain
 
   log "Removing systemd unit + drop-ins"
   rm -f /etc/systemd/system/iceslab-node.service
@@ -770,6 +792,69 @@ find_ssh_connection() {
   return 0
 }
 
+# stop_chain: the cascade chain's sing-box, which no longer dies with the agent
+# (23.6). Its transient scope(s) first, then whatever still runs the agent's
+# chain config, by its command line (a chain a pre-23.6 agent started has no scope).
+CHAIN_CONFIG_PATH=/etc/iceslab-node/chain/config.json
+stop_chain() {
+  local u
+  for u in $(systemctl list-units --plain --no-legend --all 'iceslab-chain-*.scope' 2>/dev/null | awk '{print $1}' || true); do
+    systemctl stop "$u" >/dev/null 2>&1 || true
+  done
+  pkill -TERM -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do
+    pgrep -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || return 0
+    sleep 1
+  done
+  pkill -KILL -f -- "run -c $CHAIN_CONFIG_PATH" >/dev/null 2>&1 || true
+}
+
+# upgrade_tail (--upgrade): the agent binary is already replaced. Optionally the
+# cores named by --engines, then restart the agent and only the agent.
+upgrade_tail() {
+  local chain_before="" chain_pid="" ready=false i
+  FAILED_ENGINES=()
+  step "Upgrade in place (/etc/iceslab-node kept)"
+  chain_pid=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null | head -n1 || true)
+  chain_before="$chain_pid"
+  if [[ -n "$chain_pid" && ! -f /etc/iceslab-node/chain/chain.pid ]]; then
+    warn "the running chain (pid $chain_pid) was started by an agent older than the one this installs: it is in the agent's own cgroup and restarts with it, ONCE. Upgrades after this one leave it running."
+  fi
+  if [[ ${#ENGINES[@]} -gt 0 ]]; then
+    export HYSTERIA_PORT_RANGE="$HY_PORT_RANGE"
+    install_engines "$ICESLAB_NODE_DIR/apps/node/scripts"
+  fi
+  log "Restarting iceslab-node (the agent only)"
+  systemctl restart iceslab-node.service
+  for i in $(seq 1 30); do
+    if systemctl is-active --quiet iceslab-node 2>/dev/null && ! systemctl is-failed --quiet iceslab-node 2>/dev/null; then
+      ready=true
+      break
+    fi
+    sleep 1
+  done
+  if $ready; then
+    ok "iceslab-node ${AGENT_VERSION} active in ${i}s"
+  else
+    warn "iceslab-node did NOT reach active state. Check: journalctl -u iceslab-node -f"
+  fi
+  chain_pid=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null | head -n1 || true)
+  if [[ -n "$chain_before" ]]; then
+    if [[ "$chain_pid" == "$chain_before" ]]; then
+      ok "the cascade chain kept running (pid $chain_pid)"
+    else
+      warn "the cascade chain was restarted (pid ${chain_before} -> ${chain_pid:-none})"
+    fi
+  fi
+  printf '\n  Upgraded    agent %s; kept /etc/iceslab-node, the unit, the firewall and the cores\n' "$AGENT_VERSION"
+  printf '  Logs        journalctl -u iceslab-node -f -o short-iso\n\n'
+  if [[ ${#FAILED_ENGINES[@]} -gt 0 ]]; then
+    warn "not every core went on: ${FAILED_ENGINES[*]}"
+    exit 1
+  fi
+  $ready
+}
+
 # The processes of the cores our bootstraps install, by name.
 CORE_PROCESSES="xray sing-box hysteria mtg caddy-naive mita"
 # mtprotoproxy runs as python3: not found by name, but by its script's path.
@@ -909,6 +994,8 @@ TTY_DEV=/dev/tty
 confirm_reinstall() {
   local ans
   [[ $EXISTING_INSTALL -eq 1 ]] || return 0
+  # --upgrade is the existing install's own update: nothing is wiped, nothing asked.
+  [[ $UPGRADE -eq 0 ]] || return 0
   if [[ $RESET -eq 1 ]]; then
     log "--reset given: wiping previous installation"
     return 0
@@ -1273,6 +1360,8 @@ while [[ $# -gt 0 ]]; do
     # "overwrite? [y/N]" prompt; non-interactive runs (no tty) abort.
     --reset)         RESET=1; shift ;;
     --uninstall)     UNINSTALL=1; shift ;;
+    # In-place update of the agent binary, state kept, see UPGRADE IN PLACE.
+    --upgrade)       UPGRADE=1; shift ;;
     # With --uninstall: leave the cores on the machine (the behaviour before
     # E41), for an operator who keeps them themselves.
     --keep-cores)    KEEP_CORES=1; shift ;;
@@ -1304,6 +1393,15 @@ done
 # refused here cost nothing on any host, root or not, and never the one-shot
 # bootstrap token. --uninstall skips them: an install-only flag standing between
 # the operator and an uninstall is the same mistake as spending the token.
+if [[ $UPGRADE -eq 1 ]]; then
+  # An upgrade keeps what the node is registered with: a payload, a bootstrap
+  # token, a reset or an uninstall alongside it is a different operation, and
+  # running one as the other would wipe or re-register a node meant to be kept.
+  [[ $RESET -eq 0 && $UNINSTALL -eq 0 ]] || fail "--upgrade cannot be combined with --reset or --uninstall"
+  [[ -z "$PAYLOAD" && -z "$PANEL_URL" && -z "$BOOTSTRAP_TOKEN" ]] \
+    || fail "--upgrade keeps the node's registration: no --payload, --panel-url or --bootstrap with it"
+fi
+
 if [[ $UNINSTALL -eq 0 ]]; then
   # --ssh-port picks the port every SSH firewall rule opens AND the one the
   # fail2ban jail watches. A value that is not a port makes ufw refuse each rule
@@ -1373,6 +1471,14 @@ fi
 EXISTING_INSTALL=0
 if [[ -f /etc/iceslab-node/env || -x /usr/local/bin/iceslab-node ]]; then
   EXISTING_INSTALL=1
+fi
+if [[ $UPGRADE -eq 1 ]]; then
+  # Needs the install it upgrades: the env file is what the agent runs on, and
+  # without it this would be a fresh install that spends no token and asks no
+  # payload.
+  if [[ ! -f /etc/iceslab-node/env || ! -x /usr/local/bin/iceslab-node ]]; then
+    fail "--upgrade: no installed agent here (/etc/iceslab-node/env and /usr/local/bin/iceslab-node). Install first, without --upgrade."
+  fi
 fi
 confirm_reinstall
 
@@ -1475,7 +1581,7 @@ if [[ -f /etc/iceslab-node/env ]]; then
   PREV_SSH_ALLOWLIST="$(sed -n 's/^SSH_ALLOWLIST=//p' /etc/iceslab-node/env | tail -n 1)"
   [[ "$PREV_SSH_PORT" =~ ^[0-9]+$ ]] || PREV_SSH_PORT=""
 fi
-if [[ $EXISTING_INSTALL -eq 1 ]]; then
+if [[ $EXISTING_INSTALL -eq 1 && $UPGRADE -eq 0 ]]; then
   do_uninstall
 fi
 
@@ -1488,6 +1594,10 @@ case "${ID:-}" in
   *) fail "Only Ubuntu/Debian supported here" ;;
 esac
 ok "$PRETTY_NAME · cores: ${ENGINES[*]:-none, the agent alone}"
+
+# --upgrade skips the host setup (swap, kernel tuning, OS packages): the node
+# has had it, and only the agent binary changes.
+if [[ $UPGRADE -eq 0 ]]; then
 
 # RAM / swap check, same insurance as install-iceslab.sh. Go build itself is
 # light, but the protocol bootstrap scripts (xcaddy compile for Naive, DKMS
@@ -1557,6 +1667,8 @@ if [[ "${DO_OS_UPGRADE:-0}" == "1" ]]; then
   "${APT_ENV[@]}" apt-get "${APT_OPTS[@]}" autoremove -y
 fi
 
+fi # UPGRADE -eq 0
+
 # ───── 2b. Prereqs ─────
 # `unzip` is required by the XTLS/Xray-install bootstrap (step 4 for xray
 # and shadowsocks). When apt doesn't have unzip preinstalled, that script
@@ -1569,10 +1681,14 @@ fi
 # and `apt install <new package>` fails with "Unable to locate package"
 # until the list is refreshed. Refresh is cheap (~3-5 sec on a fresh
 # VPS) so always-on is the right default.
-log "Refreshing apt package list"
-apt_update
-log "Installing apt prereqs"
-"${APT_ENV[@]}" apt-get "${APT_OPTS[@]}" install -y git curl ca-certificates ufw unzip
+if [[ $UPGRADE -eq 1 ]] && command -v git >/dev/null && command -v curl >/dev/null; then
+  log "git and curl are there; no package work for an upgrade"
+else
+  log "Refreshing apt package list"
+  apt_update
+  log "Installing apt prereqs"
+  "${APT_ENV[@]}" apt-get "${APT_OPTS[@]}" install -y git curl ca-certificates ufw unzip
+fi
 
 # ───── 3. Go ─────
 # The agent's toolchain, the same as `toolchain` in apps/node/go.mod and as
@@ -1670,9 +1786,19 @@ fi
 if [[ ! "$AGENT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
   AGENT_VERSION=$(git -C "$ICESLAB_NODE_DIR" rev-parse --short=7 HEAD 2>/dev/null || echo dev)
 fi
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${AGENT_VERSION}" -o /usr/local/bin/iceslab-node .
-chmod +x /usr/local/bin/iceslab-node
+AGENT_OUT=/usr/local/bin/iceslab-node
+# An upgrade builds beside the running binary and renames it over: the new file
+# is complete when it appears, and a failed build leaves the working agent alone.
+if [[ $UPGRADE -eq 1 ]]; then AGENT_OUT=/usr/local/bin/iceslab-node.new; fi
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${AGENT_VERSION}" -o "$AGENT_OUT" .
+chmod +x "$AGENT_OUT"
+if [[ $UPGRADE -eq 1 ]]; then mv -f "$AGENT_OUT" /usr/local/bin/iceslab-node; fi
 ok "built /usr/local/bin/iceslab-node ${AGENT_VERSION} ($(stat -c %s /usr/local/bin/iceslab-node) bytes)"
+
+if [[ $UPGRADE -eq 1 ]]; then
+  upgrade_tail
+  exit 0
+fi
 
 # The core versions the panel chose for this node, as defaults for the
 # bootstrap scripts below; an explicit env pair still wins.
@@ -2039,6 +2165,14 @@ EnvironmentFile=${ENV_FILE}
 ExecStart=/usr/local/bin/iceslab-node
 Restart=always
 RestartSec=5
+# KillMode is control-group, the default, said out loud: a stop or restart kills
+# every process in THIS cgroup, the cores the agent started among them. The
+# cascade chain is not one of those: the agent starts it in a transient scope of
+# its own (systemd-run --scope, iceslab-chain-*.scope), so restarting or
+# upgrading the agent does not cut the cascade, and the new agent adopts it
+# (apps/node/internal/chain/survive.go). Not KillMode=process: that would spare
+# every core and leave a crashed agent's xray running beside the next one's.
+KillMode=control-group
 # Heartbeat self-destruct exits with code 42 to signal "panel disowned this
 # node, don't restart me." Any other exit (crash, panic, ENV typo, transient
 # OOM-kill) goes through Restart=always as before.

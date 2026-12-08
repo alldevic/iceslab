@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +167,26 @@ type Config struct {
 	// OnRestart is called just before each respawn (and never for a Stop).
 	// Optional. Must not block: it runs on the watcher goroutine.
 	OnRestart func(RestartEvent)
+
+	// Detached (23.6) makes the process outlive the agent: it is not tied to
+	// the Start ctx (a cancelled ctx stops the supervisor, not the process: no
+	// exec.CommandContext, so no SIGKILL to the group), and its output goes to
+	// LogFile, not through a pipe. A pipe is the other half of the tie: when
+	// the agent dies the read end closes and the first line the child writes
+	// after it kills a Go program with SIGPIPE. The file is read back by a
+	// tailer into the same log writers, so ExitReason and the line stream are
+	// what they were. LogFile is required with Detached.
+	Detached bool
+	LogFile  string
+	// Launcher, when set, returns the argv prefix put in front of Binary on
+	// each spawn (called per spawn, so a transient unit can be named afresh).
+	// The chain uses it to start under `systemd-run --scope`, which moves the
+	// process out of the agent's cgroup: the unit's KillMode kills a cgroup,
+	// and a process in another one is not touched by an agent restart.
+	Launcher func() []string
+	// OnStart is called with the pid after each spawn, the first and every
+	// respawn. Must not block: it runs under the lock.
+	OnStart func(pid int)
 }
 
 // Subprocess is a single managed os/exec process. Methods are goroutine-safe.
@@ -233,7 +254,20 @@ func (s *Subprocess) Start(ctx context.Context) error {
 // crash-restart respawn stays bound to the same lifetime (ctx-cancel still
 // kills it).
 func (s *Subprocess) spawnLocked(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, s.cfg.Binary, s.cfg.Args...)
+	binary, args := s.cfg.Binary, s.cfg.Args
+	if s.cfg.Launcher != nil {
+		if prefix := s.cfg.Launcher(); len(prefix) > 0 {
+			binary = prefix[0]
+			args = append(append(append([]string(nil), prefix[1:]...), s.cfg.Binary), s.cfg.Args...)
+		}
+	}
+	var cmd *exec.Cmd
+	if s.cfg.Detached {
+		// Not CommandContext: its cancel is a kill, and ctx ends with the agent.
+		cmd = exec.Command(binary, args...)
+	} else {
+		cmd = exec.CommandContext(ctx, binary, args...)
+	}
 	if len(s.cfg.Env) > 0 {
 		cmd.Env = append(os.Environ(), s.cfg.Env...)
 	}
@@ -244,19 +278,48 @@ func (s *Subprocess) spawnLocked(ctx context.Context) error {
 	cmd.Stdout = stdout
 	stderr := &logWriter{logger: s.cfg.Logger, level: slog.LevelError, source: s.cfg.Name, levelOf: s.cfg.StderrLevel}
 	cmd.Stderr = stderr
+	var logFile *os.File
+	var tailFrom int64
+	if s.cfg.Detached {
+		if s.cfg.LogFile == "" {
+			return fmt.Errorf("spawn %s: a detached process needs a log file", s.cfg.Name)
+		}
+		if err := os.MkdirAll(filepath.Dir(s.cfg.LogFile), 0o755); err != nil {
+			return fmt.Errorf("spawn %s: %w", s.cfg.Name, err)
+		}
+		f, err := os.OpenFile(s.cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return fmt.Errorf("spawn %s: open log file: %w", s.cfg.Name, err)
+		}
+		if st, err := f.Stat(); err == nil {
+			tailFrom = st.Size()
+		}
+		logFile = f
+		cmd.Stdout, cmd.Stderr = f, f
+	}
 	// N5 - put the child in its own process group so Stop (and ctx-cancel) can
 	// signal the WHOLE group (-pgid), reaping any grandchildren the core forks
 	// (helper procs, ACME/cert workers). Without this an orphaned grandchild
 	// keeps the listen port and triggers a restart-storm on the next spawn.
 	// Platform-specific (unix process groups); see subprocess_unix.go.
-	setProcessGroup(cmd)
+	if s.cfg.Detached {
+		setOwnGroup(cmd)
+	} else {
+		setProcessGroup(cmd)
+	}
 	// N4 - bound cmd.Wait(): if a grandchild inherits the stdout/stderr fd and
 	// outlives the parent, Wait() would block forever, deadlocking the watcher
 	// (and any restartMu held across it). WaitDelay forces the pipes closed +
 	// kills leftovers after the grace period so Wait always returns.
 	cmd.WaitDelay = StopGracePeriod
 	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		return fmt.Errorf("spawn %s: %w", s.cfg.Name, err)
+	}
+	if logFile != nil {
+		_ = logFile.Close() // the child holds its own copy
 	}
 	s.cmd = cmd
 	s.ctx = ctx
@@ -268,6 +331,12 @@ func (s *Subprocess) spawnLocked(ctx context.Context) error {
 	s.exitErr = nil
 	s.cfg.Logger.Info(s.cfg.Name+" subprocess started", "pid", cmd.Process.Pid)
 	go s.watch(cmd, exited, ctx)
+	if s.cfg.Detached {
+		go TailFile(s.cfg.LogFile, tailFrom, stderr, exited, 0, 0)
+	}
+	if s.cfg.OnStart != nil {
+		s.cfg.OnStart(cmd.Process.Pid)
+	}
 	if s.cfg.MemoryLimitBytes > 0 {
 		if !s.restarts() {
 			// Arming the watchdog without a restart policy would kill the core
@@ -722,6 +791,13 @@ func (s *Subprocess) ExitReason() string {
 }
 
 // ───── log-line writer (moved from hysteria/adapter.go) ─────
+
+// NewLogWriter is a line-splitting io.Writer that logs each line at level,
+// for a caller that reads a process's output itself (the chain's adopted
+// process, whose log file it tails).
+func NewLogWriter(logger *slog.Logger, level slog.Level, source string) io.Writer {
+	return newLogWriter(logger, level, source)
+}
 
 func newLogWriter(logger *slog.Logger, level slog.Level, source string) io.Writer {
 	return &logWriter{logger: logger, level: level, source: source}
