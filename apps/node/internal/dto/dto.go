@@ -451,11 +451,18 @@ const DefaultChainRollbackSec = 15
 // that puts the previous chain config back when a new one does not come up.
 const FeatureChainRollback = "chain-rollback"
 
+// FeatureChainFailover2 (24.2) is the entry of an agent whose failover returns
+// a group to its primary only after ReturnProbes good probes in a row and an
+// ReturnAfterSec that grows with the primary's repeated failures, and that
+// takes a changed failover/rollbackSec into the live controller without
+// restarting sing-box.
+const FeatureChainFailover2 = "chain-failover-2"
+
 // AgentFeatures is what this agent reports in HealthcheckResponse.Features: the
 // panel gates a setting on the entry, so an older agent that lacks it is not
 // sent what it would silently ignore.
 func AgentFeatures() []string {
-	return []string{FeatureChainRollback}
+	return []string{FeatureChainRollback, FeatureChainFailover2}
 }
 
 // ChainFailover mirrors ChainFailover in shared/transport.ts: the agent's
@@ -470,7 +477,21 @@ type ChainFailover struct {
 	ProbeIntervalSec int `json:"probeIntervalSec"`
 	// ProbeTimeoutMs bounds one probe.
 	ProbeTimeoutMs int `json:"probeTimeoutMs"`
+	// ReturnProbes (24.2) is the successful probes in a row an earlier member
+	// needs, besides ReturnAfterSec, before the group goes back to it. 0 or
+	// absent is DefaultChainReturnProbes.
+	ReturnProbes int `json:"returnProbes,omitempty"`
+	// ReturnBackoffMax (24.2) caps the multiplier of ReturnAfterSec that each
+	// repeated failure of a member within an hour of the group's return to it
+	// doubles. 1 is no growth; 0 or absent is DefaultChainReturnBackoffMax.
+	ReturnBackoffMax int `json:"returnBackoffMax,omitempty"`
 }
+
+// Defaults of ChainFailover.ReturnProbes and ReturnBackoffMax.
+const (
+	DefaultChainReturnProbes     = 3
+	DefaultChainReturnBackoffMax = 4
+)
 
 // Handoffs is every hand-off the block carries: UserCores when the panel sent
 // the list, else the one UserCore (a panel without 21.1 sends nothing else), or

@@ -93,7 +93,8 @@ function linkRows(links: ChainLinkStat[] | undefined): Map<string, ChainLinkStat
 
 function overThreshold(r: ChainLinkStat | undefined, th: LinkThresholds): boolean {
   if (!r) return false;
-  if (r.health !== undefined) return r.health === 'down';
+  // 24.2: `unknown` is no data (the agent has no good probe yet), not a verdict: the counters decide.
+  if (r.health === 'up' || r.health === 'down') return r.health === 'down';
   return r.failedDials2m >= th.dials || (r.consecutiveFails !== undefined && r.consecutiveFails >= th.probes);
 }
 

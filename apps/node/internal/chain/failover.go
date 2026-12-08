@@ -18,7 +18,9 @@ package chain
 //   - the selected member is down: PUT /proxies/<group> to the first member
 //     by rank that is not; none is: the group is left alone;
 //   - a selector that sits on a later member returns to an earlier one that has
-//     been healthy for returnAfterSec without a break.
+//     answered returnProbes probes in a row (none failed since) over at least
+//     returnAfterSec, which doubles (up to returnBackoffMax) for each time that
+//     member failed again within an hour of the group's return to it (24.2).
 //
 // Two fast paths (23.8, after the stand) keep a failover from waiting out the
 // probe interval:
@@ -45,6 +47,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +68,13 @@ const (
 	// round.
 	failoverOOBGap   = 5 * time.Second
 	failoverOOBRetry = 2 * time.Second
+	// failoverBurstGap is that gap while the failed dials of the member reach
+	// failoverDials: the group is judged at once, probe or no probe.
+	failoverBurstGap = time.Second
+	// failoverBackoffWindow is how long after the group's return to a member
+	// its next failure counts as a repeated one, and how long without a
+	// failure resets the count.
+	failoverBackoffWindow = time.Hour
 )
 
 type foMember struct {
@@ -74,7 +84,46 @@ type foMember struct {
 	lastDelay int
 	known     bool // judged at least once
 	down      bool
-	upSince   time.Time // zero while down
+	// everUp: a probe has succeeded since the controller started (24.2). Until
+	// then the member is "unknown", not "up".
+	everUp bool
+	// goodRun is the successful probes in a row; upSince when that run began
+	// (zero while the last probe failed or the member is down).
+	goodRun int
+	upSince time.Time
+	// 24.2 backoff: returnedAt is when the group last went back to this
+	// member (zero once it failed after that), strikes the repeated failures
+	// within an hour of such a return, lastFail the last time it went down.
+	returnedAt time.Time
+	strikes    int
+	lastFail   time.Time
+}
+
+// failed is the member having gone down at now: a failure within an hour of the
+// group's return to it is a repeated one.
+func (m *foMember) failed(now time.Time) {
+	switch {
+	case !m.returnedAt.IsZero() && now.Sub(m.returnedAt) < failoverBackoffWindow:
+		m.strikes++
+	case now.Sub(m.lastFail) >= failoverBackoffWindow:
+		m.strikes = 0
+	}
+	m.returnedAt = time.Time{}
+	m.lastFail = now
+}
+
+// multiplier is what returnAfterSec is multiplied by now: 2 per repeated
+// failure, an hour without a failure forgetting them, capped by max.
+func (m *foMember) multiplier(now time.Time, max int) int {
+	k := m.strikes
+	if k > 0 && now.Sub(m.lastFail) >= failoverBackoffWindow {
+		k = 0
+	}
+	mult := 1
+	for ; k > 0 && mult < max; k-- {
+		mult *= 2
+	}
+	return min(mult, max)
 }
 
 type foGroup struct {
@@ -82,6 +131,19 @@ type foGroup struct {
 	members    []*foMember
 	now        string
 	switchedAt time.Time
+	// want is the member the group stood on when last seen or put there: a
+	// restarted chain process comes back on its `default`, and the controller
+	// puts the group back where it was before probing anything (24.2).
+	want string
+}
+
+func (g *foGroup) member(tag string) *foMember {
+	for _, m := range g.members {
+		if m.tag == tag && tag != "" {
+			return m
+		}
+	}
+	return nil
 }
 
 type failover struct {
@@ -169,6 +231,7 @@ func newFailover(cfg []byte, fo *dto.ChainFailover, ring *dialRing, clock func()
 					continue
 				}
 				g.switchedAt = pg.switchedAt // now: unknown until read again
+				g.want = pg.want
 				for _, m := range g.members {
 					for _, pm := range pg.members {
 						if pm.tag == m.tag {
@@ -181,6 +244,38 @@ func newFailover(cfg []byte, fo *dto.ChainFailover, ring *dialRing, clock func()
 		prev.mu.Unlock()
 	}
 	return f
+}
+
+// settings are the block's settings in force, and the client they size.
+func (f *failover) settings() (dto.ChainFailover, *http.Client) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cfg, f.hc
+}
+
+// retune takes new settings into the live controller: the next probe and the
+// next decision use them, the counters and the process are untouched (24.2).
+func (f *failover) retune(fo *dto.ChainFailover) {
+	f.mu.Lock()
+	f.cfg = *fo
+	f.hc = &http.Client{Timeout: time.Duration(fo.ProbeTimeoutMs)*time.Millisecond + clashTimeout}
+	f.mu.Unlock()
+	select {
+	case f.kick <- struct{}{}: // run: pick up the pace now
+	default:
+	}
+}
+
+// returnPolicy is the settings' probes and backoff cap with their defaults.
+func returnPolicy(c dto.ChainFailover) (probes, max int) {
+	probes, max = c.ReturnProbes, c.ReturnBackoffMax
+	if probes <= 0 {
+		probes = dto.DefaultChainReturnProbes
+	}
+	if max <= 0 {
+		max = dto.DefaultChainReturnBackoffMax
+	}
+	return probes, min(max, 1<<10)
 }
 
 func (f *failover) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
@@ -198,7 +293,8 @@ func (f *failover) request(ctx context.Context, method, path string, body []byte
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return f.hc.Do(req)
+	_, hc := f.settings()
+	return hc.Do(req)
 }
 
 // selected reads GET /proxies: the member each selector has selected.
@@ -228,7 +324,8 @@ func (f *failover) selected(ctx context.Context) (map[string]string, error) {
 // timeout, an answer that is not a delay). err is only clash_api itself being
 // unreachable, which says nothing about the member.
 func (f *failover) probe(ctx context.Context, tag string) (int, error) {
-	q := fmt.Sprintf("/proxies/%s/delay?url=%s&timeout=%d", url.PathEscape(tag), url.QueryEscape(f.cfg.ProbeURL), f.cfg.ProbeTimeoutMs)
+	cfg, _ := f.settings()
+	q := fmt.Sprintf("/proxies/%s/delay?url=%s&timeout=%d", url.PathEscape(tag), url.QueryEscape(cfg.ProbeURL), cfg.ProbeTimeoutMs)
 	resp, err := f.request(ctx, http.MethodGet, q, nil)
 	if err != nil {
 		return 0, err
@@ -311,18 +408,32 @@ func (f *failover) tick(ctx context.Context) error {
 	}
 
 	f.mu.Lock()
+	now := f.clock()
 	for _, r := range results {
-		m := r.m
-		m.probed = true
-		if r.delay > 0 {
-			m.fails, m.lastDelay = 0, r.delay
-		} else {
-			m.fails++
-			m.lastDelay = 0
-		}
+		noteProbe(r.m, r.delay, now)
 	}
 	f.mu.Unlock()
 	return f.judge(ctx, sel, epoch, false)
+}
+
+// noteProbe folds one probe (delay 0 is a failure) into the member, f.mu held.
+// A failed probe ends the good run: the member has to start over to be returned
+// to (24.2).
+func noteProbe(m *foMember, delay int, now time.Time) {
+	m.probed = true
+	if delay > 0 {
+		m.fails, m.lastDelay = 0, delay
+		m.everUp = true
+		m.goodRun++
+		if m.upSince.IsZero() {
+			m.upSince = now
+		}
+		return
+	}
+	m.fails++
+	m.lastDelay = 0
+	m.goodRun = 0
+	m.upSince = time.Time{}
 }
 
 // judge decides from the members' state and the selection read (sel) and
@@ -336,17 +447,20 @@ func (f *failover) judge(ctx context.Context, sel map[string]string, epoch int, 
 		return nil
 	}
 	var todo []foSwitch
+	probes, maxMult := returnPolicy(f.cfg)
 	for _, g := range f.groups {
 		for _, m := range g.members {
 			if pre && !m.known {
 				continue
 			}
 			m.known = true
+			was := m.down
 			m.down = m.fails >= failoverProbeFails || f.ring.countWithin(m.tag, failoverDialWindow) >= failoverDials
 			if m.down {
-				m.upSince = time.Time{}
-			} else if m.upSince.IsZero() {
-				m.upSince = now
+				if !was {
+					m.failed(now)
+				}
+				m.goodRun, m.upSince = 0, time.Time{}
 			}
 		}
 		cur, ok := sel[g.name]
@@ -360,19 +474,44 @@ func (f *failover) judge(ctx context.Context, sel map[string]string, epoch int, 
 			continue
 		}
 		g.now = cur
-		if g.members[idx].down {
+		if pre {
+			// A chain process that came back on its `default`: the group goes
+			// where it stood, before anything is probed.
+			if w := g.member(g.want); w != nil && g.want != cur && !w.down {
+				todo = append(todo, foSwitch{g, cur, w.tag, "restore: the group stood on it before the restart"})
+				continue
+			}
+		} else {
+			g.want = cur
+		}
+		sm := g.members[idx]
+		// A selected member that has never answered a probe and fails the
+		// first one is as good as down when another member has answered.
+		unconfirmed := !sm.everUp && sm.probed && sm.fails >= 1
+		if sm.down || unconfirmed {
 			for _, m := range g.members {
-				if !m.down && m.tag != cur {
-					todo = append(todo, foSwitch{g, cur, m.tag, "down"})
-					break
+				if m.down || m.tag == cur || (!sm.down && !m.everUp) {
+					continue
 				}
+				why := "down"
+				if !sm.down {
+					why = "its first probe failed and it never answered one"
+				}
+				todo = append(todo, foSwitch{g, cur, m.tag, why})
+				break
 			}
 			continue
 		}
-		after := time.Duration(f.cfg.ReturnAfterSec) * time.Second
 		for _, m := range g.members[:idx] {
-			if !m.down && !m.upSince.IsZero() && now.Sub(m.upSince) >= after {
-				todo = append(todo, foSwitch{g, cur, m.tag, "return"})
+			if m.down || m.fails != 0 || m.goodRun < probes || m.upSince.IsZero() {
+				continue
+			}
+			mult := m.multiplier(now, maxMult)
+			after := time.Duration(f.cfg.ReturnAfterSec) * time.Second * time.Duration(mult)
+			if now.Sub(m.upSince) >= after {
+				todo = append(todo, foSwitch{g, cur, m.tag, fmt.Sprintf(
+					"return: %d good probes in a row over %s, returnAfter %s (x%d for %d repeated failures)",
+					m.goodRun, now.Sub(m.upSince).Round(time.Second), after, mult, m.strikes)})
 				break
 			}
 		}
@@ -386,7 +525,10 @@ func (f *failover) judge(ctx context.Context, sel map[string]string, epoch int, 
 		}
 		f.mu.Lock()
 		if epoch == f.epoch {
-			s.group.now, s.group.switchedAt = s.to, f.clock()
+			s.group.now, s.group.switchedAt, s.group.want = s.to, f.clock(), s.to
+			if m := s.group.member(s.to); m != nil && strings.HasPrefix(s.why, "return") {
+				m.returnedAt = f.clock()
+			}
 		}
 		f.mu.Unlock()
 		f.log.Info("chain: failover switched a group", "group", s.group.name, "from", s.from, "to", s.to, "why", s.why)
@@ -435,7 +577,11 @@ func (f *failover) noteDial(tag string) {
 		}
 	}
 	now := f.clock()
-	if !selected || now.Sub(f.lastOOB[tag]) < failoverOOBGap {
+	gap := failoverOOBGap
+	if f.ring.countWithin(tag, failoverDialWindow) >= failoverDials {
+		gap = failoverBurstGap
+	}
+	if !selected || now.Sub(f.lastOOB[tag]) < gap {
 		f.mu.Unlock()
 		return
 	}
@@ -469,6 +615,11 @@ func (f *failover) fast(ctx context.Context, tag string) {
 	if m == nil {
 		return
 	}
+	// The dials of the window already say down: no probe changes that (24.2).
+	if f.ring.countWithin(tag, failoverDialWindow) >= failoverDials {
+		f.judgeNow(ctx, epoch)
+		return
+	}
 	for attempt := 0; attempt < failoverProbeFails; attempt++ {
 		if attempt > 0 {
 			f.sleep(ctx, failoverOOBRetry)
@@ -482,17 +633,22 @@ func (f *failover) fast(ctx context.Context, tag string) {
 			f.mu.Unlock()
 			return
 		}
-		m.probed = true
+		noteProbe(m, d, f.clock())
+		f.mu.Unlock()
 		if d > 0 {
-			m.fails, m.lastDelay = 0, d
-			f.mu.Unlock()
+			// The probe passed, but the dials of the window may not have.
+			if f.ring.countWithin(tag, failoverDialWindow) >= failoverDials {
+				f.judgeNow(ctx, epoch)
+			}
 			return
 		}
-		m.fails++
-		m.lastDelay = 0
-		f.mu.Unlock()
 	}
 	f.log.Info("chain: failover: a failed dial and two failed probes in a row", "member", tag)
+	f.judgeNow(ctx, epoch)
+}
+
+// judgeNow reads the selection and judges.
+func (f *failover) judgeNow(ctx context.Context, epoch int) {
 	sel, err := f.selected(ctx)
 	if err != nil {
 		return
@@ -505,8 +661,9 @@ func (f *failover) fast(ctx context.Context, tag string) {
 // sooner. A restart of the chain process (kick) re-applies and ticks at once, a
 // failed dial on the selected member runs an out-of-band probe of it.
 func (f *failover) run(ctx context.Context, onErr func(error)) {
-	interval := time.Duration(f.cfg.ProbeIntervalSec) * time.Second
 	for {
+		cfg, _ := f.settings()
+		interval := time.Duration(cfg.ProbeIntervalSec) * time.Second
 		wait := interval
 		err := f.apply(ctx)
 		if err == nil {
@@ -580,10 +737,17 @@ func (f *failover) rows(counts map[string]int) []dto.ChainLinkStat {
 					r.LastDelayMs = &d
 				}
 			}
+			// 24.2: `up` is a member that has answered a probe; one that has not
+			// (an agent that just started, a member that never worked) is
+			// `unknown` until it is judged down.
 			if m.known {
-				r.Health = "up"
-				if m.down {
+				switch {
+				case m.down:
 					r.Health = "down"
+				case m.everUp:
+					r.Health = "up"
+				default:
+					r.Health = "unknown"
 				}
 			}
 			out = append(out, r)

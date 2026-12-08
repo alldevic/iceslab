@@ -1649,6 +1649,10 @@ export interface ChainFailover {
   probeIntervalSec: number;
   /** A probe that takes longer than this many ms has failed. */
   probeTimeoutMs: number;
+  /** 24.2: good probes in a row an earlier member needs besides `returnAfterSec` (setting `linkReturnProbes`; absent or 0: 3). */
+  returnProbes?: number;
+  /** 24.2: cap of the multiplier that doubles `returnAfterSec` per repeated failure of a member within an hour of the return (`linkReturnBackoffMax`; 1: no growth; absent or 0: 4). */
+  returnBackoffMax?: number;
 }
 
 /** One port a chain receives legs on, restricted to the hops that dial it. */
@@ -2383,10 +2387,11 @@ export interface ChainLinkStat {
   now?: string;
   /**
    * 23.8, on a member's row: the agent's verdict, `down` after two failed
-   * probes in a row or the failed dials of the window, `up` after a good probe.
-   * Absent where the agent keeps no verdict (a group without a backup).
+   * probes in a row or the failed dials of the window, `up` after a good probe,
+   * `unknown` (24.2) while the member has not answered a probe yet since the
+   * agent started (no data, not a verdict). Absent where the agent keeps no verdict (a group without a backup).
    */
-  health?: 'up' | 'down';
+  health?: 'up' | 'down' | 'unknown';
   /** 23.8, on a selector group's row: the selected member is not the first one (the backup carries the traffic). */
   failover?: boolean;
   /** 23.8, on a selector group's row: when the agent last moved it (ISO). */

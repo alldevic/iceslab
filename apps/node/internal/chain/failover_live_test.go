@@ -71,7 +71,9 @@ func TestTheRealEngineSelectorIsMovedToTheHealthyMember(t *testing.T) {
 		t.Errorf("/proxies/out-d1 now = %q", p.Now)
 	}
 	rows := rowsByTag(fo)
-	if h := rows["out-d1-0"].Health; h != "down" {
+	// 24.2: the group left on the first failed probe of a member that never
+	// answered one, which is "unknown" (not yet "down", not "up").
+	if h := rows["out-d1-0"].Health; h != "unknown" {
 		t.Errorf("dead member health %q", h)
 	}
 	if h := rows["out-d1-1-b1"].Health; h != "up" || rows["out-d1"].Failover == nil || !*rows["out-d1"].Failover {

@@ -185,6 +185,10 @@ type linkStats struct {
 	// fo (23.8) is the failover controller of the config in force, if any.
 	fo       *failover
 	foCancel context.CancelFunc
+	// single (24.2) maps a group of the config with exactly one member
+	// (urltest or selector) to it: no clash_api is needed to know which
+	// member its failed dials belong to.
+	single map[string]string
 }
 
 func newLinkStats(now func() time.Time) *linkStats {
@@ -243,11 +247,41 @@ func (s *linkStats) selectedOf(tag string) string {
 			return now
 		}
 	}
+	only := s.single[tag]
 	s.mu.Unlock()
 	if fo != nil {
-		return fo.selectedOf(tag)
+		if now := fo.selectedOf(tag); now != "" {
+			return now
+		}
 	}
-	return ""
+	return only
+}
+
+// parseSingles is every urltest or selector group of a chain config with one
+// member, group to member: the dials through it are that member's whatever
+// clash_api says (or does not, a chain without a backup has none).
+func parseSingles(cfg []byte) map[string]string {
+	var c struct {
+		Outbounds []struct {
+			Type      string   `json:"type"`
+			Tag       string   `json:"tag"`
+			Outbounds []string `json:"outbounds"`
+		} `json:"outbounds"`
+	}
+	if json.Unmarshal(cfg, &c) != nil {
+		return nil
+	}
+	var out map[string]string
+	for _, o := range c.Outbounds {
+		if (o.Type != "urltest" && o.Type != "selector") || o.Tag == "" || len(o.Outbounds) != 1 || o.Outbounds[0] == o.Tag {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[o.Tag] = o.Outbounds[0]
+	}
+	return out
 }
 
 // clashSpec is what the applied chain config says about clash_api.
@@ -450,6 +484,7 @@ func (s *linkStats) reconfigure(parent context.Context, cfg []byte, onErr func(e
 		s.cancel = nil
 	}
 	s.groups = nil
+	s.single = parseSingles(cfg)
 	var ctx context.Context
 	if ok {
 		ctx, s.cancel = context.WithCancel(parent)
@@ -482,6 +517,21 @@ func (s *linkStats) reconfigureFailover(parent context.Context, cfg []byte, fo *
 	}
 }
 
+// retuneFailover is a block whose config is the one in force and whose failover
+// settings changed: the live controller takes them, nothing else moves. A
+// controller that is not there yet (the block had no settings) or is no longer
+// wanted is made or dropped as reconfigureFailover does.
+func (s *linkStats) retuneFailover(parent context.Context, cfg []byte, fo *dto.ChainFailover, log *slog.Logger, onErr func(error)) {
+	s.mu.Lock()
+	cur := s.fo
+	s.mu.Unlock()
+	if cur != nil && fo != nil && fo.ProbeURL != "" && fo.ProbeIntervalSec > 0 && fo.ProbeTimeoutMs > 0 {
+		cur.retune(fo)
+		return
+	}
+	s.reconfigureFailover(parent, cfg, fo, log, onErr)
+}
+
 // stop ends the pollers and forgets the groups; the dial ring stays (it ages out).
 func (s *linkStats) stop() {
 	s.mu.Lock()
@@ -495,6 +545,7 @@ func (s *linkStats) stop() {
 	}
 	s.fo = nil
 	s.groups = nil
+	s.single = nil
 	s.mu.Unlock()
 }
 

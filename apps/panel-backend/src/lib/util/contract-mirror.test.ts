@@ -202,7 +202,7 @@ describe('the chain block against the agent that will decode it', () => {
     );
     expect(jsonKeysOf('ChainLinkIngress')).toEqual(['port', 'transports', 'allowFrom']);
     expect(jsonKeysOf('ChainFailover').sort()).toEqual(
-      ['returnAfterSec', 'probeUrl', 'probeIntervalSec', 'probeTimeoutMs'].sort(),
+      ['returnAfterSec', 'probeUrl', 'probeIntervalSec', 'probeTimeoutMs', 'returnProbes', 'returnBackoffMax'].sort(),
     );
   });
 

@@ -399,8 +399,14 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	// that are not the chain (a profile edit, a policy, a geo roll-out, a node
 	// flapping degraded/online), so each cut every connection riding the
 	// cascade on this node. A process that died is started again.
-	if m.unchanged(block) {
+	if same, tuned := m.unchanged(block); same {
 		m.forgetRollback()
+		if tuned {
+			// 24.2: only the failover settings or rollbackSec differ, and
+			// neither is part of what the process consumes: the live
+			// controller takes them, the process and its connections stay.
+			m.retune(block)
+		}
 		return nil
 	}
 	if err := m.refusedBefore(block); err != nil {
@@ -510,17 +516,44 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	return nil
 }
 
-// unchanged: the block is the one in force, byte for byte once compacted,
-// and its process is running.
-func (m *Manager) unchanged(block *dto.NodeChain) bool {
+// unchanged: the block is the one in force, byte for byte once compacted, and
+// its process is running. 24.2: `failover` and `rollbackSec` are not part of
+// the comparison, because the process does not consume them (the controller and
+// the rollback window of the next push do); tuned says they differ.
+func (m *Manager) unchanged(block *dto.NodeChain) (same, tuned bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.accepted == nil || m.proc == nil || !m.proc.Running() {
-		return false
+		return false, false
 	}
-	a, errA := json.Marshal(compactBlock(m.accepted))
-	b, errB := json.Marshal(compactBlock(block))
-	return errA == nil && errB == nil && bytes.Equal(a, b)
+	a, errA := json.Marshal(processPart(m.accepted))
+	b, errB := json.Marshal(processPart(block))
+	if errA != nil || errB != nil || !bytes.Equal(a, b) {
+		return false, false
+	}
+	whole := func(x *dto.NodeChain) []byte { k, _ := json.Marshal(compactBlock(x)); return k }
+	return true, !bytes.Equal(whole(m.accepted), whole(block))
+}
+
+// processPart is the block as far as the chain process is concerned: all of it
+// but the settings the agent itself applies.
+func processPart(b *dto.NodeChain) dto.NodeChain {
+	c := compactBlock(b)
+	c.Failover, c.RollbackSec = nil, 0
+	return c
+}
+
+// retune records the failover settings and rollbackSec of a block that differs
+// from the one in force only in them, and hands the settings to the live
+// controller. The process is not touched, nothing is settled or rolled back.
+func (m *Manager) retune(block *dto.NodeChain) {
+	m.mu.Lock()
+	next := *m.accepted
+	next.Failover, next.RollbackSec = block.Failover, block.RollbackSec
+	m.accepted = &next
+	m.mu.Unlock()
+	m.stats.retuneFailover(m.cfg.Lifetime, block.Config, block.Failover, m.cfg.Logger, m.clashErr)
+	m.cfg.Logger.Info("chain failover settings updated, the process was left alone")
 }
 
 // compactBlock is the block with its engine config compacted, so whitespace

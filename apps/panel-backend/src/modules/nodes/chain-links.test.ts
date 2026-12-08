@@ -219,6 +219,16 @@ describe('deriveLinkStates: failover groups (23.8)', () => {
     expect(none.states[0]!.state).toBe('down');
   });
 
+  it('health unknown (24.2) is no data: the thresholds decide, and it is not a verdict of recovery', () => {
+    const quiet = deriveLinkStates(null, run([member('m1', { health: 'unknown', consecutiveFails: 1 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(quiet.states[0]!.state).toBe('up');
+    expect(quiet.changes).toEqual([]);
+    const loud = deriveLinkStates(null, run([member('m1', { health: 'unknown', failedDials2m: 100 })]), DEFAULT_LINK_THRESHOLDS, T0);
+    expect(loud.states[0]!.state).toBe('down');
+    const d2 = deriveLinkStates(loud.states, run([member('m1', { health: 'unknown' })]), DEFAULT_LINK_THRESHOLDS, T1);
+    expect(d2.states[0]).toMatchObject({ state: 'down', recovering: 1 });
+  });
+
   it('a down member comes back up at once on health up, no second poll', () => {
     const d1 = deriveLinkStates(null, run([member('m1', { health: 'down' })]), DEFAULT_LINK_THRESHOLDS, T0);
     const d2 = deriveLinkStates(d1.states, run([member('m1', { health: 'up' })]), DEFAULT_LINK_THRESHOLDS, T1);
