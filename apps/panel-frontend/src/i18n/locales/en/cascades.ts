@@ -252,7 +252,9 @@ export const cascades = {
     chainRestartTitle: 'Saving restarts or stops the chain',
     // 25.3: each node is either restarted or stopped, and the two cost differently.
     chainRestartBodyRestart:
-      'The chain restarts on {{nodes}}: connections through it drop for about {{seconds}} s. If the new config does not come up they stay down until the agent gives it up (up to {{window}} s), then the previous config returns.',
+      'The chain restarts on {{nodes}}: connections through it drop for about {{seconds}} s. If the new config does not come up they stay down until the agent puts the previous one back (within {{window}} s).',
+    chainRestartBodyRestartNoRollback:
+      'The chain restarts on {{nodes}}: connections through it drop for about {{seconds}} s. These agents have no rollback: if the new config does not come up it stays, and the connections stay down until it is fixed.',
     chainRestartBodyStop:
       'The chain stops on {{nodes}} for good: connections through it end and nothing starts it again.',
     chainRestartMoved: 'another cascade',

@@ -23,6 +23,7 @@ import type {
   GeoFileDto,
   ConnLogTraceResponse,
   ConnLogClearResponse,
+  ChainRetryRequest,
 } from '@iceslab/shared';
 import { bootstrapCa, getPanelClientCert } from '../keygen/keygen.service.js';
 
@@ -173,6 +174,23 @@ export function agentHostPort(address: string): string {
   const p = parseNodeAddress(address);
   if (!p) return address.includes(':') ? address : `${address}:${DEFAULT_NODE_AGENT_PORT}`;
   return hostPort(p.host, p.port ?? DEFAULT_NODE_AGENT_PORT);
+}
+
+/** The agent's chain rollback window when the block names none (`chain-rollback-2`). */
+const CHAIN_ROLLBACK_DEFAULT_SEC = 45;
+/** What a push may take beyond the rollback window: the rest of Apply (cores, check, ufw) and the answer. */
+const APPLY_INBOUNDS_MARGIN_MS = 60_000;
+const APPLY_INBOUNDS_BASE_TIMEOUT_MS = 120_000;
+
+/**
+ * 26.3: the panel's wait for POST /applyInbounds. A push without a chain block keeps the 120 s; one with a
+ * chain block waits at least the rollback window plus 60 s, so a chain that is given up at the end of
+ * `chainRollbackSec` (up to 120) is answered with its 500, not cut off by the panel's own timeout.
+ */
+export function applyInboundsTimeoutMs(req: { chain?: { rollbackSec?: number } | null }): number {
+  if (!req.chain) return APPLY_INBOUNDS_BASE_TIMEOUT_MS;
+  const sec = req.chain.rollbackSec && req.chain.rollbackSec > 0 ? req.chain.rollbackSec : CHAIN_ROLLBACK_DEFAULT_SEC;
+  return Math.max(APPLY_INBOUNDS_BASE_TIMEOUT_MS, sec * 1000 + APPLY_INBOUNDS_MARGIN_MS);
 }
 
 export class NodeTransport {
@@ -381,6 +399,14 @@ export class NodeTransport {
    * node has no inbounds yet"); the node-agent will tear down any active
    * listener it had.
    */
+  /**
+   * 26.1: take a refused chain block off the agent's refusal list so it tries it again (`key` of one row of
+   * `chain.refused`, or `"all"`). 404 from an agent without `chain-retry`.
+   */
+  async retryChain(key: string): Promise<void> {
+    await this.request<unknown>('POST', '/chain/retry', { key } satisfies ChainRetryRequest, { timeoutMs: 15_000 });
+  }
+
   async applyInbounds(req: ApplyInboundsRequest): Promise<ApplyInboundsResponse> {
     return this.request<ApplyInboundsResponse>('POST', '/applyInbounds', req, {
       // 120 s, not 30 (ARCH 26.10). The agent carries a push through on its
@@ -390,7 +416,9 @@ export class NodeTransport {
       // entry: xray -test, the chain, AWG tunnels, sing-box check, caddy
       // reload, ufw per port) read as a failure, and the retries restarted the
       // cores again. The agent logs "applyInbounds done in N ms" per push.
-      timeoutMs: 120_000,
+      // 26.3: a push that carries a chain block waits, inside the agent's Apply, for the chain to come up
+      // or to be given up (`rollbackSec`, 45 when unset), so its wait is that plus margin.
+      timeoutMs: applyInboundsTimeoutMs(req),
     });
   }
 

@@ -228,3 +228,17 @@ describe('agentHostPort', () => {
     expect(n.buildUrl('/healthz')).toBe('https://node1.example.com:1337/healthz');
   });
 });
+
+describe('applyInboundsTimeoutMs (26.3)', () => {
+  it('keeps 120 s without a chain block and with a short window', async () => {
+    const { applyInboundsTimeoutMs } = await import('./nodes.transport.js');
+    expect(applyInboundsTimeoutMs({})).toBe(120_000);
+    expect(applyInboundsTimeoutMs({ chain: {} })).toBe(120_000); // 45 s + 60 s < 120 s
+    expect(applyInboundsTimeoutMs({ chain: { rollbackSec: 30 } })).toBe(120_000);
+  });
+  it('is the rollback window plus 60 s when that is longer', async () => {
+    const { applyInboundsTimeoutMs } = await import('./nodes.transport.js');
+    expect(applyInboundsTimeoutMs({ chain: { rollbackSec: 120 } })).toBe(180_000);
+    expect(applyInboundsTimeoutMs({ chain: { rollbackSec: 90 } })).toBe(150_000);
+  });
+});

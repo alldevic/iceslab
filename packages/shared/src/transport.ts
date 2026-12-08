@@ -2513,6 +2513,14 @@ export type StoredChainStatus = Omit<ChainStatus, 'links'> & {
   linkStates?: ChainLinkState[];
   /** When the snapshot counters of `linkStates` were taken (ISO). */
   linksObservedAt?: string;
+  /**
+   * 26.3: the node's `chainSentHash` at the time `rolledBack` was stored. A poll that finds no rollback in the
+   * agent's answer (the agent restarted and has not read its refusals yet) keeps `rolledBack` while the hash
+   * on the node is still this one, i.e. while no new block was pushed.
+   */
+  rolledBackSentHash?: string | null;
+  /** 26.3: the key (running block's hash and `at`) of the rollback the panel has said; one message per key. */
+  rollbackAnnounced?: string;
 };
 
 export interface HealthcheckResponse {

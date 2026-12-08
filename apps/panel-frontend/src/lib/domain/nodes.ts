@@ -232,6 +232,8 @@ export interface Node {
     error?: string;
     /** 25.3: агент отказался от нового конфига цепи и держит прежний: почему и когда (ISO). */
     rolledBack?: { reason: string; at: string };
+    /** 26.3: блоки цепи, к которым агент не возвращается сам (26.1, признак `chain-retry`): `key` для «повторить». */
+    refused?: { key: string; at: string; reason: string }[];
     /** 23.4: состояние линков цепи, см. `lib/domain/chainLinks.ts`. */
     linkStates?: {
       tag: string;
@@ -248,6 +250,8 @@ export interface Node {
   } | null;
   /** Когда панель последний раз послала этой ноде блок цепи. */
   chainSentAt?: string | null;
+  /** 26.3: что агент сообщил о своих возможностях (`chain-retry`, `chain-rollback`...); пусто у старого агента. */
+  agentFeatures?: string[];
   /**
    * Гео-файлы, которые лежат НА ЭТОЙ МАШИНЕ, с heartbeat (фаза 9,
    * geo-contract §4). Три значения: ключа нет = сервер его не отдаёт (смотреть

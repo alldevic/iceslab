@@ -3750,12 +3750,12 @@ export async function awgInterfacesInChain(
   const topology = await readTopologyForNode(nodeId);
   if (!topology || chainRoleOf(nodeId, topology) !== 'entry') return { one: false, three: false, wg: false };
   const list = entryProtocolsOf(topology);
-  const [one, three, wg] = await Promise.all([
-    entryHas(list, 'amneziawg') ? awgInterfacePort(nodeId, 1) : undefined,
-    entryHas(list, 'amneziawg') ? awgInterfacePort(nodeId, 3) : undefined,
-    // 21.1: the plain WireGuard interface is handed over when it is in the list.
-    entryHas(list, 'wireguard') ? wgInterfacePort(nodeId) : undefined,
-  ]);
+  // 26.3: one query at a time. This runs inside a transaction client in the forecast, and a client takes
+  // one query at a time (pg 8 warns on a second, pg 9 refuses).
+  const one = entryHas(list, 'amneziawg') ? await awgInterfacePort(nodeId, 1) : undefined;
+  const three = entryHas(list, 'amneziawg') ? await awgInterfacePort(nodeId, 3) : undefined;
+  // 21.1: the plain WireGuard interface is handed over when it is in the list.
+  const wg = entryHas(list, 'wireguard') ? await wgInterfacePort(nodeId) : undefined;
   return { one: one !== undefined, three: three !== undefined, wg: wg !== undefined };
 }
 

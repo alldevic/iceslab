@@ -8,7 +8,7 @@ import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { stubNodeRoster } from '../../../tests/helpers/node-roster.js';
 import { NodeTransport, NodeRequestError } from '../nodes/nodes.transport.js';
 import { applyInboundsForNode } from '../inbounds/inbounds.queue.js';
-import { getChainForNode } from './cascade.service.js';
+import { awgInterfacesInChain, getChainForNode } from './cascade.service.js';
 import { chainBaseline, chainRestartNodesOf } from './chain-restart.js';
 import { deadCascadeIds } from './cascade-exclusive.js';
 import { onTransactionClient } from '../../prisma.js';
@@ -55,7 +55,7 @@ async function makeNode(name: string): Promise<string> {
   expect(res.statusCode, res.body).toBe(201);
   // 24.4: a backup link needs an agent that reports the failover feature on both ends.
   const id = JSON.parse(res.body).id as string;
-  await prisma.node.update({ where: { id }, data: { agentFeatures: ['chain-failover-2'] } });
+  await prisma.node.update({ where: { id }, data: { agentFeatures: ['chain-failover-2', 'chain-rollback-2'] } });
   return id;
 }
 
@@ -121,8 +121,8 @@ describe('the dry run of the forecast (25.3)', () => {
     });
   });
 
-  it('reads the chain one query at a time', async () => {
-    const { a } = await setup();
+  /** The most queries a transaction client has in flight at once while `run` reads through it. */
+  async function mostInFlight(run: () => Promise<unknown>): Promise<number> {
     let inflight = 0;
     let most = 0;
     await prisma.$transaction(async (tx) => {
@@ -145,9 +145,26 @@ describe('the dry run of the forecast (25.3)', () => {
           });
         },
       }) as typeof tx;
-      const drawn = await onTransactionClient(counted, () => getChainForNode(a));
-      expect(drawn).not.toBeNull();
+      await onTransactionClient(counted, run);
     });
+    return most;
+  }
+
+  it('reads the chain one query at a time', async () => {
+    const { a } = await setup();
+    let drawn: unknown = null;
+    const most = await mostInFlight(async () => {
+      drawn = await getChainForNode(a);
+    });
+    expect(drawn).not.toBeNull();
+    expect(most).toBe(1);
+  });
+
+  it('26.3: awgInterfacesInChain asks for the three interfaces one after another', async () => {
+    const { a } = await setup();
+    // The entry hands over every protocol in its list: xray, both AmneziaWG interfaces and WireGuard.
+    await prisma.cascadePosition.updateMany({ data: { entryProtocols: ['xray', 'amneziawg', 'wireguard'] } });
+    const most = await mostInFlight(() => awgInterfacesInChain(a));
     expect(most).toBe(1);
   });
 });
@@ -164,6 +181,7 @@ describe('restart or stop, per node (25.3)', () => {
     expect(r.rollbackWindowSeconds).toBe(45);
     expect(r.message).toContain('45 seconds');
     expect(r.message).not.toContain('for good');
+    expect(r.nodes.map((n: { rollback: boolean }) => n.rollback)).toEqual([true, true]);
 
     const stop = await put(c.id, { enabled: false });
     expect(stop.statusCode, stop.body).toBe(409);
@@ -172,6 +190,25 @@ describe('restart or stop, per node (25.3)', () => {
     expect(s.message).toContain('for good');
     expect(s.message).not.toContain('45 seconds');
     expect((await prisma.cascade.findUniqueOrThrow({ where: { id: c.id } })).enabled).toBe(true);
+  });
+
+  it('26.3: the text promises the rollback only to agents that have it', async () => {
+    const { a, z, c } = await setup();
+    await pushBoth(a, z);
+    // ru-01 runs an agent from before 24.1: no rollback; nl-01 keeps it.
+    await prisma.node.update({ where: { id: a }, data: { agentFeatures: ['chain-failover-2'] } });
+    const res = await put(c.id, body(a, z, c.directions[0]!.id, {}, { linkProtocol: 'hy2' }));
+    expect(res.statusCode, res.body).toBe(409);
+    const r = JSON.parse(res.body);
+    expect(r.nodes.map((n: { name: string; rollback: boolean }) => [n.name, n.rollback])).toEqual([['nl-01', true], ['ru-01', false]]);
+    expect(r.message).toContain('on nl-01: connections through it drop');
+    expect(r.message).toMatch(/restarts the chain on nl-01.*puts the previous one back within 45 seconds/);
+    expect(r.message).toMatch(/restarts the chain on ru-01.*no rollback.*stays/);
+    // Nobody with a rollback: no promise at all.
+    await prisma.node.update({ where: { id: z }, data: { agentFeatures: ['chain-failover-2'] } });
+    const none = JSON.parse((await put(c.id, body(a, z, c.directions[0]!.id, {}, { linkProtocol: 'hy2' }))).body);
+    expect(none.message).not.toContain('puts the previous one back');
+    expect(none.message).toContain('no rollback');
   });
 
   it('the window is the operator\'s chainRollbackSec when set', async () => {

@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { installJsdomStubs } from '@/test/jsdomStubs';
+import { renderWithProviders } from '@/test/render';
+import { chainRefusalView } from '@/lib/domain/chainRetry';
+import { ChainRefusedHint } from '@/contours/nodes/components/NodeEdit/ChainRefusedHint';
+import { ChainRestartQuestion } from '@/ui/ChainRestartQuestion';
+import { api } from '@/lib/net/client';
+
+beforeAll(() => installJsdomStubs());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const refused = [{ key: 'k1', at: '2026-12-09T10:00:00Z', reason: 'bind: address already in use' }];
+const withRetry = { id: 'n1', agentFeatures: ['chain-retry'], chainStatus: { running: true, refused } };
+
+describe('chainRefusalView (26.3)', () => {
+  it('lists the refusals; the button needs the chain-retry feature', () => {
+    expect(chainRefusalView(withRetry)).toEqual({ rows: refused, canRetry: true });
+    expect(chainRefusalView({ chainStatus: { running: true, refused }, agentFeatures: [] })).toEqual({ rows: refused, canRetry: false });
+  });
+  it('an agent without chain-retry that rolled back: the manual hint, no button', () => {
+    const v = chainRefusalView({ agentFeatures: ['chain-rollback-2'], chainStatus: { running: true, rolledBack: { reason: 'x', at: '2026-12-09T10:00:00Z' } } });
+    expect(v?.canRetry).toBe(false);
+    expect(v?.rows[0]?.reason).toBe('x');
+  });
+  it('nothing to say with no refusal and no rollback', () => {
+    expect(chainRefusalView({ agentFeatures: ['chain-retry'], chainStatus: { running: true } })).toBeNull();
+    expect(chainRefusalView({ chainStatus: null })).toBeNull();
+  });
+});
+
+describe('ChainRefusedHint (26.3)', () => {
+  it('shows the reason and a button that posts the retry', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { ok: true } });
+    renderWithProviders(<ChainRefusedHint node={withRetry} />);
+    expect(screen.getByText(/does not try this chain config again: bind: address already in use/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Retry the chain config'));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0]![0]).toBe('/api/nodes/n1/chain/retry');
+    expect(post.mock.calls[0]![1]).toEqual({ key: 'all' });
+  });
+  it('without the feature: the hint about deleting chain.refused, no button', () => {
+    renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: [], chainStatus: { running: true, refused } }} />);
+    expect(screen.getByText(/delete \/etc\/iceslab-node\/chain\/chain\.refused/)).toBeTruthy();
+    expect(screen.queryByText('Retry the chain config')).toBeNull();
+  });
+  it('renders nothing for a node with no refusal', () => {
+    renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: ['chain-retry'], chainStatus: { running: true } }} />);
+    expect(screen.queryByText(/does not try this chain config/)).toBeNull();
+    expect(screen.queryByText('Retry the chain config')).toBeNull();
+  });
+});
+
+describe('ChainRestartQuestion (26.3)', () => {
+  it('promises the rollback only for nodes whose agent has it', () => {
+    renderWithProviders(
+      <ChainRestartQuestion
+        asked={{ seconds: 5, rollbackSeconds: 45, nodes: [{ id: 'a', name: 'ru-01', action: 'restart', rollback: true }, { id: 'b', name: 'old-01', action: 'restart', rollback: false }] }}
+      />,
+    );
+    expect(screen.getByText(/ru-01: connections through it drop for about 5 s.*puts the previous one back \(within 45 s\)/)).toBeTruthy();
+    expect(screen.getByText(/old-01: connections.*no rollback.*stays/)).toBeTruthy();
+  });
+});

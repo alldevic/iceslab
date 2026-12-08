@@ -144,13 +144,36 @@ async function handleCommand(parsed: ParsedCommand): Promise<string> {
   }
 }
 
-/** getUpdates refusal backoff: 5 s doubling to 10 min; the 409 warning repeats at most hourly. */
+/** getUpdates refusal backoff: 5 s doubling to 10 min; a refusal's warning repeats at most hourly per kind of refusal. */
 export const POLL_BACKOFF_MIN_MS = 5_000;
 export const POLL_BACKOFF_MAX_MS = 10 * 60_000;
+/** 26.3: a 409 clears as soon as the other poller or webhook goes (a deploy), so its pause stays short: the bot answers within 2 min. */
+export const POLL_CONFLICT_BACKOFF_MAX_MS = 2 * 60_000;
 export const POLL_CONFLICT_WARN_EVERY_MS = 60 * 60_000;
+/** Same cadence for every kind of refusal (401 a wrong token, 5xx, ...). */
+export const POLL_REFUSAL_WARN_EVERY_MS = POLL_CONFLICT_WARN_EVERY_MS;
 
-export function nextPollBackoff(prevMs: number): number {
-  return Math.min(Math.max(prevMs, POLL_BACKOFF_MIN_MS / 2) * 2, POLL_BACKOFF_MAX_MS);
+export function nextPollBackoff(prevMs: number, maxMs: number = POLL_BACKOFF_MAX_MS): number {
+  return Math.min(Math.max(prevMs, POLL_BACKOFF_MIN_MS / 2) * 2, maxMs);
+}
+
+/** The warning for a refused getUpdates, by code: 409 has its own text; others name the code and Telegram's words. */
+export function pollRefusalMessage(code: number, description?: string): string {
+  if (code === 409) {
+    return '[telegram-bot] getUpdates 409: the token has a webhook or another poller (use a separate BotFather bot, not the storefront bot); pausing with growing backoff';
+  }
+  if (code === 401) {
+    return `[telegram-bot] getUpdates 401: Telegram does not accept TELEGRAM_BOT_TOKEN (revoked or mistyped); the bot answers nothing until it is fixed${description ? ` (${description})` : ''}`;
+  }
+  return `[telegram-bot] getUpdates refused with ${code}${description ? `: ${description}` : ''}; pausing with growing backoff`;
+}
+
+/** True when a refusal of this kind should be logged now; remembers it. */
+export function shouldWarnRefusal(last: Map<number, number>, code: number, now: number): boolean {
+  const at = last.get(code);
+  if (at !== undefined && now - at < POLL_REFUSAL_WARN_EVERY_MS) return false;
+  last.set(code, now);
+  return true;
 }
 
 interface TgUpdate {
@@ -171,7 +194,7 @@ export function startTelegramBot(): () => void {
   let running = true;
   let offset = 0;
   let backoffMs = 0;
-  let lastConflictWarnAt = -Infinity;
+  const lastWarnAt = new Map<number, number>();
 
   const loop = async (): Promise<void> => {
     getLogger().info('[telegram-bot] operator bot started (long-polling)');
@@ -185,6 +208,7 @@ export function startTelegramBot(): () => void {
           ok: boolean;
           result?: TgUpdate[];
           error_code?: number;
+          description?: string;
           parameters?: { retry_after?: number };
         };
         if (!body.ok || !body.result) {
@@ -196,13 +220,10 @@ export function startTelegramBot(): () => void {
             const retryAfter = Number(body.parameters?.retry_after);
             backoffMs = Math.max(1000, (Number.isFinite(retryAfter) ? retryAfter : 5) * 1000);
           } else {
-            backoffMs = nextPollBackoff(backoffMs);
-            if (code === 409 && Date.now() - lastConflictWarnAt >= POLL_CONFLICT_WARN_EVERY_MS) {
-              lastConflictWarnAt = Date.now();
-              getLogger().warn(
-                '[telegram-bot] getUpdates 409: the token has a webhook or another poller (use a separate BotFather bot, not the storefront bot); pausing with growing backoff',
-              );
-            }
+            backoffMs = nextPollBackoff(backoffMs, code === 409 ? POLL_CONFLICT_BACKOFF_MAX_MS : POLL_BACKOFF_MAX_MS);
+          }
+          if (shouldWarnRefusal(lastWarnAt, code, Date.now())) {
+            getLogger().warn(pollRefusalMessage(code, body.description));
           }
           await new Promise((r) => setTimeout(r, backoffMs));
           continue;

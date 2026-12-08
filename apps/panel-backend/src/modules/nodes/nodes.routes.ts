@@ -24,6 +24,7 @@ import { cascadeXrayDrawingForNode } from '../inbounds/inbounds.queue.js';
 import { prisma } from '../../prisma.js';
 import * as bootstrap from './bootstrap.service.js';
 import { NodeCertRotationError, rotateNodeCert } from './node-cert-rotation.js';
+import { ChainRetryError, retryNodeChain } from './chain-retry.js';
 import { NodeConnLogError, clearNodeConnLog, readNodeConnLog } from './node-conn-log.js';
 import { nodeLingering } from '../stats/lingering.js';
 import { audit } from '../audit/audit.hook.js';
@@ -184,6 +185,21 @@ export async function nodesRoutes(app: FastifyInstance): Promise<void> {
       return reply.send(cleared);
     } catch (err) {
       return connLogRefusal(err, reply);
+    }
+  });
+
+  // 26.3: take a refused chain block off the agent's list (`key` of `chain.refused`, default every one) and push now.
+  // 404 unknown node or key; 409 UPDATE_AGENT (no `chain-retry`); 502 CHAIN_RETRY_NODE_FAILED.
+  app.post('/api/nodes/:id/chain/retry', auth, async (request, reply) => {
+    const params = NodeIdParamSchema.parse(request.params);
+    const body = z.object({ key: z.string().min(1).max(200).default('all') }).parse(request.body ?? {});
+    try {
+      return reply.send(await retryNodeChain(params.id, body.key));
+    } catch (err) {
+      if (!(err instanceof ChainRetryError)) throw err;
+      if (err.code === 'NODE_NOT_FOUND' || err.code === 'NO_SUCH_REFUSAL') return reply.code(404).send({ error: 'NOT_FOUND', message: err.message });
+      if (err.code === 'UPDATE_AGENT') return reply.code(409).send({ error: 'UPDATE_AGENT', message: err.message });
+      return reply.code(502).send({ error: 'CHAIN_RETRY_NODE_FAILED', message: err.message });
     }
   });
 

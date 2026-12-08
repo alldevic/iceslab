@@ -11,7 +11,7 @@ import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
 import { NodeTransport, NodeRequestError } from './nodes.transport.js';
 import { pushEntriesIfExitIpv6Moved } from '../cascades/cascade.exit-ipv6-push.js';
-import { announceChainRollback } from './chain-rollback.js';
+import { storeChainStatus } from './chain-rollback.js';
 import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, plainGroupsOf, storedChainOf } from './chain-links.js';
 import { getChainForNode } from '../cascades/cascade.service.js';
 import { intendedFromReport } from './node-intended-engines.js';
@@ -236,7 +236,6 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
         versionChanged ||
         restartsChanged ||
         coresChanged ||
-        chainChanged ||
         geoChanged ||
         featuresChanged ||
         intended
@@ -269,14 +268,6 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
             ...(coresChanged ? { cores: result.cores as unknown as Prisma.InputJsonValue } : {}),
             ...(featuresChanged ? { agentFeatures: result.features } : {}),
             ...(singboxPinMoved ? { linkChangedAt: new Date() } : {}),
-            ...(chainChanged
-              ? {
-                  chainStatus:
-                    nextChain === null || nextChain === undefined
-                      ? Prisma.DbNull
-                      : (nextChain as unknown as Prisma.InputJsonValue),
-                }
-              : {}),
             ...(geoChanged
               ? {
                   geo: result.geo
@@ -291,8 +282,12 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
           },
         });
       }
-      // 25.3: a rollback the node row did not hold yet (the push answer may have stored it already): said once.
-      if (nextChain?.rolledBack) await announceChainRollback(node, nextChain.rolledBack, storedChain?.rolledBack?.at).catch(() => null);
+      // 26.3: the chain block is merged with the row as it is now, under a lock (a push may have stored a rollback
+      // since the read above), a rollback the agent stopped saying is kept while nothing was pushed, and a new
+      // rollback is said once. The read above only decides whether a write may be needed.
+      if (chainChanged || nextChain?.rolledBack || storedChain?.rolledBack) {
+        await storeChainStatus(node, nextChain).catch(() => null);
+      }
       // 23.4: a link went down or came back. After the write, so a handler
       // that reads the node sees the state it is told about.
       if (linkCfg.alerts && linkDerivation && linkDerivation.changes.length > 0) {

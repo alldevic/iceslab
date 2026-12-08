@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AGENT_FEATURE_CHAIN_FAILOVER_2 } from '@iceslab/shared';
+import { AGENT_FEATURE_CHAIN_FAILOVER_2, AGENT_FEATURE_CHAIN_ROLLBACK, AGENT_FEATURE_CHAIN_ROLLBACK_2 } from '@iceslab/shared';
 import { prisma, onTransactionClient } from '../../prisma.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { chainProbeSettings } from './chain-probe-settings.js';
@@ -63,6 +63,17 @@ export interface ChainRestartNode {
   action?: ChainRestartAction;
   /** 25.3: the node belongs to another cascade that this save moves (it shares a node with this one). */
   moved?: true;
+  /**
+   * 26.3: the node's agent puts the previous config back when the new one does not come up (it reports
+   * `chain-rollback`). `false`: it does not (an agent from before 24.1), and a bad config stays until it is
+   * fixed. Absent: what a caller built by hand says nothing about.
+   */
+  rollback?: boolean;
+}
+
+/** 26.3: does an agent with these features put the previous chain block back? */
+export function agentRollsBack(features: readonly string[]): boolean {
+  return features.includes(AGENT_FEATURE_CHAIN_ROLLBACK) || features.includes(AGENT_FEATURE_CHAIN_ROLLBACK_2);
 }
 
 /** 409: the save would restart the chain on these nodes; repeat it with `confirmChainRestart: true`. */
@@ -73,18 +84,24 @@ export class ChainRestartRequiredError extends Error {
     public readonly nodes: ChainRestartNode[],
     public readonly rollbackWindowSeconds: number = CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS,
   ) {
-    const names = (action: ChainRestartAction) =>
+    const names = (action: ChainRestartAction, rollback?: boolean) =>
       nodes
-        .filter((n) => (n.action ?? 'restart') === action)
+        .filter((n) => (n.action ?? 'restart') === action && (rollback === undefined || (n.rollback !== false) === rollback))
         .map((n) => n.name)
         .join(', ');
-    const restart = names('restart');
+    // 26.3: what happens to a config that does not come up depends on the node's agent.
+    const restartBack = names('restart', true);
+    const restartStay = names('restart', false);
     const stop = names('stop');
     super(
       [
-        restart
-          ? `Saving restarts the chain on ${restart}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds, ` +
-            `and if the new config does not come up they stay down until the agent gives it up (up to ${rollbackWindowSeconds} seconds).`
+        restartBack
+          ? `Saving restarts the chain on ${restartBack}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds, ` +
+            `and if the new config does not come up the agent puts the previous one back within ${rollbackWindowSeconds} seconds.`
+          : '',
+        restartStay
+          ? `Saving restarts the chain on ${restartStay}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds. ` +
+            `These agents have no rollback: if the new config does not come up it stays, and the connections stay down until it is fixed.`
           : '',
         stop ? `Saving stops the chain on ${stop} for good: connections through it end and nothing restarts them.` : '',
         'Repeat the save with confirmChainRestart: true to go on.',
@@ -180,13 +197,19 @@ async function nodesChanged(
     if (!before.aware || chainRestartHashOf(drawn) !== before.restart) restart.set(id, drawn ? 'restart' : 'stop');
   }
   if (changed.length === 0) return { restart: [], changed: [], rollbackWindowSeconds: CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS };
-  const rows = await prisma.node.findMany({ where: { id: { in: changed } }, select: { id: true, name: true }, orderBy: { name: 'asc' } });
+  const rows = await prisma.node.findMany({ where: { id: { in: changed } }, select: { id: true, name: true, agentFeatures: true }, orderBy: { name: 'asc' } });
   const windowSec = (await chainProbeSettings())?.rollbackSec ?? CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS;
   return {
     restart: rows
       .filter((r) => restart.has(r.id))
-      .map((r) => ({ ...r, action: restart.get(r.id)!, ...(own && !own.has(r.id) ? { moved: true as const } : {}) })),
-    changed: rows,
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        action: restart.get(r.id)!,
+        rollback: agentRollsBack(r.agentFeatures),
+        ...(own && !own.has(r.id) ? { moved: true as const } : {}),
+      })),
+    changed: rows.map((r) => ({ id: r.id, name: r.name })),
     rollbackWindowSeconds: windowSec,
   };
 }

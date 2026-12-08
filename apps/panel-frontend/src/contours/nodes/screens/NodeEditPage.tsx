@@ -21,6 +21,7 @@ import { AMBER, CARD, DISPLAY, HAIRLINE, MIST, MONO, MOSS, RED, SNOW, VIOLET, WE
 import { refusalOf } from '@/lib/domain/syncRefusal';
 import { chainFacts } from '@/lib/domain/chainStatus';
 import { ChainStatusLine } from '@/ui/ChainStatusLine';
+import { ChainRefusedHint } from '@/contours/nodes/components/NodeEdit/ChainRefusedHint';
 import { ServerIcon } from '@/contours/nodes/components/NodeCreate/icons';
 import { useEffect } from 'react';
 import { nodeIntentWords } from '@/lib/domain/engines';
@@ -301,6 +302,7 @@ export function NodeEditPage() {
       {/* Рядом с отказом ядра, но отдельной сущностью: конфиг и процесс цепи
           ломаются независимо, и объединять их значит прятать одно за другим. */}
       {chain && <ChainStatusLine facts={chain} />}
+      <ChainRefusedHint node={node} />
 
       {tab === 'params' && (
         <>

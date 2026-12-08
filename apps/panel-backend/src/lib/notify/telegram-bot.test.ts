@@ -125,13 +125,38 @@ describe('startTelegramBot getUpdates refusals', () => {
     stop();
   });
 
-  it('409 warning repeats no more than once an hour; backoff caps at 10 min', async () => {
+  it('409 warning repeats no more than once an hour; backoff caps at 2 min', async () => {
     const { stop, fetchMock, warn } = await boot(Array(100).fill(conflict));
     await vi.advanceTimersByTimeAsync(59 * 60_000);
     expect(warn).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(12 * 60_000);
     expect(warn).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.length).toBeLessThan(45);
+    // 26.3: with the cap at 10 min this would be < 20; the bot is back within 2 min of the conflict ending
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(30);
+    stop();
+  });
+
+  it('401 is warned (token named, once an hour) and keeps the 10 min cap', async () => {
+    const { stop, fetchMock, warn } = await boot(Array(100).fill({ ok: false, error_code: 401, description: 'Unauthorized' }));
+    await vi.advanceTimersByTimeAsync(59 * 60_000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain('401');
+    expect(String(warn.mock.calls[0]![0])).toContain('TELEGRAM_BOT_TOKEN');
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
+    expect(warn).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.length).toBeLessThan(20);
+    stop();
+  });
+
+  it('another refusal (502) is warned once an hour, apart from a 401', async () => {
+    const { stop, warn } = await boot([
+      { ok: false, error_code: 401 },
+      { ok: false, error_code: 502, description: 'Bad Gateway' },
+      { ok: false, error_code: 502, description: 'Bad Gateway' },
+    ]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(warn).toHaveBeenCalledTimes(2);
     stop();
   });
 

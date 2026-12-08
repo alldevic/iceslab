@@ -1,4 +1,5 @@
 import type { ChainRollback, StoredChainStatus } from '@iceslab/shared';
+import { chainWorthWriting } from './chain-links.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
 import { eventBus } from '../../lib/infra/event-bus.js';
@@ -7,7 +8,14 @@ import { eventBus } from '../../lib/infra/event-bus.js';
  * 25.3: a chain block the agent gave up. The agent keeps running what it ran before and says so twice:
  * in the answer to the push that carried the block (500 `ADAPTER_FAILED`, `chainRolledBack`) and in
  * /healthz (`chain.rolledBack`, which the poll stores in `nodes.chain_status` as it stores the rest of the
- * block). A rollback is one fact however many times it is read, so the message goes out once per `at`.
+ * block). A rollback is one fact however many times it is read, so the message goes out once per key
+ * (`rollbackKey`: the hash of the block that runs and the `at`), and the key is kept on the node
+ * (`chain_status.rollbackAnnounced`).
+ *
+ * 26.3: every write of `chain_status` goes through `storeChainStatus`, under a row lock, so a poll and a push
+ * (and two polls) read the row they write, never a copy that the other has changed. A rollback is kept while
+ * the node's `chainSentHash` is the one it was stored with: an agent that restarted reads its refusals
+ * lazily and for a while answers without `rolledBack`, which says nothing about the block having come up.
  */
 
 /** The enabled cascades a node is a member of, for the message. */
@@ -26,21 +34,79 @@ async function cascadesOfNode(nodeId: string): Promise<{ id: string; name: strin
   });
 }
 
-/** Said when `fresh` is a rollback the node row did not hold yet (`storedAt`: the `at` it held, if any). */
-export async function announceChainRollback(
-  node: { id: string; name: string },
-  fresh: ChainRollback | undefined,
-  storedAt: string | undefined,
-): Promise<boolean> {
-  if (!fresh || typeof fresh.at !== 'string' || fresh.at === storedAt) return false;
+/** What the announcement is told apart by: the block that runs (its hash on the node) and when the agent gave up. */
+export function rollbackKey(sentHash: string | null, at: string): string {
+  return `${sentHash ?? ''}|${at}`;
+}
+
+/** Said once per `rollbackKey`; the event bus carries it to Telegram and the webhooks. */
+async function emitChainRollback(node: { id: string; name: string }, rollback: ChainRollback): Promise<void> {
   eventBus.emit('cascade.chain-rolled-back', {
     nodeId: node.id,
     nodeName: node.name,
-    reason: String(fresh.reason ?? ''),
-    at: fresh.at,
+    reason: String(rollback.reason ?? ''),
+    at: rollback.at,
     cascades: await cascadesOfNode(node.id).catch(() => []),
   });
-  return true;
+}
+
+const validRollback = (r: ChainRollback | undefined): r is ChainRollback => !!r && typeof r.at === 'string' && r.at !== '';
+
+/**
+ * `fresh` is what the agent said (null: it has no chain; undefined: no news, only a rollback from a push
+ * answer may be merged). Merges it with the row as it stands NOW (a lock is held on it), keeps a rollback
+ * the agent stopped saying while no new block was pushed, and returns the rollback to announce, if it is new.
+ * `pushed`: the rollback of a push answer, which the agent said and the poll has not yet.
+ */
+export async function storeChainStatus(
+  node: { id: string; name: string },
+  fresh: StoredChainStatus | null | undefined,
+  pushed?: ChainRollback,
+): Promise<boolean> {
+  let announce: ChainRollback | undefined;
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 FROM nodes WHERE id = ${node.id}::uuid FOR UPDATE`;
+    const row = await tx.node.findUnique({ where: { id: node.id }, select: { chainStatus: true, chainSentHash: true } });
+    if (!row) return;
+    const cur = (row.chainStatus as StoredChainStatus | null) ?? null;
+    const sentHash = row.chainSentHash ?? null;
+    if (fresh === null && !pushed) {
+      if (cur !== null) await tx.node.update({ where: { id: node.id }, data: { chainStatus: Prisma.DbNull } });
+      return;
+    }
+    if (fresh === undefined && !pushed) return;
+    // No block stored yet (no poll since the first chain push): the rollback of the push answer makes one,
+    // so the fact is on the card at once and the poll that follows finds the key already announced.
+    const base: StoredChainStatus = fresh ?? cur ?? { running: false, reservedPorts: [] };
+    const next: StoredChainStatus = { ...base };
+    delete next.rolledBack;
+    delete next.rolledBackSentHash;
+    const said = validRollback(fresh?.rolledBack) ? fresh.rolledBack : validRollback(pushed) ? pushed : undefined;
+    if (said) {
+      next.rolledBack = said;
+      next.rolledBackSentHash = sentHash;
+    } else if (cur?.rolledBack && (cur.rolledBackSentHash ?? null) === sentHash) {
+      // The agent's answer has no rollback but nothing was pushed since: it is still the fact.
+      next.rolledBack = cur.rolledBack;
+      next.rolledBackSentHash = sentHash;
+    }
+    let announced = cur?.rollbackAnnounced;
+    if (next.rolledBack) {
+      const key = rollbackKey(sentHash, next.rolledBack.at);
+      // A rollback stored before 26.3 has no key: the `at` it held was announced.
+      if (announced === undefined && cur?.rolledBack?.at === next.rolledBack.at) announced = key;
+      if (key !== announced) {
+        announced = key;
+        announce = next.rolledBack;
+      }
+    }
+    if (announced !== undefined) next.rollbackAnnounced = announced;
+    if (chainWorthWriting(cur, next, Date.now())) {
+      await tx.node.update({ where: { id: node.id }, data: { chainStatus: next as unknown as Prisma.InputJsonValue } });
+    }
+  });
+  if (announce) await emitChainRollback(node, announce);
+  return announce !== undefined;
 }
 
 /** A rollback in the answer to a push is well-formed or ignored: it is the agent's word, not ours. */
@@ -56,14 +122,5 @@ export function rollbackOf(v: unknown): ChainRollback | undefined {
  * to record why must not replace the real error.
  */
 export async function recordPushedRollback(node: { id: string; name: string }, rollback: ChainRollback): Promise<void> {
-  const row = await prisma.node.findUnique({ where: { id: node.id }, select: { chainStatus: true } });
-  const stored = (row?.chainStatus as StoredChainStatus | null) ?? null;
-  // No block stored yet (no poll since the first chain push): the poll writes the whole of it, rollback included.
-  if (stored) {
-    await prisma.node.update({
-      where: { id: node.id },
-      data: { chainStatus: { ...stored, rolledBack: rollback } as unknown as Prisma.InputJsonValue },
-    });
-  }
-  await announceChainRollback(node, rollback, stored?.rolledBack?.at);
+  await storeChainStatus(node, undefined, rollback);
 }

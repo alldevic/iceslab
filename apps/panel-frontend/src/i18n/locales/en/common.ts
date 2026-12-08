@@ -436,6 +436,11 @@ export const common = {
     // 25.3: the agent gave up the new chain config and runs the previous one.
     rolledBack: 'The new chain config did not come up, the previous one is running: {{reason}}',
     rolledBackSince: '({{when}})',
+    // 26.3: the agent does not try a refused chain config again.
+    refusedRetry: 'The agent does not try this chain config again: {{reason}}. Fix the cause and press "Retry the chain config".',
+    refusedManual: 'The agent does not try this chain config again: {{reason}}. This agent cannot retry: fix the cause and delete /etc/iceslab-node/chain/chain.refused on the node (or change the cascade), or update the agent.',
+    retryButton: 'Retry the chain config',
+    retrySent: 'Sent.',
     up: 'Chain running',
     upVersion: 'Chain running · {{version}}',
     staleUp: 'By the last report the chain was running',

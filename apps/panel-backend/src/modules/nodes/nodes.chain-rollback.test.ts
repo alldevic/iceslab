@@ -16,6 +16,8 @@ import { chainHashOf } from '../cascades/chain-restart.js';
 import { getChainForNode } from '../cascades/cascade.service.js';
 import { NodeRequestError, NodeTransport } from './nodes.transport.js';
 import { pollNodeStatuses } from './nodes.cron.js';
+import { recordPushedRollback } from './chain-rollback.js';
+import { Prisma } from '../../generated/prisma/client.js';
 
 vi.mock('../../lib/notify/telegram-notify.js', async (orig) => ({
   ...(await orig<typeof import('../../lib/notify/telegram-notify.js')>()),
@@ -172,10 +174,85 @@ describe('a chain block the agent refused (25.3)', () => {
     await pollNodeStatuses();
     await settle();
     expect(events.map((e) => e.at)).toEqual([rolled.at, '2026-12-08T11:00:00Z']);
-    // And once a block comes up the agent drops it, so does the row.
+    // 26.3: an answer without it is no news while nothing was pushed (a restarted agent reads its refusals lazily);
+    // once a block is pushed and comes up (the hash on the node moves) the row drops it.
     answer = undefined;
     await pollNodeStatuses();
     await settle();
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack?.at).toBe('2026-12-08T11:00:00Z');
+    await prisma.node.update({ where: { id: n.id }, data: { chainSentHash: 'f'.repeat(64) } });
+    await pollNodeStatuses();
+    await settle();
     expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toBeUndefined();
+  });
+
+  /** A polled node (no cascade): the agent's /healthz answer is what the test sets. */
+  async function polledNode() {
+    const n = await prisma.node.create({
+      data: { name: 'polled', address: `rb-${randomBytes(3).toString('hex')}.example.com:1337`, heartbeatSecret: randomBytes(32), status: 'online', chainSentAt: new Date(), chainSentHash: 'a'.repeat(64) },
+    });
+    vi.spyOn(NodeTransport.prototype, 'presentedCert').mockRejectedValue(new Error('no handshake in tests'));
+    const answer: { rolledBack?: ChainRollback } = {};
+    vi.spyOn(NodeTransport.prototype, 'healthcheck').mockImplementation(
+      async () => ({ status: 'ok', cores: [], chain: { running: true, version: '1.13.14', reservedPorts: [], ...(answer.rolledBack ? { rolledBack: answer.rolledBack } : {}) } }) as HealthcheckResponse,
+    );
+    return { n, answer };
+  }
+
+  it('26.3: a rollback, an agent restart (a poll without it, then with it again), a poll and a push: one message, the card keeps it', async () => {
+    const { n, answer } = await polledNode();
+    answer.rolledBack = rolled;
+    await pollNodeStatuses();
+    await settle();
+    expect(events).toHaveLength(1);
+    // The agent restarted: its answer has no rollback for a while.
+    delete answer.rolledBack;
+    await pollNodeStatuses();
+    await settle();
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+    // ...and then it reads chain.refused and says it again, with the same `at`.
+    answer.rolledBack = rolled;
+    await pollNodeStatuses();
+    await settle();
+    // The retry push meets the same refusal.
+    await recordPushedRollback({ id: n.id, name: 'polled' }, rolled);
+    await settle();
+    expect(events).toHaveLength(1);
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+  });
+
+  it('26.3: a poll and a push that carry the same rollback at the same time say it once', async () => {
+    const { n, answer } = await polledNode();
+    answer.rolledBack = rolled;
+    await Promise.all([
+      pollNodeStatuses(),
+      recordPushedRollback({ id: n.id, name: 'polled' }, rolled),
+      recordPushedRollback({ id: n.id, name: 'polled' }, rolled),
+    ]);
+    await settle();
+    expect(events).toHaveLength(1);
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+  });
+
+  it('26.3: a push answer for a node with no stored block is kept (a block is made), and the poll after it says nothing more', async () => {
+    const { n, answer } = await polledNode();
+    await prisma.node.update({ where: { id: n.id }, data: { chainStatus: Prisma.DbNull } });
+    await recordPushedRollback({ id: n.id, name: 'polled' }, rolled);
+    await settle();
+    expect(((await hashes(n.id)).chainStatus as StoredChainStatus).rolledBack).toEqual(rolled);
+    expect(events).toHaveLength(1);
+    answer.rolledBack = rolled;
+    await pollNodeStatuses();
+    await settle();
+    expect(events).toHaveLength(1);
+  });
+
+  it('26.3: a rollback stored by 25.x (no key on the row) is not said again', async () => {
+    const { n, answer } = await polledNode();
+    await prisma.node.update({ where: { id: n.id }, data: { chainStatus: { running: true, reservedPorts: [], rolledBack: rolled } } });
+    answer.rolledBack = rolled;
+    await pollNodeStatuses();
+    await settle();
+    expect(events).toHaveLength(0);
   });
 });

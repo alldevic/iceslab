@@ -393,6 +393,8 @@ export interface ChainRestartNode {
   name: string;
   action: 'restart' | 'stop';
   moved?: boolean;
+  /** 26.3: агент узла вернёт прежний конфиг, если новый не поднимется. `false`: не вернёт. Нет поля: сервер старше 26.3, считаем, что вернёт (так он и писал). */
+  rollback?: boolean;
 }
 
 export interface ChainRestartRefusal {
@@ -408,9 +410,9 @@ export function refusedChainRestart(err: unknown): ChainRestartRefusal | null {
   const data = res.data as { error?: string; nodes?: unknown; estimatedDropSeconds?: unknown; rollbackWindowSeconds?: unknown } | undefined;
   if (!data || data.error !== 'CHAIN_RESTART_REQUIRED' || !Array.isArray(data.nodes)) return null;
   const nodes = data.nodes
-    .filter((n): n is { id: string; name: string; action?: unknown; moved?: unknown } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
+    .filter((n): n is { id: string; name: string; action?: unknown; moved?: unknown; rollback?: unknown } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
     // A server before 25.3 names no action: a restart, as it always said.
-    .map((n) => ({ id: String(n.id), name: n.name, action: n.action === 'stop' ? ('stop' as const) : ('restart' as const), ...(n.moved === true ? { moved: true } : {}) }));
+    .map((n) => ({ id: String(n.id), name: n.name, action: n.action === 'stop' ? ('stop' as const) : ('restart' as const), ...(n.moved === true ? { moved: true } : {}), ...(typeof n.rollback === 'boolean' ? { rollback: n.rollback } : {}) }));
   return {
     nodes,
     seconds: typeof data.estimatedDropSeconds === 'number' ? data.estimatedDropSeconds : 5,

@@ -114,6 +114,12 @@ export interface PublicNodeDto {
    * `chainSentAt` and no chain is a process that should be running and is not.
    */
   chainSentAt: string | null;
+  /**
+   * 26.3: what the agent last reported it can do (`/healthz features`, kept per node), by name. The screens
+   * read it for what they may offer (`chain-retry`: the "retry the chain config" button) and what they may
+   * promise (`chain-rollback`). Empty: an old agent, or none has answered yet.
+   */
+  agentFeatures: string[];
   /** A-143: the multiplier as a number with one decimal, 0 = a free node.
    *  It was the BigInt as a string. */
   consumptionMultiplier: number;
@@ -335,6 +341,7 @@ export function mapNodeToPublic(node: Node): PublicNodeDto {
       (node.lastInboundSyncError as { at: string; message: string } | null) ?? null,
     chainStatus: (node.chainStatus as ChainStatus | null) ?? null,
     chainSentAt: node.chainSentAt?.toISOString() ?? null,
+    agentFeatures: node.agentFeatures ?? [],
     consumptionMultiplier: node.consumptionMultiplierTenths / 10,
     regionId: node.regionId,
     maxUsers: node.maxUsers,
