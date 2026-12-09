@@ -375,6 +375,7 @@ describe('the detail of a row', () => {
     'user.credentials.reissue': null,
     'node.connLog.clear': { outcome: [{ source: 'journal', state: 'cleared' }] },
     'node.cert.rotate': { notAfter: '2027-10-26T10:00:00.000Z' },
+    'node.chain.retry': null,
     'cascade.create': { directions: 1, nodes: 2 },
     'cascade.update': { directions: 1, nodes: 2 },
     'cascade.delete': { directions: 1, nodes: 2 },

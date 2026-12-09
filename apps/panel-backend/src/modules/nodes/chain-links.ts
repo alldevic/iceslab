@@ -314,6 +314,17 @@ function sameCore(a: readonly ChainLinkState[] | undefined, b: readonly ChainLin
   return JSON.stringify((a ?? []).map(core)) === JSON.stringify((b ?? []).map(core));
 }
 
+/** JSON with the keys of every object in order: jsonb hands a row back with its keys re-ordered, which is no change. */
+function canonical(v: unknown): string {
+  const sort = (x: unknown): unknown =>
+    Array.isArray(x)
+      ? x.map(sort)
+      : x && typeof x === 'object'
+        ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => [k, sort(val)]))
+        : x;
+  return JSON.stringify(sort(v));
+}
+
 /**
  * Should `fresh` replace `stored`? Everything but the counter snapshot decides
  * at once; the snapshot alone only on the heartbeat, so a busy link's failed
@@ -330,7 +341,7 @@ export function chainWorthWriting(
     void linksObservedAt;
     return { rest, core: (linkStates ?? []).map(core) };
   };
-  if (JSON.stringify(strip(stored)) !== JSON.stringify(strip(fresh))) return true;
+  if (canonical(strip(stored)) !== canonical(strip(fresh))) return true;
   if (!fresh.linkStates || fresh.linkStates.length === 0) return false;
   const at = Date.parse(stored.linksObservedAt ?? '');
   return !Number.isFinite(at) || nowMs - at >= LINKS_HEARTBEAT_MS;

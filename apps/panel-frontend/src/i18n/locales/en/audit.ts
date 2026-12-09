@@ -18,6 +18,7 @@ export const audit = {
       user_credentials_reissue: 'User keys reissued',
       node_connLog_clear: 'Node connection log cleared',
       node_cert_rotate: 'Node certificate renewed',
+      node_chain_retry: 'Node chain config retried',
       cascade_create: 'Cascade created',
       cascade_update: 'Cascade changed',
       cascade_delete: 'Cascade deleted',

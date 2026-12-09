@@ -20,12 +20,17 @@ const withRetry = { id: 'n1', agentFeatures: ['chain-retry'], chainStatus: { run
 describe('chainRefusalView (26.3)', () => {
   it('lists the refusals; the button needs the chain-retry feature', () => {
     expect(chainRefusalView(withRetry)).toEqual({ rows: refused, canRetry: true });
-    expect(chainRefusalView({ chainStatus: { running: true, refused }, agentFeatures: [] })).toEqual({ rows: refused, canRetry: false });
+    expect(chainRefusalView({ chainStatus: { running: true, refused }, agentFeatures: ['chain-rollback-2'] })).toEqual({ rows: refused, canRetry: false });
   });
   it('an agent without chain-retry that rolled back: the manual hint, no button', () => {
     const v = chainRefusalView({ agentFeatures: ['chain-rollback-2'], chainStatus: { running: true, rolledBack: { reason: 'x', at: '2026-12-09T10:00:00Z' } } });
     expect(v?.canRetry).toBe(false);
     expect(v?.rows[0]?.reason).toBe('x');
+  });
+  it('27.2: an agent from before chain-rollback-2 (24.1) gets no manual hint: it has no chain.refused', () => {
+    const rolledBack = { reason: 'x', at: '2026-12-09T10:00:00Z' };
+    expect(chainRefusalView({ agentFeatures: ['chain-rollback'], chainStatus: { running: true, rolledBack } })).toBeNull();
+    expect(chainRefusalView({ agentFeatures: [], chainStatus: { running: true, rolledBack } })).toBeNull();
   });
   it('nothing to say with no refusal and no rollback', () => {
     expect(chainRefusalView({ agentFeatures: ['chain-retry'], chainStatus: { running: true } })).toBeNull();
@@ -34,17 +39,29 @@ describe('chainRefusalView (26.3)', () => {
 });
 
 describe('ChainRefusedHint (26.3)', () => {
-  it('shows the reason and a button that posts the retry', async () => {
-    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { ok: true } });
+  it('27.2: the button asks first (the 409 forecast: node, window), and only the confirmation sends the retry', async () => {
+    const asked = Object.assign(new Error('409'), {
+      response: {
+        status: 409,
+        data: { error: 'CHAIN_RESTART_REQUIRED', nodes: [{ id: 'n1', name: 'ru-01', action: 'restart', rollback: true }], estimatedDropSeconds: 5, rollbackWindowSeconds: 60 },
+      },
+    });
+    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(asked).mockResolvedValue({ data: { ok: true } });
     renderWithProviders(<ChainRefusedHint node={withRetry} />);
     expect(screen.getByText(/does not try this chain config again: bind: address already in use/)).toBeTruthy();
     fireEvent.click(screen.getByText('Retry the chain config'));
-    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText('Retry and restart')).toBeTruthy());
+    expect(post).toHaveBeenCalledTimes(1);
     expect(post.mock.calls[0]![0]).toBe('/api/nodes/n1/chain/retry');
     expect(post.mock.calls[0]![1]).toEqual({ key: 'all' });
+    expect(screen.getByText(/ru-01: connections through it drop for about 5 s.*within 60 s/)).toBeTruthy();
+    expect(screen.getByText(/cascades that pass through this node/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Retry and restart'));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1]![1]).toEqual({ key: 'all', confirmChainRestart: true });
   });
   it('without the feature: the hint about deleting chain.refused, no button', () => {
-    renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: [], chainStatus: { running: true, refused } }} />);
+    renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: ['chain-rollback-2'], chainStatus: { running: true, refused } }} />);
     expect(screen.getByText(/delete \/etc\/iceslab-node\/chain\/chain\.refused/)).toBeTruthy();
     expect(screen.queryByText('Retry the chain config')).toBeNull();
   });

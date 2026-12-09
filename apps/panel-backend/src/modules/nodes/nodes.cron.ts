@@ -286,7 +286,10 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       // since the read above), a rollback the agent stopped saying is kept while nothing was pushed, and a new
       // rollback is said once. The read above only decides whether a write may be needed.
       if (chainChanged || nextChain?.rolledBack || storedChain?.rolledBack) {
-        await storeChainStatus(node, nextChain).catch(() => null);
+        // 27.2: a failed write is said, with the node (the poll goes on: the next one writes again).
+        await storeChainStatus(node, nextChain, undefined, result.features ?? node.agentFeatures).catch((err: unknown) =>
+          getLogger().warn({ err, event: 'node.chain.status-write-failed', nodeId: node.id, nodeName: node.name }, `[cron] chain_status of ${node.name} not written`),
+        );
       }
       // 23.4: a link went down or came back. After the write, so a handler
       // that reads the node sees the state it is told about.

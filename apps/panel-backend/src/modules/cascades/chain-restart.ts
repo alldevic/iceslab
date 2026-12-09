@@ -83,6 +83,8 @@ export class ChainRestartRequiredError extends Error {
   constructor(
     public readonly nodes: ChainRestartNode[],
     public readonly rollbackWindowSeconds: number = CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS,
+    /** 27.2: what asks (a retry of a refused block is not a save). */
+    wording: { subject: string; repeat: string } = { subject: 'Saving', repeat: 'Repeat the save' },
   ) {
     const names = (action: ChainRestartAction, rollback?: boolean) =>
       nodes
@@ -96,15 +98,15 @@ export class ChainRestartRequiredError extends Error {
     super(
       [
         restartBack
-          ? `Saving restarts the chain on ${restartBack}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds, ` +
+          ? `${wording.subject} restarts the chain on ${restartBack}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds, ` +
             `and if the new config does not come up the agent puts the previous one back within ${rollbackWindowSeconds} seconds.`
           : '',
         restartStay
-          ? `Saving restarts the chain on ${restartStay}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds. ` +
+          ? `${wording.subject} restarts the chain on ${restartStay}: connections through it drop for about ${CHAIN_RESTART_DROP_SECONDS} seconds. ` +
             `These agents have no rollback: if the new config does not come up it stays, and the connections stay down until it is fixed.`
           : '',
-        stop ? `Saving stops the chain on ${stop} for good: connections through it end and nothing restarts them.` : '',
-        'Repeat the save with confirmChainRestart: true to go on.',
+        stop ? `${wording.subject} stops the chain on ${stop} for good: connections through it end and nothing restarts them.` : '',
+        `${wording.repeat} with confirmChainRestart: true to go on.`,
       ]
         .filter(Boolean)
         .join(' '),

@@ -18,6 +18,7 @@ export const audit = {
       user_credentials_reissue: 'Перевыпуск ключей юзера',
       node_connLog_clear: 'Очистка журнала соединений ноды',
       node_cert_rotate: 'Перевыпуск сертификата ноды',
+      node_chain_retry: 'Повтор конфига цепочки ноды',
       cascade_create: 'Создание каскада',
       cascade_update: 'Правка каскада',
       cascade_delete: 'Удаление каскада',

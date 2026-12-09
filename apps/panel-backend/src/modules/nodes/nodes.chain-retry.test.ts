@@ -45,7 +45,7 @@ describe('POST /api/nodes/:id/chain/retry (26.3)', () => {
     const id = await node(['chain-retry'], [row]);
     const retry = vi.spyOn(NodeTransport.prototype, 'retryChain').mockResolvedValue(undefined);
     const before = await desired(id);
-    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'abc123' } });
+    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'abc123', confirmChainRestart: true } });
     expect(res.statusCode, res.body).toBe(200);
     expect(retry).toHaveBeenCalledWith('abc123');
     expect(await desired(id)).toBe(before + 1n);
@@ -54,7 +54,7 @@ describe('POST /api/nodes/:id/chain/retry (26.3)', () => {
   it('"all" is the default key', async () => {
     const id = await node(['chain-retry'], [row]);
     const retry = vi.spyOn(NodeTransport.prototype, 'retryChain').mockResolvedValue(undefined);
-    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { confirmChainRestart: true } });
     expect(res.statusCode, res.body).toBe(200);
     expect(retry).toHaveBeenCalledWith('all');
   });
@@ -76,9 +76,55 @@ describe('POST /api/nodes/:id/chain/retry (26.3)', () => {
     const nokey = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'zzz' } });
     expect(nokey.statusCode).toBe(404);
     const before = await desired(id);
-    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'abc123' } });
+    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'abc123', confirmChainRestart: true } });
     expect(res.statusCode).toBe(502);
     expect(retry).toHaveBeenCalledTimes(1);
     expect(await desired(id)).toBe(before);
+  });
+});
+
+describe('27.2: the confirmation and the audit', () => {
+  const post = (id: string, payload: Record<string, unknown>) =>
+    app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload });
+  const auditRows = () => prisma.adminAuditEvent.findMany({ where: { action: 'node.chain.retry' } });
+
+  it('without confirmChainRestart: 409 CHAIN_RESTART_REQUIRED naming the node and its window; the agent is not called, no push, no audit row', async () => {
+    const id = await node(['chain-retry', 'chain-rollback-2'], [row]);
+    const retry = vi.spyOn(NodeTransport.prototype, 'retryChain').mockResolvedValue(undefined);
+    const before = await desired(id);
+    const res = await post(id, { key: 'all' });
+    expect(res.statusCode, res.body).toBe(409);
+    const body = JSON.parse(res.body);
+    expect(body).toMatchObject({
+      error: 'CHAIN_RESTART_REQUIRED',
+      nodes: [{ id, name: 'ru-01', action: 'restart', rollback: true }],
+      rollbackWindowSeconds: 45,
+    });
+    expect(body.message).toContain('Retrying restarts the chain on ru-01');
+    expect(body.message).toContain('within 45 seconds');
+    expect(retry).not.toHaveBeenCalled();
+    expect(await desired(id)).toBe(before);
+    expect(await auditRows()).toHaveLength(0);
+  });
+
+  it('the window is the setting chainRollbackSec when it is set', async () => {
+    const id = await node(['chain-retry', 'chain-rollback-2'], [row]);
+    await prisma.appSetting.upsert({ where: { key: 'chainRollbackSec' }, create: { key: 'chainRollbackSec', value: 90 }, update: { value: 90 } });
+    const res = await post(id, {});
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).rollbackWindowSeconds).toBe(90);
+    expect(JSON.parse(res.body).message).toContain('within 90 seconds');
+  });
+
+  it('confirmed: the retry goes ahead and leaves one audit row (node target, ok); a refusal after it leaves a refused row', async () => {
+    const id = await node(['chain-retry'], [row]);
+    vi.spyOn(NodeTransport.prototype, 'retryChain').mockResolvedValue(undefined);
+    expect((await post(id, { key: 'abc123', confirmChainRestart: true })).statusCode).toBe(200);
+    let rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'ok', targetKind: 'node', targetId: id, targetLabel: 'ru-01' });
+    expect((await post(id, { key: 'nope', confirmChainRestart: true })).statusCode).toBe(404);
+    rows = await auditRows();
+    expect(rows.map((r) => r.outcome).sort()).toEqual(['ok', 'refused']);
   });
 });

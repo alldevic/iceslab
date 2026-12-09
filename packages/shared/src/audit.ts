@@ -43,6 +43,7 @@ export const ADMIN_AUDIT_ACTIONS = [
   'user.credentials.reissue',
   'node.connLog.clear',
   'node.cert.rotate',
+  'node.chain.retry',
   'cascade.create',
   'cascade.update',
   'cascade.delete',
@@ -101,6 +102,8 @@ export interface AdminAuditDetails {
   'user.credentials.reissue': null;
   'node.connLog.clear': { outcome: { source: 'journal' | 'syslog'; state: 'cleared' | 'absent' | 'failed' }[] };
   'node.cert.rotate': { notAfter: string };
+  /** 27.2: a refused chain block is tried again; nothing beyond the fact. */
+  'node.chain.retry': null;
   /** The cascade after the action; for delete, before it. */
   'cascade.create': { directions: number; nodes: number };
   'cascade.update': { directions: number; nodes: number };

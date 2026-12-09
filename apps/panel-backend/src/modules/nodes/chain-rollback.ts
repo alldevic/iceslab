@@ -1,4 +1,4 @@
-import type { ChainRollback, StoredChainStatus } from '@iceslab/shared';
+import { AGENT_FEATURE_CHAIN_RETRY, type ChainRollback, type StoredChainStatus } from '@iceslab/shared';
 import { chainWorthWriting } from './chain-links.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../prisma.js';
@@ -16,6 +16,12 @@ import { eventBus } from '../../lib/infra/event-bus.js';
  * (and two polls) read the row they write, never a copy that the other has changed. A rollback is kept while
  * the node's `chainSentHash` is the one it was stored with: an agent that restarted reads its refusals
  * lazily and for a while answers without `rolledBack`, which says nothing about the block having come up.
+ *
+ * 27.2: the same `at` is the same fact, so a second sight of it (a poll that read before a push, a push after a
+ * poll) keeps the hash it was stored with and its announcement key, instead of moving them to the hash the node
+ * has now (that stuck the card after a new block came up and said the rollback twice); `chain: null` between two
+ * answers with the same rollback keeps the row. An agent with `chain-retry` reports a rollback in /healthz at
+ * once after a restart, so its answer without `rolledBack` and without `refused` is a rollback that is gone.
  */
 
 /** The enabled cascades a node is a member of, for the message. */
@@ -62,6 +68,8 @@ export async function storeChainStatus(
   node: { id: string; name: string },
   fresh: StoredChainStatus | null | undefined,
   pushed?: ChainRollback,
+  /** The features the agent reports (or the stored ones): `chain-retry` makes its silence about a rollback a fact. */
+  features: readonly string[] = [],
 ): Promise<boolean> {
   let announce: ChainRollback | undefined;
   await prisma.$transaction(async (tx) => {
@@ -71,6 +79,8 @@ export async function storeChainStatus(
     const cur = (row.chainStatus as StoredChainStatus | null) ?? null;
     const sentHash = row.chainSentHash ?? null;
     if (fresh === null && !pushed) {
+      // Not a word about the chain between two answers that carry the same rollback: keep the row (and the key).
+      if (cur?.rolledBack && (cur.rolledBackSentHash ?? null) === sentHash && !features.includes(AGENT_FEATURE_CHAIN_RETRY)) return;
       if (cur !== null) await tx.node.update({ where: { id: node.id }, data: { chainStatus: Prisma.DbNull } });
       return;
     }
@@ -82,17 +92,24 @@ export async function storeChainStatus(
     delete next.rolledBack;
     delete next.rolledBackSentHash;
     const said = validRollback(fresh?.rolledBack) ? fresh.rolledBack : validRollback(pushed) ? pushed : undefined;
+    // The hash the rollback belongs to: the one stored with it while it is the same `at`.
+    let hashOf: string | null = sentHash;
     if (said) {
       next.rolledBack = said;
-      next.rolledBackSentHash = sentHash;
+      if (cur?.rolledBack?.at === said.at && cur.rolledBackSentHash !== undefined) hashOf = cur.rolledBackSentHash;
+      next.rolledBackSentHash = hashOf;
     } else if (cur?.rolledBack && (cur.rolledBackSentHash ?? null) === sentHash) {
-      // The agent's answer has no rollback but nothing was pushed since: it is still the fact.
-      next.rolledBack = cur.rolledBack;
-      next.rolledBackSentHash = sentHash;
+      // The agent's answer has no rollback but nothing was pushed since: it is still the fact, unless the agent
+      // reports a rollback at once after a restart (`chain-retry`) and lists no refusal either: then it is gone.
+      const cleared = fresh !== undefined && fresh !== null && features.includes(AGENT_FEATURE_CHAIN_RETRY) && !fresh.refused?.length;
+      if (!cleared) {
+        next.rolledBack = cur.rolledBack;
+        next.rolledBackSentHash = sentHash;
+      }
     }
     let announced = cur?.rollbackAnnounced;
     if (next.rolledBack) {
-      const key = rollbackKey(sentHash, next.rolledBack.at);
+      const key = rollbackKey(hashOf, next.rolledBack.at);
       // A rollback stored before 26.3 has no key: the `at` it held was announced.
       if (announced === undefined && cur?.rolledBack?.at === next.rolledBack.at) announced = key;
       if (key !== announced) {

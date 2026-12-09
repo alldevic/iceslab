@@ -212,6 +212,14 @@ describe('write only on change', () => {
     expect(chainWorthWriting(a, null, Date.now())).toBe(true);
   });
 
+  it('27.2: the same block with its keys in another order (what jsonb hands back) is not a write', () => {
+    const a = { running: true, version: '1.13.14', reservedPorts: [1, 2], rolledBack: { reason: 'x', at: '2026-12-09T10:00:00Z' }, rollbackAnnounced: 'h|t' } as StoredChainStatus;
+    const reordered = { rollbackAnnounced: 'h|t', rolledBack: { at: '2026-12-09T10:00:00Z', reason: 'x' }, reservedPorts: [1, 2], version: '1.13.14', running: true } as StoredChainStatus;
+    expect(chainWorthWriting(a, reordered, Date.now())).toBe(false);
+    // Arrays keep their order: that is a change.
+    expect(chainWorthWriting(a, { ...reordered, reservedPorts: [2, 1] }, Date.now())).toBe(true);
+  });
+
   it('raw rows left in a block stored by 23.4 part A are replaced once', () => {
     const old = { running: true, reservedPorts: [], links: [member('m1')] } as unknown as StoredChainStatus;
     const fresh = store([], null, T0);
