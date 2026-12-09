@@ -1,8 +1,15 @@
 import { AGENT_FEATURE_CHAIN_RETRY, type StoredChainStatus } from '@iceslab/shared';
 import { prisma } from '../../prisma.js';
-import { agentRollsBack, CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS, ChainRestartRequiredError } from '../cascades/chain-restart.js';
+import {
+  agentRollsBack,
+  CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS,
+  chainRestartHashOf,
+  ChainRestartRequiredError,
+  type ChainRestartAction,
+} from '../cascades/chain-restart.js';
 import { chainProbeSettings } from '../cascades/chain-probe-settings.js';
 import { getLogger } from '../../lib/infra/logger.js';
+import { getChainForNode } from '../cascades/cascade.service.js';
 import { enqueueNodePush } from '../inbounds/inbounds.queue.js';
 import { NodeRequestError, NodeTransport } from './nodes.transport.js';
 
@@ -29,10 +36,31 @@ export class ChainRetryError extends Error {
   }
 }
 
+/**
+ * 28.2: does the retry push restart the chain? Not when the block the node is sent now (what the panel draws)
+ * is the one it was sent last (same restart hash: the agent keeps a running chain for it, and applies what
+ * the hash leaves out in place), that chain is running, and the card holds no rollback of that very block
+ * (`rolledBackSentHash` is the hash of the block that was refused, so it equal to `chainSentHash` means the
+ * sent block did not come up and the retry starts it). Then the sent block is the running one. The answer is
+ * a forecast like the save's: the question is asked either way.
+ */
+async function retryAction(node: {
+  id: string;
+  chainStatus: unknown;
+  chainSentHash: string | null;
+  chainSentRestartHash: string | null;
+}): Promise<ChainRestartAction> {
+  const status = node.chainStatus as StoredChainStatus | null;
+  if (status?.running !== true || node.chainSentRestartHash === null) return 'restart';
+  if (status.rolledBack && (status.rolledBackSentHash ?? null) === node.chainSentHash) return 'restart';
+  const drawn = chainRestartHashOf(await getChainForNode(node.id));
+  return drawn !== null && drawn === node.chainSentRestartHash ? 'none' : 'restart';
+}
+
 export async function retryNodeChain(nodeId: string, key: string, confirm = false): Promise<{ key: string; pushed: true }> {
   const node = await prisma.node.findFirst({
     where: { id: nodeId, deletedAt: null },
-    select: { id: true, name: true, address: true, agentFeatures: true, chainStatus: true },
+    select: { id: true, name: true, address: true, agentFeatures: true, chainStatus: true, chainSentHash: true, chainSentRestartHash: true },
   });
   if (!node) throw new ChainRetryError(`node ${nodeId} not found`, 'NODE_NOT_FOUND');
   if (!node.agentFeatures.includes(AGENT_FEATURE_CHAIN_RETRY)) {
@@ -49,7 +77,7 @@ export async function retryNodeChain(nodeId: string, key: string, confirm = fals
   if (!confirm) {
     const windowSec = (await chainProbeSettings())?.rollbackSec ?? CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS;
     throw new ChainRestartRequiredError(
-      [{ id: node.id, name: node.name, action: 'restart', rollback: agentRollsBack(node.agentFeatures) }],
+      [{ id: node.id, name: node.name, action: await retryAction(node), rollback: agentRollsBack(node.agentFeatures) }],
       windowSec,
       { subject: 'Retrying', repeat: 'Repeat the request' },
     );

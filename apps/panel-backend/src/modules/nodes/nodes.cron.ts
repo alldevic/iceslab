@@ -11,8 +11,8 @@ import { prisma } from '../../prisma.js';
 import { redis } from '../../lib/infra/redis.js';
 import { NodeTransport, NodeRequestError } from './nodes.transport.js';
 import { pushEntriesIfExitIpv6Moved } from '../cascades/cascade.exit-ipv6-push.js';
-import { storeChainStatus } from './chain-rollback.js';
-import { cascadesOfLink, chainWorthWriting, deriveLinkStates, linkSettings, plainGroupsOf, storedChainOf } from './chain-links.js';
+import { chainChangedByPoll, storeChainStatus } from './chain-rollback.js';
+import { cascadesOfLink, deriveLinkStates, linkSettings, plainGroupsOf, storedChainOf } from './chain-links.js';
 import { getChainForNode } from '../cascades/cascade.service.js';
 import { intendedFromReport } from './node-intended-engines.js';
 import { singboxPinFor } from './hysteria-tls-shape.js';
@@ -73,6 +73,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       ipv6Mode: true,
       chainStatus: true,
       chainSentAt: true,
+      chainSentHash: true,
       geo: true,
       intendedEngines: true,
       protocol: true,
@@ -199,8 +200,9 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
         result.chain && linkDerivation
           ? storedChainOf(result.chain, linkDerivation.states, storedChain, nowIso)
           : result.chain;
-      const chainChanged =
-        nextChain !== undefined && chainWorthWriting(storedChain, nextChain, Date.now());
+      // 28.2: without the panel's own fields of the stored row (`rollbackAnnounced`, `rolledBackSentHash`), which
+      // no answer carries: a node with a rollback on the card is no change at every poll.
+      const chainChanged = chainChangedByPoll(storedChain, nextChain, node.chainSentHash, result.features ?? node.agentFeatures, Date.now());
       // The geo directory, same rule: undefined keeps what is stored. Compared
       // without its stamp, so an unchanged directory is not a write a tick;
       // `observedAt` is therefore when this content was first seen.
@@ -285,7 +287,7 @@ export async function pollNodeStatuses(): Promise<{ ok: number; down: number }> 
       // 26.3: the chain block is merged with the row as it is now, under a lock (a push may have stored a rollback
       // since the read above), a rollback the agent stopped saying is kept while nothing was pushed, and a new
       // rollback is said once. The read above only decides whether a write may be needed.
-      if (chainChanged || nextChain?.rolledBack || storedChain?.rolledBack) {
+      if (chainChanged) {
         // 27.2: a failed write is said, with the node (the poll goes on: the next one writes again).
         await storeChainStatus(node, nextChain, undefined, result.features ?? node.agentFeatures).catch((err: unknown) =>
           getLogger().warn({ err, event: 'node.chain.status-write-failed', nodeId: node.id, nodeName: node.name }, `[cron] chain_status of ${node.name} not written`),

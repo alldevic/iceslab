@@ -391,7 +391,8 @@ export type UpdateCascadeV4Input = Partial<CreateCascadeV4Input> & {
 export interface ChainRestartNode {
   id: string;
   name: string;
-  action: 'restart' | 'stop';
+  /** 28.2: `none`: только повтор отказа это говорит: отправляемый блок уже работает, перезапуска не будет. */
+  action: 'restart' | 'stop' | 'none';
   moved?: boolean;
   /** 26.3: агент узла вернёт прежний конфиг, если новый не поднимется. `false`: не вернёт. Нет поля: сервер старше 26.3, считаем, что вернёт (так он и писал). */
   rollback?: boolean;
@@ -412,7 +413,7 @@ export function refusedChainRestart(err: unknown): ChainRestartRefusal | null {
   const nodes = data.nodes
     .filter((n): n is { id: string; name: string; action?: unknown; moved?: unknown; rollback?: unknown } => !!n && typeof n === 'object' && typeof (n as { name?: unknown }).name === 'string')
     // A server before 25.3 names no action: a restart, as it always said.
-    .map((n) => ({ id: String(n.id), name: n.name, action: n.action === 'stop' ? ('stop' as const) : ('restart' as const), ...(n.moved === true ? { moved: true } : {}), ...(typeof n.rollback === 'boolean' ? { rollback: n.rollback } : {}) }));
+    .map((n) => ({ id: String(n.id), name: n.name, action: n.action === 'stop' ? ('stop' as const) : n.action === 'none' ? ('none' as const) : ('restart' as const), ...(n.moved === true ? { moved: true } : {}), ...(typeof n.rollback === 'boolean' ? { rollback: n.rollback } : {}) }));
   return {
     nodes,
     seconds: typeof data.estimatedDropSeconds === 'number' ? data.estimatedDropSeconds : 5,

@@ -16,9 +16,20 @@ import { chainHashOf } from '../cascades/chain-restart.js';
 import { getChainForNode } from '../cascades/cascade.service.js';
 import { NodeRequestError, NodeTransport } from './nodes.transport.js';
 import { pollNodeStatuses } from './nodes.cron.js';
-import { recordPushedRollback, storeChainStatus } from './chain-rollback.js';
+import { chainChangedByPoll, recordPushedRollback, storeChainStatus } from './chain-rollback.js';
 import { getLogger } from '../../lib/infra/logger.js';
 import { Prisma } from '../../generated/prisma/client.js';
+
+// 28.2: a test makes the record of a pushed rollback fail; every other test gets the real one.
+const failRecord = vi.hoisted(() => ({ on: false }));
+vi.mock('./chain-rollback.js', async (orig) => {
+  const real = await orig<typeof import('./chain-rollback.js')>();
+  return {
+    ...real,
+    recordPushedRollback: (...a: Parameters<typeof real.recordPushedRollback>) =>
+      failRecord.on ? Promise.reject(new Error('record failed')) : real.recordPushedRollback(...a),
+  };
+});
 
 vi.mock('../../lib/notify/telegram-notify.js', async (orig) => ({
   ...(await orig<typeof import('../../lib/notify/telegram-notify.js')>()),
@@ -345,5 +356,74 @@ describe('a chain block the agent refused (25.3)', () => {
     tx.mockRestore();
     spy.mockRestore();
     expect(lines.some((l) => l.includes('node.chain.status-write-failed') && l.includes(n.id))).toBe(true);
+  });
+  it('28.2: chain: null from a chain-retry agent clears the row (no chain on the node); from an older agent with the same rollback hash it stays', async () => {
+    const { n } = await polledNode();
+    const me = { id: n.id, name: 'polled' };
+    await storeChainStatus(me, { ...live, rolledBack: rolled });
+    await storeChainStatus(me, null, undefined, ['chain-rollback-2']);
+    expect((await card(n.id)).rolledBack).toEqual(rolled);
+    await storeChainStatus(me, null, undefined, ['chain-rollback-2', 'chain-retry']);
+    expect((await hashes(n.id)).chainStatus).toBeNull();
+  });
+
+  it('28.2: a poll that brings nothing new does not open a transaction for a node with a rollback on the card; a real change does', async () => {
+    const { n, answer } = await polledNode();
+    answer.rolledBack = rolled;
+    await pollNodeStatuses();
+    await settle();
+    const stored = await card(n.id);
+    expect(stored.rolledBackSentHash).toBe('a'.repeat(64));
+    expect(stored.rollbackAnnounced).toBeDefined();
+    const before = await prisma.$queryRaw<{ x: string }[]>`SELECT xmin::text AS x FROM nodes WHERE id = ${n.id}::uuid`;
+    const tx = vi.spyOn(prisma, '$transaction');
+    // The same answer, and the answer of an agent that forgot the rollback on a restart (no chain-retry): no news.
+    await pollNodeStatuses();
+    delete answer.rolledBack;
+    await pollNodeStatuses();
+    expect(tx).not.toHaveBeenCalled();
+    const after = await prisma.$queryRaw<{ x: string }[]>`SELECT xmin::text AS x FROM nodes WHERE id = ${n.id}::uuid`;
+    expect(after[0]!.x).toBe(before[0]!.x);
+    expect(await card(n.id)).toEqual(stored);
+    // A later rollback is news, and so is the rollback going once a block comes up.
+    answer.rolledBack = { reason: 'again', at: '2026-12-08T11:00:00Z' };
+    await pollNodeStatuses();
+    expect(tx).toHaveBeenCalledTimes(1);
+    expect((await card(n.id)).rolledBack?.at).toBe('2026-12-08T11:00:00Z');
+    await prisma.node.update({ where: { id: n.id }, data: { chainSentHash: 'b'.repeat(64) } });
+    delete answer.rolledBack;
+    await pollNodeStatuses();
+    expect(tx).toHaveBeenCalledTimes(2);
+    expect((await card(n.id)).rolledBack).toBeUndefined();
+  });
+
+  it('28.2: chainChangedByPoll counts a changed refusal list or running, and a rollback gone for a chain-retry agent', () => {
+    const base = { running: true, reservedPorts: [], rolledBack: rolled, rolledBackSentHash: 'a', rollbackAnnounced: 'k' } as StoredChainStatus;
+    const same = { running: true, reservedPorts: [], rolledBack: rolled } as StoredChainStatus;
+    const now = Date.now();
+    expect(chainChangedByPoll(base, same, 'a', [], now)).toBe(false);
+    expect(chainChangedByPoll(base, { running: true, reservedPorts: [] }, 'a', [], now)).toBe(false);
+    expect(chainChangedByPoll(base, null, 'a', [], now)).toBe(false);
+    expect(chainChangedByPoll(base, { ...same, running: false }, 'a', [], now)).toBe(true);
+    expect(chainChangedByPoll(base, { ...same, refused: [{ key: 'k', at: rolled.at, reason: 'x' }] }, 'a', [], now)).toBe(true);
+    expect(chainChangedByPoll(base, { running: true, reservedPorts: [] }, 'a', ['chain-retry'], now)).toBe(true);
+    expect(chainChangedByPoll(base, null, 'a', ['chain-retry'], now)).toBe(true);
+    expect(chainChangedByPoll(base, { running: true, reservedPorts: [] }, 'b', [], now)).toBe(true);
+  });
+
+  it('28.2: a failed record of the pushed rollback is logged with the node, and the push goes on', async () => {
+    const { a, z, c } = await setup();
+    pushWith('ok');
+    await applyInboundsForNode(a);
+    await changeChain(c, a, z);
+    pushWith(refusal({ chainRefused: true, chainRolledBack: rolled }));
+    const lines: string[] = [];
+    const warn = vi.spyOn(getLogger(), 'warn').mockImplementation(((...a: unknown[]) => void lines.push(JSON.stringify(a[0]))) as never);
+    failRecord.on = true;
+    // The job still fails with the agent's refusal, not with the failed record.
+    await expect(applyInboundsForNode(a)).rejects.toMatchObject({ body: { error: 'ADAPTER_FAILED' } });
+    failRecord.on = false;
+    warn.mockRestore();
+    expect(lines.some((l) => l.includes('node.chain.rollback-record-failed') && l.includes(a))).toBe(true);
   });
 });

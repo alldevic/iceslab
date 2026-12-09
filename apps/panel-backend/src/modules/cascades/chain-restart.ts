@@ -53,8 +53,10 @@ export const CHAIN_ROLLBACK_WINDOW_DEFAULT_SECONDS = 45;
  * `restart`: the chain is stopped and started again with the new block (a few seconds of dropped
  * connections; a block that does not come up is given up after the rollback window).
  * `stop`: the save withdraws the chain from the node, and it stays stopped.
+ * `none`: 28.2, only a retry of a refused block says it: the block the node would be sent is the one it runs, so
+ * the push restarts nothing and the agent only takes the refusal off. A save's forecast never gives it.
  */
-export type ChainRestartAction = 'restart' | 'stop';
+export type ChainRestartAction = 'restart' | 'stop' | 'none';
 
 export interface ChainRestartNode {
   id: string;
@@ -95,6 +97,7 @@ export class ChainRestartRequiredError extends Error {
     const restartBack = names('restart', true);
     const restartStay = names('restart', false);
     const stop = names('stop');
+    const none = names('none');
     super(
       [
         restartBack
@@ -106,6 +109,7 @@ export class ChainRestartRequiredError extends Error {
             `These agents have no rollback: if the new config does not come up it stays, and the connections stay down until it is fixed.`
           : '',
         stop ? `${wording.subject} stops the chain on ${stop} for good: connections through it end and nothing restarts them.` : '',
+        none ? `${wording.subject} does not restart the chain on ${none}: it already runs this config, the agent only takes the refusal off.` : '',
         `${wording.repeat} with confirmChainRestart: true to go on.`,
       ]
         .filter(Boolean)

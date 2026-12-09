@@ -835,7 +835,13 @@ export async function applyInboundsForNode(nodeId: string, revision?: bigint | n
     if (err instanceof NodeRequestError && err.status === 500 && err.body?.error === 'ADAPTER_FAILED') {
       // 25.3: the agent put the previous chain back: keep that on the node and say it, once.
       const rolledBack = chainRefusedBy(err) ? rollbackOf((err.body as ApplyInboundsErrorResponse | null)?.chainRolledBack) : undefined;
-      if (rolledBack) await recordPushedRollback(node, rolledBack).catch(() => null);
+      // 28.2: best effort, the push goes on; a failure is said with the node, as the poll's write is (the poll
+      // brings the same rollback within its period).
+      if (rolledBack) {
+        await recordPushedRollback(node, rolledBack).catch((e: unknown) =>
+          getLogger().warn({ err: e, event: 'node.chain.rollback-record-failed', nodeId: node.id, nodeName: node.name }, `[worker:inbound-sync] rollback of ${node.name} not recorded`),
+        );
+      }
       partial = err;
     } else {
       throw err;

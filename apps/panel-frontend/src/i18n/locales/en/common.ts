@@ -438,12 +438,15 @@ export const common = {
     rolledBackSince: '({{when}})',
     // 26.3: the agent does not try a refused chain config again.
     refusedRetry: 'The agent does not try this chain config again: {{reason}}. Fix the cause and press "Retry the chain config".',
-    refusedManual: 'The agent does not try this chain config again: {{reason}}. This agent cannot retry: fix the cause and delete /etc/iceslab-node/chain/chain.refused on the node (or change the cascade), or update the agent.',
+    refusedManual: 'The agent does not try this chain config again: {{reason}}. This agent cannot retry: fix the cause, delete /etc/iceslab-node/chain/chain.refused on the node and save the cascade or restart the agent, or update the agent.',
     retryButton: 'Retry the chain config',
     retrySent: 'Sent.',
     retryTitle: 'Retry the chain config?',
     retryConfirm: 'Retry and restart',
-    retryOthers: 'Only the chain of this node restarts; connections of the cascades that pass through this node drop for the same time, and stay down until the cause is fixed or the agent gives the config up.',
+    retryOthers: "Only this node's chain restarts. Connections of the cascades that pass through it drop for that time and, if the config does not come up, stay down until the agent gives it up.",
+    // 28.2: the sent block already runs (forecast `none`): nothing restarts.
+    retryNone: "This node's chain already runs this config: it will not restart, the agent only takes the refusal off.",
+    retryConfirmNone: 'Take the refusal off',
     up: 'Chain running',
     upVersion: 'Chain running · {{version}}',
     staleUp: 'By the last report the chain was running',

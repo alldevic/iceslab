@@ -80,6 +80,10 @@ export async function storeChainStatus(
     const sentHash = row.chainSentHash ?? null;
     if (fresh === null && !pushed) {
       // Not a word about the chain between two answers that carry the same rollback: keep the row (and the key).
+      // 28.2: only for an agent that may have forgotten it. One with `chain-retry` reports its rollback and its
+      // refusals in /healthz at once after a restart (it restores them from disk), so `chain: null` from it is
+      // no lost word but "no chain on the node at all", and the row, rollback included, goes. The row is kept
+      // for older agents alone: they forget the rollback on a restart and answer `chain: null` meanwhile.
       if (cur?.rolledBack && (cur.rolledBackSentHash ?? null) === sentHash && !features.includes(AGENT_FEATURE_CHAIN_RETRY)) return;
       if (cur !== null) await tx.node.update({ where: { id: node.id }, data: { chainStatus: Prisma.DbNull } });
       return;
@@ -124,6 +128,33 @@ export async function storeChainStatus(
   });
   if (announce) await emitChainRollback(node, announce);
   return announce !== undefined;
+}
+
+/**
+ * 28.2: would the poll's answer change what is on the card? `chainWorthWriting` on the row without the panel's
+ * own fields: `rollbackAnnounced` and `rolledBackSentHash` live only in the stored row (the agent never says them),
+ * so compared as they are, a node with a rollback on the card differed from every answer and opened a
+ * `storeChainStatus` transaction at every poll. Also the rule `storeChainStatus` applies to a rollback the agent
+ * stopped saying: while no block was pushed since, and an agent without `chain-retry` (or one that still lists a
+ * refusal), the stored rollback stays, so its absence is no news.
+ */
+export function chainChangedByPoll(
+  stored: StoredChainStatus | null,
+  fresh: StoredChainStatus | null | undefined,
+  sentHash: string | null,
+  features: readonly string[],
+  nowMs: number,
+): boolean {
+  if (fresh === undefined) return false;
+  const holds = !!stored?.rolledBack && (stored.rolledBackSentHash ?? null) === sentHash;
+  const retries = features.includes(AGENT_FEATURE_CHAIN_RETRY);
+  if (fresh === null) return stored !== null && !(holds && !retries);
+  if (!stored) return chainWorthWriting(stored, fresh, nowMs);
+  const { rollbackAnnounced: _a, rolledBackSentHash: _h, ...own } = stored;
+  void _a;
+  void _h;
+  const kept = holds && !fresh.rolledBack && !(retries && !fresh.refused?.length);
+  return chainWorthWriting(own, kept ? { ...fresh, rolledBack: stored.rolledBack } : fresh, nowMs);
 }
 
 /** A rollback in the answer to a push is well-formed or ignored: it is the agent's word, not ours. */

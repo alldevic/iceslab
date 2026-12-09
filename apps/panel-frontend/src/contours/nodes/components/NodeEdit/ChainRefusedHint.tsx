@@ -28,16 +28,18 @@ export function ChainRefusedHint({ node }: { node: Pick<Node, 'id' | 'chainStatu
     onError: (err) => {
       const asked = refusedChainRestart(err);
       if (!asked) return;
+      // 28.2: the sent block is the running one: no restart, so no warning about the cascades through the node and no red.
+      const restarts = asked.nodes.some((n) => n.action !== 'none');
       modals.openConfirmModal({
         title: t('chain.retryTitle'),
         children: (
           <Stack gap="xs">
             <ChainRestartQuestion asked={asked} />
-            <Text size="sm">{t('chain.retryOthers')}</Text>
+            {restarts && <Text size="sm">{t('chain.retryOthers')}</Text>}
           </Stack>
         ),
-        labels: { confirm: t('chain.retryConfirm'), cancel: t('common.cancel') },
-        confirmProps: { color: 'red' },
+        labels: { confirm: restarts ? t('chain.retryConfirm') : t('chain.retryConfirmNone'), cancel: t('common.cancel') },
+        confirmProps: restarts ? { color: 'red' } : {},
         onConfirm: () => retry.mutate(true),
       });
     },

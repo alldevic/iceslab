@@ -7,6 +7,8 @@ import { cleanDatabase } from '../../../tests/helpers/db.js';
 import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { stubNodeRoster } from '../../../tests/helpers/node-roster.js';
 import { inboundSyncQueue } from '../inbounds/inbounds.queue.js';
+import { chainHashesOf } from '../cascades/chain-restart.js';
+import { getChainForNode } from '../cascades/cascade.service.js';
 import { NodeRequestError, NodeTransport } from './nodes.transport.js';
 
 /** 26.3: "Retry the chain config": POST /api/nodes/:id/chain/retry. */
@@ -126,5 +128,76 @@ describe('27.2: the confirmation and the audit', () => {
     expect((await post(id, { key: 'nope', confirmChainRestart: true })).statusCode).toBe(404);
     rows = await auditRows();
     expect(rows.map((r) => r.outcome).sort()).toEqual(['ok', 'refused']);
+  });
+});
+
+describe('28.2: the forecast says `none` when the sent block is the running one', () => {
+  /** An entry node with a cascade, so a block is drawn for it; the stored fingerprints are what a push stamped. */
+  async function drawnNode(over: { stamp?: 'drawn' | 'other' | 'none'; status?: Record<string, unknown> } = {}) {
+    const mk = async (name: string, address: string) => {
+      const res = await app.inject({ method: 'POST', url: '/api/nodes', headers: auth(), payload: { name, address, protocol: 'xray' } });
+      expect(res.statusCode, res.body).toBe(201);
+      return JSON.parse(res.body).id as string;
+    };
+    const [a, z] = [await mk('ru-01', 'rt-1.test'), await mk('nl-01', 'rt-2.test')];
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/cascades',
+      headers: auth(),
+      payload: {
+        name: 'ru-nl',
+        enabled: true,
+        positions: [{ position: 0, nodeIds: [a], entryProtocol: 'xray', linkProtocol: 'vless' }],
+        directions: [{ countryCode: 'NL', nodeIds: [z] }],
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const drawn = chainHashesOf(await getChainForNode(a));
+    expect(drawn.chainSentRestartHash).not.toBeNull();
+    const stamp = over.stamp === 'other' ? chainHashesOf({ other: 1 }) : over.stamp === 'none' ? { chainSentHash: null, chainSentRestartHash: null } : drawn;
+    await prisma.node.update({
+      where: { id: a },
+      data: { agentFeatures: ['chain-retry', 'chain-rollback-2'], ...stamp, chainStatus: { running: true, reservedPorts: [], refused: [row], ...over.status } },
+    });
+    return { a, drawn };
+  }
+  const ask = async (id: string) => {
+    const res = await app.inject({ method: 'POST', url: `/api/nodes/${id}/chain/retry`, headers: auth(), payload: { key: 'all' } });
+    expect(res.statusCode, res.body).toBe(409);
+    return JSON.parse(res.body) as { nodes: { action: string }[] };
+  };
+
+  it('drawn = sent, running, no rollback of the sent block: none; the question is still asked', async () => {
+    const { a } = await drawnNode();
+    expect((await ask(a)).nodes[0]!.action).toBe('none');
+  });
+
+  it('a rollback of an earlier block (its hash is not the sent one) does not matter: none', async () => {
+    const { a } = await drawnNode({ status: { rolledBack: { reason: 'x', at: '2026-12-08T10:00:00Z' }, rolledBackSentHash: 'f'.repeat(64) } });
+    expect((await ask(a)).nodes[0]!.action).toBe('none');
+  });
+
+  it('the drawn block differs from the sent one: restart', async () => {
+    const { a } = await drawnNode({ stamp: 'other' });
+    expect((await ask(a)).nodes[0]!.action).toBe('restart');
+  });
+
+  it('nothing was sent (no stamp): restart', async () => {
+    const { a } = await drawnNode({ stamp: 'none' });
+    expect((await ask(a)).nodes[0]!.action).toBe('restart');
+  });
+
+  it('the chain is not running: restart', async () => {
+    const { a } = await drawnNode({ status: { running: false } });
+    expect((await ask(a)).nodes[0]!.action).toBe('restart');
+  });
+
+  it('the card holds a rollback of the sent block (it was refused): restart', async () => {
+    const { a, drawn } = await drawnNode();
+    await prisma.node.update({
+      where: { id: a },
+      data: { chainStatus: { running: true, reservedPorts: [], refused: [row], rolledBack: { reason: 'x', at: '2026-12-08T10:00:00Z' }, rolledBackSentHash: drawn.chainSentHash } },
+    });
+    expect((await ask(a)).nodes[0]!.action).toBe('restart');
   });
 });

@@ -55,10 +55,33 @@ describe('ChainRefusedHint (26.3)', () => {
     expect(post.mock.calls[0]![0]).toBe('/api/nodes/n1/chain/retry');
     expect(post.mock.calls[0]![1]).toEqual({ key: 'all' });
     expect(screen.getByText(/ru-01: connections through it drop for about 5 s.*within 60 s/)).toBeTruthy();
-    expect(screen.getByText(/cascades that pass through this node/)).toBeTruthy();
+    expect(screen.getByText(/cascades that pass through it drop/)).toBeTruthy();
     fireEvent.click(screen.getByText('Retry and restart'));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
     expect(post.mock.calls[1]![1]).toEqual({ key: 'all', confirmChainRestart: true });
+  });
+  it('28.2: a forecast of `none`: says nothing restarts, no word about the other cascades, a plain confirm button', async () => {
+    const asked = Object.assign(new Error('409'), {
+      response: {
+        status: 409,
+        data: { error: 'CHAIN_RESTART_REQUIRED', nodes: [{ id: 'n1', name: 'ru-01', action: 'none', rollback: true }], estimatedDropSeconds: 5, rollbackWindowSeconds: 60 },
+      },
+    });
+    const post = vi.spyOn(api, 'post').mockRejectedValueOnce(asked).mockResolvedValue({ data: { ok: true } });
+    renderWithProviders(<ChainRefusedHint node={withRetry} />);
+    fireEvent.click(screen.getByText('Retry the chain config'));
+    await waitFor(() => expect(screen.getByText(/will not restart, the agent only takes the refusal off/)).toBeTruthy());
+    expect(screen.queryByText(/cascades that pass through it/)).toBeNull();
+    expect(screen.queryByText(/drop for about/)).toBeNull();
+    const confirm = screen.getByText('Take the refusal off').closest('button')!;
+    expect(confirm.getAttribute('style') ?? '').not.toMatch(/red/);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post.mock.calls[1]![1]).toEqual({ key: 'all', confirmChainRestart: true });
+  });
+  it('28.2: the manual hint says to save the cascade or restart the agent after deleting the file', () => {
+    renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: ['chain-rollback-2'], chainStatus: { running: true, refused } }} />);
+    expect(screen.getByText(/chain\.refused on the node and save the cascade or restart the agent/)).toBeTruthy();
   });
   it('without the feature: the hint about deleting chain.refused, no button', () => {
     renderWithProviders(<ChainRefusedHint node={{ id: 'n1', agentFeatures: ['chain-rollback-2'], chainStatus: { running: true, refused } }} />);
