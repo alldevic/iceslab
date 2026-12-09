@@ -894,6 +894,14 @@ restore_marker_cores() {
 # a sing-box too ("run -c <chain config>"): its pids are not a core. AmneziaWG
 # and WireGuard are kernel interfaces, not processes, and are not looked at: an
 # interface may as well be a cascade leg the marker never lists as a core.
+#
+# Only the processes in the agent's own cgroup count (in_agent_cgroup): the
+# restore of the new agent brings back the cores IT runs, and a core of an old
+# systemd unit or one started by hand outside the agent is not its to restore.
+# Such a core is not mandatory: a marker that lists it down is a warning only.
+PROC_ROOT=${PROC_ROOT:-/proc}
+AGENT_CGROUP=/system.slice/iceslab-node.service
+in_agent_cgroup() { grep -qF -- "$AGENT_CGROUP" "$PROC_ROOT/$1/cgroup" 2>/dev/null; }
 running_core_engines() {
   local p e pid chain_pids up
   chain_pids=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null || true)
@@ -905,11 +913,14 @@ running_core_engines() {
     esac
     up=0
     for pid in $(pgrep -x "$p" 2>/dev/null || true); do
-      grep -qxF -- "$pid" <<<"$chain_pids" || up=1
+      grep -qxF -- "$pid" <<<"$chain_pids" && continue
+      if in_agent_cgroup "$pid"; then up=1; fi
     done
     [[ $up -eq 0 ]] || echo "$e"
   done
-  pgrep -f -- "$MTPROTOPROXY_SCRIPT_PATH" >/dev/null 2>&1 && echo mtprotoproxy || true
+  for pid in $(pgrep -f -- "$MTPROTOPROXY_SCRIPT_PATH" 2>/dev/null || true); do
+    if in_agent_cgroup "$pid"; then echo mtprotoproxy; break; fi
+  done
 }
 
 # restore_marker_verdict <file> <ok-before> <known>: 0 when nothing that has to
@@ -918,22 +929,29 @@ running_core_engines() {
 # is not the upgrade's fault). known=1: the previous agent left a marker, so
 # ok-before is the whole truth. known=0 (the first upgrade from an agent older
 # than 26.1, which writes none): the engines whose processes were alive before
-# the restart (VERIFY_PREV_ENGINES, running_core_engines) stand for it: such an
-# engine without one ok:true core in the marker fails. A core of an engine that
-# was not running is named in a warning and does not fail it (a core that has
-# been refusing its config for months would roll every such upgrade back). The
-# chain: alive before the restart (VERIFY_CHAIN_BEFORE=1) and "chain":{"ok":false}
-# fails, with or without the previous marker.
+# the restart (VERIFY_PREV_ENGINES, running_core_engines: one engine per line)
+# stand for it: such an engine without one ok:true core in the marker fails. A
+# down core of an engine that was running but has another ok:true core is a
+# warning of its own (the engine is up, the core is not: check it), and so is a
+# core of an engine that was not running, which does not fail it either (a core
+# that has been refusing its config for months would roll every such upgrade
+# back). The chain: alive before the restart (VERIFY_CHAIN_BEFORE=1) and
+# "chain":{"ok":false} fails, with or without the previous marker.
 restore_marker_verdict() {
   local n bad="" down up warm=""
   down=$(restore_marker_cores "$1" false)
   if [[ "${3:-0}" != 1 ]]; then
     up=$(restore_marker_cores "$1" true | sed 's/.*@//')
-    for n in ${VERIFY_PREV_ENGINES:-}; do
+    while IFS= read -r n; do
+      [[ -n "$n" ]] || continue
       grep -qxF -- "$n" <<<"$up" || bad+="${bad:+, }$n"
-    done
+    done <<<"${VERIFY_PREV_ENGINES:-}"
     for n in $down; do
-      grep -qxF -- "${n##*@}" <<<"${VERIFY_PREV_ENGINES:-}" || warm+="$n "
+      if ! grep -qxF -- "${n##*@}" <<<"${VERIFY_PREV_ENGINES:-}"; then
+        warm+="$n "
+      elif grep -qxF -- "${n##*@}" <<<"$up"; then
+        warn "the new agent: ${n} did not start (its engine was running before the restart and another core of it is up: not rolled back; check it)" >&2
+      fi
     done
     [[ -z "$warm" ]] || warn "the new agent did not start: ${warm}(not running before the restart, and the agent before it left no restore marker to compare with: not rolled back; check them)" >&2
   else
@@ -952,18 +970,24 @@ restore_marker_verdict() {
 #     (RESTORE_MARKER, newer than VERIFY_STAMP, the file touched before the
 #     restart) when the new binary writes one; otherwise (a ref older than 26.1)
 #     its port answering. A marker that lists a core which was up before the
-#     upgrade as down (restore_marker_verdict) fails here.
+#     upgrade as down (restore_marker_verdict) fails here. With a marker and a
+#     chain alive before the restart (VERIFY_CHAIN_BEFORE=1) the chain's process
+#     has to exist at that moment; its pid is remembered there, NOT taken before
+#     the restart: on the first upgrade from an agent older than 23.6 the chain
+#     lives in the agent's cgroup and restarts once with it, by design.
 #  2. UPGRADE_WATCH_SEC (30) seconds in which the unit stays active, NRestarts
 #     does not move (an agent that starts, answers once and dies a few seconds
 #     later is restarted by systemd: Restart=always) and the port answers, from
 #     its first answer to the last second. One missed answer is not a failure
-#     (a loaded node, curl's 3 s): UPGRADE_QUIET_MAX (3) in a row is.
+#     (a loaded node, curl's 3 s): UPGRADE_QUIET_MAX (3) in a row is. With the
+#     chain's pid remembered, it has to be there in every second, the same pid:
+#     a chain that is gone or was restarted fails the watch (and rolls back).
 # The restore of the cores comes before the agent's port opens, so a node with
 # many cores answers late: that is what the long first window is for. Sets
 # UPGRADE_VERIFY_WHY on failure. VERIFY_PREV_OK: see restore_marker_verdict.
 verify_agent_upgrade() {
   local window="${UPGRADE_VERIFY_SEC:-120}" watch="${UPGRADE_WATCH_SEC:-30}"
-  local n0 n i answered=0 quiet=0 ready=0 markered=0 bad
+  local n0 n i answered=0 quiet=0 ready=0 markered=0 bad chain_ref="" chain_now
   UPGRADE_VERIFY_WHY=""
   grep -aq 'restore\.json' "$AGENT_BIN" 2>/dev/null && markered=1
   n0=$(agent_nrestarts)
@@ -983,6 +1007,13 @@ verify_agent_upgrade() {
         if ! bad=$(restore_marker_verdict "$RESTORE_MARKER" "${VERIFY_PREV_OK:-}" "${VERIFY_PREV_KNOWN:-0}"); then
           UPGRADE_VERIFY_WHY="the agent's restore marker lists as not started what was up before the upgrade: ${bad}"
           return 1
+        fi
+        if [[ "${VERIFY_CHAIN_BEFORE:-0}" == 1 ]]; then
+          chain_ref=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null | head -n1 || true)
+          if [[ -z "$chain_ref" ]]; then
+            UPGRADE_VERIFY_WHY="the cascade chain is gone (it was running before the restart, none when the restore marker landed) ${i}s after the restart"
+            return 1
+          fi
         fi
         ready=1
       fi
@@ -1009,6 +1040,16 @@ verify_agent_upgrade() {
       UPGRADE_VERIFY_WHY="the agent was restarted by systemd (NRestarts ${n0:-?} -> ${n:-?}) ${i}s into the watch after the restore"
       return 1
     fi
+    if [[ -n "$chain_ref" ]]; then
+      chain_now=$(pgrep -f -- "run -c $CHAIN_CONFIG_PATH" 2>/dev/null || true)
+      if [[ -z "$chain_now" ]]; then
+        UPGRADE_VERIFY_WHY="the cascade chain is gone (pid ${chain_ref} -> none) ${i}s into the watch after the restore"
+        return 1
+      elif ! grep -qxF -- "$chain_ref" <<<"$chain_now"; then
+        UPGRADE_VERIFY_WHY="the cascade chain was restarted (pid ${chain_ref} -> $(head -n1 <<<"$chain_now")) ${i}s into the watch after the restore"
+        return 1
+      fi
+    fi
     if agent_answers; then
       answered=1; quiet=0
     elif [[ $answered -eq 1 ]] && (( ++quiet >= ${UPGRADE_QUIET_MAX:-3} )); then
@@ -1031,8 +1072,11 @@ verify_agent_upgrade() {
 # by "iceslab-chain-": 51fc3d9c and older carry that too, as the prefix of the
 # temporary directory their config check makes (stand 26.4). The scope goes first,
 # and chain.pid with it (it describes a process of the agent being rolled back).
-# chain.refused stays: an agent older than 25.1 does not read it, and the next
-# --upgrade gets the same refusals again. An agent that knows the scope adopts
+# chain.refused: an agent without the string "chain.refused" (older than 25.1)
+# does not read it, and the block it accepted and saved would be refused again by
+# the next --upgrade: the file is renamed to chain.refused.rolledback (overwriting
+# an earlier one), out of the way and still there to read. An agent that knows
+# the file keeps it in place. An agent that knows the scope adopts
 # the running chain. An agent that writes no restore marker (no "restore.json" in
 # it) would leave the new agent's marker behind as if it were its own: removed.
 rollback_agent_upgrade() {
@@ -1043,6 +1087,10 @@ rollback_agent_upgrade() {
     rm -f "$(dirname "$CHAIN_CONFIG_PATH")/chain.pid"
   fi
   grep -aq 'restore\.json' "$AGENT_BIN.prev" 2>/dev/null || rm -f "$RESTORE_MARKER"
+  if ! grep -aq 'chain\.refused' "$AGENT_BIN.prev" 2>/dev/null; then
+    local refused; refused="$(dirname "$CHAIN_CONFIG_PATH")/chain.refused"
+    [[ ! -e "$refused" ]] || mv -f "$refused" "$refused.rolledback" 2>/dev/null || true
+  fi
   cp -p "$AGENT_BIN.prev" "$AGENT_BIN.rb" && mv -f "$AGENT_BIN.rb" "$AGENT_BIN" || return 1
   systemctl restart iceslab-node.service >/dev/null 2>&1 || true
   sleep "${UPGRADE_ROLLBACK_WAIT_SEC:-3}"
@@ -1110,7 +1158,7 @@ upgrade_tail() {
   VERIFY_PREV_OK=""; VERIFY_PREV_KNOWN=0
   # What was alive before the restart: the engines' processes (the first upgrade
   # from an agent with no marker has nothing else to compare with) and the chain.
-  VERIFY_PREV_ENGINES=$(running_core_engines | tr '\n' ' ')
+  VERIFY_PREV_ENGINES=$(running_core_engines)
   VERIFY_CHAIN_BEFORE=0; [[ -z "$chain_before" ]] || VERIFY_CHAIN_BEFORE=1
   if [[ -s "$RESTORE_MARKER" ]]; then VERIFY_PREV_OK=$(restore_marker_cores "$RESTORE_MARKER" true); VERIFY_PREV_KNOWN=1; fi
   VERIFY_STAMP=$(mktemp) || VERIFY_STAMP=""
