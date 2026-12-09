@@ -69,6 +69,42 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: upgrade check and rollback races, after the review of m26 (milestones 27.1–27.3)
+
+Nothing changes on the nodes when the panel is updated (no migrations, no new
+push); what follows applies on `--upgrade` and in the panel.
+
+- **The first `--upgrade` from `51fc3d9c` checks what ran before it** (27.1): the
+  installer notes the cores (by engine: xray, sing-box, hysteria, mtg, naive,
+  mieru, mtprotoproxy; not WireGuard/AWG interfaces) and the chain that were
+  alive before the restart; if one of those engines has no core up in the new
+  agent's restore marker, or the chain ran and the marker says `chain.ok=false`,
+  the upgrade is rolled back. Engines that were not running are only named.
+- **The watch tolerates a slow node** (27.1): the agent's port has to miss
+  `UPGRADE_QUIET_MAX` (3) checks in a row to fail the upgrade, not one curl
+  timeout. A rollback keeps `chain.refused` and removes a restore marker the old
+  agent would leave stale; the marker parser takes an error ending in `\`.
+- **Rollback on the panel** (27.2): a rollback seen again (poll and push racing,
+  or `chain: null` in between) keeps its hash and is announced once; an agent
+  with `chain-retry` that no longer reports a rollback or a refusal clears the
+  card at that poll. «Повторить конфиг цепочки» asks first, with the restart
+  forecast (the API answers `409 CHAIN_RESTART_REQUIRED` until
+  `confirmChainRestart: true`) and is audited (`node.chain.retry`). The node's
+  `chain_status` is written only when it really changes; a failed write is logged.
+- **Refusals** (27.x): a chain block that comes up keeps the refusals that rolled
+  back to it; pushing the running block no longer lifts them — the retry does.
+- **Stand (27.3, from `51fc3d9c`, client through the entry every 0.2 s):** a first
+  `--upgrade` of the entry to an agent that does not raise xray: rolled back to
+  `51fc3d9c` («restore marker lists as not started what was up before: xray»),
+  xray alive, one chain process, no scope, no marker; 21 failed requests (4.0 s).
+  The real first upgrade: cores and chain up in the marker, config file sha
+  unchanged, one scope and one chain process per node; client 1 of 302 (1.2 s)
+  on the exit, 11 of 309 (2.1 s) on the entry. A rollback kept by the card over
+  an agent restart, one alert; the retry without confirmation answered 409, with
+  it applied the block and the card cleared; after a manual removal of
+  `chain.refused`, an agent restart and a push the block applied and the card
+  cleared.
+
 ### Fixed: agent rollback and upgrade, after the review of m25 (milestones 26.1–26.4)
 
 Updating the panel from `51fc3d9c` (the production version) changes nothing on
