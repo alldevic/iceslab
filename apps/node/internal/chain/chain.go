@@ -416,7 +416,7 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 	// flapping degraded/online), so each cut every connection riding the
 	// cascade on this node. A process that died is started again.
 	if same, tuned := m.unchanged(block); same {
-		m.forgetRollback() // the operator asks for the running block again
+		m.forgetRollbackFor(block) // 27.3: keeps the refusals that rolled back to it; retry lifts
 		if tuned {
 			// 24.2: only the failover settings or rollbackSec differ, and
 			// neither is part of what the process consumes: the live

@@ -267,36 +267,35 @@ func (m *Manager) refusedBefore(block *dto.NodeChain) error {
 	return &RolledBackError{Err: err, Rollback: rb}
 }
 
-// forgetRollbackFor is forgetRollback for a block that was just put in force
-// by an Apply that is not a repeat of the running one. A restarted agent that
-// restores the block the rollback had gone back to keeps the list (the panel's
-// next push of a refused block is still refused) and, 26.1, takes the rollback
-// up at once, so /healthz says it before any push: the card does not lose it
-// and the panel does not announce it again.
+// forgetRollbackFor is the rule for "this block is in force" (it came up, was
+// adopted, or was pushed while running). 27.3: a refusal whose key is that
+// block is dropped (it came up, so it is not bad); a refusal whose prev is that
+// block is KEPT, whether or not it was adopted (a restart that starts the
+// block the rollback went back to says nothing about the refused one, and the
+// next push of the refused block must not restart the clients again); every
+// other refusal is dropped, as before. The rollback /healthz shows (26.1) is
+// the latest kept refusal's, nil when none is kept. Pushing the running block
+// is no longer a way to lift refusals: POST /chain/retry is (25.1 removed the
+// file there as an operator's way out; the retry is that way now).
 func (m *Manager) forgetRollbackFor(block *dto.NodeChain) {
+	k := shaHex(blockKey(block))
 	m.mu.Lock()
-	if m.rolledBack == nil {
-		prev := shaHex(blockKey(block))
-		list := m.refusedLocked()
-		for i := len(list) - 1; i >= 0; i-- {
-			if list[i].Prev == prev {
-				m.rolledBack = &dto.ChainRollback{Reason: list[i].Reason, At: list[i].At}
-				m.mu.Unlock()
-				return
-			}
+	defer m.mu.Unlock()
+	list := m.refusedLocked()
+	kept := make([]refusedRecord, 0, len(list))
+	for _, r := range list {
+		if r.Prev == k && r.Key != k {
+			kept = append(kept, r)
 		}
 	}
-	m.mu.Unlock()
-	m.forgetRollback()
-}
-
-// forgetRollback clears the rollback state: the block that failed is no longer
-// the one asked for.
-func (m *Manager) forgetRollback() {
-	m.mu.Lock()
-	m.rolledBack, m.refused = nil, nil
-	m.persistRefusedLocked()
-	m.mu.Unlock()
+	m.rolledBack = nil
+	if n := len(kept); n > 0 {
+		m.rolledBack = &dto.ChainRollback{Reason: kept[n-1].Reason, At: kept[n-1].At}
+	}
+	if len(kept) != len(list) {
+		m.refused = kept
+		m.persistRefusedLocked()
+	}
 }
 
 // settle holds the process Apply just started to coming up, and rolls back to
