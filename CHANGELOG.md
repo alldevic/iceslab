@@ -69,6 +69,43 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: the first upgrade and rollback details, after the review of m27 (milestones 28.1–28.3)
+
+Nothing changes on the nodes when the panel is updated (no migrations, no new
+push, the chain render is the same); what follows applies on `--upgrade` and in
+the panel.
+
+- **The chain is watched through the upgrade** (28.1): when the chain ran before
+  the restart, its process must be there when the new agent's restore marker
+  lands, and keep that pid for the whole watch; a chain that is gone or was
+  restarted fails the upgrade and rolls it back (before, «UPGRADE OK» with
+  `pid A -> none`). The first upgrade from `51fc3d9c` restarts the chain once with
+  the agent, by design: the pid is taken after the marker.
+- **Only the agent's cores count** (28.1): «what was up before» on the first
+  upgrade takes only core processes in the `iceslab-node.service` cgroup; a
+  `mita`/`xray`/… run by an old unit or by hand outside the agent no longer makes
+  its engine mandatory (a warning at most). Engines are kept one per line, and a
+  down core of an engine that is still up has its own warning text.
+- **Rollback to an agent older than 25.1** (28.1): `chain.refused` is moved to
+  `chain.refused.rolledback`, so the next `--upgrade` does not refuse the block the
+  old agent accepted and saved.
+- **Panel** (28.2): a failed record of a push's rollback is logged
+  (`node.chain.rollback-record-failed`); a poll of a node with a rollback on the
+  card no longer opens a write transaction when nothing changed. «Повторить
+  конфиг цепочки» still asks first, but says «перезапуска не будет» (button «Снять
+  отказ») when the node already runs the block it would be sent; clearer
+  `retryOthers` and `refusedManual` texts («…и сохраните каскад или перезапустите
+  агент»).
+- **Stand (28.3, from `51fc3d9c`):** a first `--upgrade` of the entry whose chain
+  is killed 4 s after the marker: rolled back to `51fc3d9c` («the cascade chain is
+  gone (pid 4874 -> none)», the killed pid), one chain process, no scope, no
+  marker, `chain.refused` planted in the watch found as
+  `chain.refused.rolledback`. The real first upgrade with a foreign `mita` (its
+  own unit) on the entry: passed, mieru not counted; config file sha unchanged,
+  one scope and one chain process per node; client 1 of 314 (1.1 s) on the exit,
+  20 of 305 (3.8 s) on the entry. The retry forecast for the exit (sent block
+  running): `409` with `action: "none"`.
+
 ### Fixed: upgrade check and rollback races, after the review of m26 (milestones 27.1–27.3)
 
 Nothing changes on the nodes when the panel is updated (no migrations, no new
