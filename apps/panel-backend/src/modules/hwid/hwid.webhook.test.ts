@@ -142,7 +142,8 @@ describe('a new device is announced to the shop', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.name).toBe('user_hwid_devices.added');
     // The user still travels where every other event puts it.
-    expect(sent[0]!.payload.user.uuid).toBe(userId);
+    const { numericId } = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { numericId: true } });
+    expect(sent[0]!.payload.user.id).toBe(Number(numericId));
 
     const found = shopFindsDevice(sent[0]!.payload);
     expect(found, 'the shop would find no device in this payload').not.toBeNull();

@@ -4,6 +4,7 @@ import { buildRemnaWebhookBody, type RemnaWebhookUser } from './remnawave.webhoo
 
 const user = (o: Partial<RemnaWebhookUser> = {}): RemnaWebhookUser => ({
   id: 'u-1',
+  numericId: 42n,
   telegramId: 12345n,
   email: 'a@b.c',
   expireAt: new Date('2026-03-04T05:06:07.008Z'),
@@ -17,7 +18,7 @@ describe('buildRemnaWebhookBody — exact minishop wire shape', () => {
       name: 'user.expired',
       payload: {
         user: {
-          uuid: 'u-1',
+          id: 42,
           telegramId: 12345,
           email: 'a@b.c',
           expireAt: '2026-03-04T05:06:07.008Z',
@@ -25,6 +26,9 @@ describe('buildRemnaWebhookBody — exact minishop wire shape', () => {
       },
       meta: { a: 1 },
     });
+    // The exact key set: a `uuid` beside `id` would be read first by the shop.
+    expect(Object.keys(parsed.payload.user).sort()).toEqual(['email', 'expireAt', 'id', 'telegramId']);
+    expect(typeof parsed.payload.user.id).toBe('number');
   });
 
   it('coerces BigInt telegramId to a number instead of throwing on JSON.stringify', () => {
@@ -39,7 +43,7 @@ describe('buildRemnaWebhookBody — exact minishop wire shape', () => {
     const parsed = JSON.parse(
       buildRemnaWebhookBody('user.expired', user({ telegramId: null, email: null, expireAt: null })),
     );
-    expect(parsed.payload.user).toEqual({ uuid: 'u-1', telegramId: null, email: null, expireAt: null });
+    expect(parsed.payload.user).toEqual({ id: 42, telegramId: null, email: null, expireAt: null });
     expect(parsed.meta).toEqual({});
   });
 });

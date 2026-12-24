@@ -311,6 +311,9 @@ describe('HWID devices carry what /sub saw (f01-05)', () => {
     expect(a).toMatchObject({ platform: 'Android', osVersion: '14', deviceModel: 'Pixel 8', userAgent: 'Happ/1.0' });
     const b = devices.find((d) => d.hwid === `rwt-dev-b-${ref}`)!;
     expect(b).toMatchObject({ platform: null, osVersion: null, deviceModel: null, userAgent: null });
+    // The shop's "last connected" line.
+    const stored = await prisma.hwidUserDevice.findFirst({ where: { userId: row.id, hwid: a.hwid } });
+    expect(a.updatedAt).toBe(stored.lastSeenAt.toISOString());
 
     const stats = await app.inject({
       method: 'GET',
@@ -328,7 +331,8 @@ describe('HWID devices carry what /sub saw (f01-05)', () => {
     const ref = create.json().response.id as number;
     createdUserRefs.push(ref);
     const row = await prisma.user.findFirst({ where: { numericId: BigInt(ref) }, select: { id: true } });
-    await prisma.hwidUserDevice.create({ data: { userId: row.id, hwid: `rwt-all-${ref}`, platform: 'iOS' } });
+    const lastSeenAt = new Date('2026-05-06T07:08:09.010Z');
+    await prisma.hwidUserDevice.create({ data: { userId: row.id, hwid: `rwt-all-${ref}`, platform: 'iOS', lastSeenAt } });
     const get = (query: string) =>
       app.inject({ method: 'GET', url: `/${PREFIX}/api/hwid/devices${query}`, headers: bearer(adminToken) });
 
@@ -347,6 +351,14 @@ describe('HWID devices carry what /sub saw (f01-05)', () => {
       start += page.devices.length;
     }
     expect(seen).toHaveLength(total);
-    expect(seen.find((d) => d.hwid === `rwt-all-${ref}`)).toMatchObject({ userId: ref, platform: 'iOS' });
+    expect(seen.find((d) => d.hwid === `rwt-all-${ref}`)).toMatchObject({ userId: ref, platform: 'iOS', updatedAt: lastSeenAt.toISOString() });
+  });
+});
+
+describe('GET /api/external-squads', () => {
+  it('lists none, in the Remnawave shape', async () => {
+    const res = await app.inject({ method: 'GET', url: `/${PREFIX}/api/external-squads`, headers: bearer(adminToken) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ response: { total: 0, externalSquads: [] } });
   });
 });

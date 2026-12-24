@@ -27,7 +27,7 @@ let cron: any;
 
 interface Sent {
   name: string;
-  uuid: string;
+  id: number;
   expireAt: string | null;
 }
 let sent: Sent[] = [];
@@ -35,6 +35,8 @@ let respondOk = true;
 
 const HOUR = 3_600_000;
 const cohortIds: string[] = [];
+/** What the webhook calls each of them. */
+const numericIds = new Map<string, number>();
 
 beforeAll(async () => {
   process.env['REMNAWAVE_COMPAT_ENABLED'] = 'true';
@@ -63,7 +65,7 @@ beforeEach(() => {
       const body = JSON.parse(init.body);
       sent.push({
         name: body.name,
-        uuid: body.payload.user.uuid,
+        id: body.payload.user.id,
         expireAt: body.payload.user.expireAt,
       });
       return respondOk
@@ -110,12 +112,13 @@ async function user(opts: { status?: string; expiresInMs: number | null; deleted
     },
   });
   cohortIds.push(row.id);
+  numericIds.set(row.id, Number(row.numericId));
   return row.id as string;
 }
 
 /** Only what this test made — the suite shares one database. */
 function mine(id: string): Sent[] {
-  return sent.filter((s) => s.uuid === id);
+  return sent.filter((s) => s.id === numericIds.get(id));
 }
 
 describe('scanRemnaExpiryNotifications', () => {

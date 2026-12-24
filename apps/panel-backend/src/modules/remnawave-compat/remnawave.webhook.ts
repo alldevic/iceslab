@@ -13,7 +13,10 @@ import { getLogger } from '../../lib/infra/logger.js';
  */
 
 export interface RemnaWebhookUser {
+  /** The panel's own id: keys the dedup claim, never sent. */
   id: string;
+  /** What the shop knows the user by (see buildRemnaWebhookBody). */
+  numericId: bigint;
   telegramId: bigint | null;
   email: string | null;
   expireAt: Date | null;
@@ -77,7 +80,7 @@ export const EVENTS_AHEAD_OF_PINNED_SHOP: readonly RemnaWebhookEvent[] = [];
  * are not a dialect: any parser recombines them, surrogate pairs included, so
  * the shop reads exactly the same string either way.
  *
- * Only `email` can carry non-ASCII today (uuid, telegramId and expireAt cannot),
+ * Only `email` can carry non-ASCII today (id, telegramId and expireAt cannot),
  * which is precisely why this is worth doing pre-emptively: the failure would
  * appear for one subscriber with an accented address, as a 401 on their expiry
  * webhook, and nowhere else.
@@ -103,7 +106,13 @@ export function buildRemnaWebhookBody(
     name,
     payload: {
       user: {
-        uuid: user.id,
+        // The numeric id, as on every facade read: the shop keeps the subscriber
+        // under String(id) and looks a webhook's user up by it. Our UUID matches
+        // nobody there. Shops before v3.9.0 tried telegramId first, which hid
+        // that for buyers with Telegram; v3.9.0 tries the id first and refuses a
+        // telegramId match whose stored id differs. Under `id`, not `uuid` (3.x
+        // has no uuid on a user), and not both: the shop reads `uuid` first.
+        id: Number(user.numericId),
         telegramId: user.telegramId != null ? Number(user.telegramId) : null,
         email: user.email ?? null,
         expireAt: user.expireAt ? user.expireAt.toISOString() : null,
@@ -232,7 +241,7 @@ export function emitRemnaWebhookForUser(
     try {
       const row = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, telegramId: true, email: true, expireAt: true },
+        select: { id: true, numericId: true, telegramId: true, email: true, expireAt: true },
       });
       if (!row) return; // raced a hard delete
       await deliverRemnaWebhook(name, row, meta, payloadExtra);
@@ -265,7 +274,7 @@ export async function scanRemnaExpiryNotifications(): Promise<number> {
       deletedAt: null,
       expireAt: { gt: new Date(nowMs), lte: new Date(nowMs + 72 * 3_600_000) },
     },
-    select: { id: true, telegramId: true, email: true, expireAt: true },
+    select: { id: true, numericId: true, telegramId: true, email: true, expireAt: true },
   });
 
   // The dedup read is ONE round trip for the whole cohort, not one per user.
@@ -302,6 +311,7 @@ function stageFor(u: RemnaWebhookUser, nowMs: number): StagedNotification | null
   const hoursLeft = (u.expireAt.getTime() - nowMs) / 3_600_000;
   const stage = hoursLeft <= 24 ? '24' : hoursLeft <= 48 ? '48' : '72';
   const expireEpochSec = Math.floor(u.expireAt.getTime() / 1000);
+  // Keyed on our own id, not the one sent: a new key would repeat sent notices.
   return { user: u, stage, key: `rw:expnotify:${u.id}:${stage}:${expireEpochSec}` };
 }
 

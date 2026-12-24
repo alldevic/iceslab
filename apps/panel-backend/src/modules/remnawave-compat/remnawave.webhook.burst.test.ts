@@ -24,7 +24,7 @@ let prisma: any;
 
 let inFlight = 0;
 let peak = 0;
-let delivered: string[] = [];
+let delivered: number[] = [];
 let release: (() => void)[] = [];
 
 beforeAll(async () => {
@@ -57,7 +57,7 @@ beforeEach(() => {
       peak = Math.max(peak, inFlight);
       await new Promise<void>((resolve) => release.push(resolve));
       inFlight -= 1;
-      delivered.push(JSON.parse(init.body).payload.user.uuid);
+      delivered.push(JSON.parse(init.body).payload.user.id);
       return { ok: true, status: 200 } as Response;
     }),
   );
@@ -80,7 +80,7 @@ async function drain(): Promise<void> {
 }
 
 let seq = 0;
-async function makeUser(): Promise<string> {
+async function makeUser(): Promise<{ id: string; numericId: number }> {
   const { generateUserCredentials } = await import('../../lib/auth/credentials.js');
   seq += 1;
   const creds = generateUserCredentials();
@@ -98,13 +98,14 @@ async function makeUser(): Promise<string> {
       expireAt: new Date(Date.now() - 1000),
     },
   });
-  return row.id;
+  return { id: row.id, numericId: Number(row.numericId) };
 }
 
 describe('the facade webhook emitter under a mass-expiry burst', () => {
   it('never has more sends in flight than the configured limit, and loses none', async () => {
-    const ids: string[] = [];
-    for (let i = 0; i < LIMIT * 5; i += 1) ids.push(await makeUser());
+    const users: { id: string; numericId: number }[] = [];
+    for (let i = 0; i < LIMIT * 5; i += 1) users.push(await makeUser());
+    const ids = users.map((u) => u.id);
 
     // Exactly what findExpiredUsers' event handler does, once per flipped user,
     // with nothing between them.
@@ -118,7 +119,7 @@ describe('the facade webhook emitter under a mass-expiry burst', () => {
     await drain();
 
     expect(delivered.length).toBe(ids.length);
-    expect([...delivered].sort()).toEqual([...ids].sort());
+    expect([...delivered].sort()).toEqual(users.map((u) => u.numericId).sort());
     expect(peak).toBeLessThanOrEqual(LIMIT);
 
     await prisma.user.deleteMany({ where: { id: { in: ids } } });
@@ -130,7 +131,7 @@ describe('the facade webhook emitter under a mass-expiry burst', () => {
     // them - the pool exhaustion the bound is meant to prevent, reintroduced by
     // where the read happens.
     const ids: string[] = [];
-    for (let i = 0; i < LIMIT * 3; i += 1) ids.push(await makeUser());
+    for (let i = 0; i < LIMIT * 3; i += 1) ids.push((await makeUser()).id);
 
     const findUnique = vi.spyOn(prisma.user, 'findUnique');
     for (const id of ids) webhook.emitRemnaWebhookForUser('user.expired', id);
@@ -151,15 +152,15 @@ describe('the facade webhook emitter under a mass-expiry burst', () => {
     const ghost = '00000000-0000-4000-8000-0000000000ff';
 
     for (let i = 0; i < LIMIT; i += 1) webhook.emitRemnaWebhookForUser('user.expired', ghost);
-    webhook.emitRemnaWebhookForUser('user.expired', alive);
+    webhook.emitRemnaWebhookForUser('user.expired', alive.id);
 
     await drain();
 
     // The four lookups that found nothing sent nothing and, crucially, let the
     // fifth through.
-    expect(delivered).toEqual([alive]);
+    expect(delivered).toEqual([alive.numericId]);
     expect(webhook.remnaWebhookQueueDepth()).toEqual({ inFlight: 0, waiting: 0 });
 
-    await prisma.user.deleteMany({ where: { id: alive } });
+    await prisma.user.deleteMany({ where: { id: alive.id } });
   });
 });

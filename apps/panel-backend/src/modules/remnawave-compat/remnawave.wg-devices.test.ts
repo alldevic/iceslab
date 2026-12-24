@@ -151,6 +151,10 @@ describe('wg tunnels are devices too', () => {
     // Left empty deliberately: the shop draws that row under a "User Agent"
     // label, and traffic figures under that label are worse than no row.
     expect(tunnel!.userAgent).toBeNull();
+    // Only a HWID device carries `updatedAt`: the shop's cleanup of inactive
+    // devices reads it, and removing a tunnel revokes its key.
+    expect(tunnel).not.toHaveProperty('updatedAt');
+    expect(body.find((d) => d.hwid === `phone-${u.id}`)).toHaveProperty('updatedAt');
   });
 
   it('an untouched tunnel is a slot, not a device, until the setting says otherwise', async () => {

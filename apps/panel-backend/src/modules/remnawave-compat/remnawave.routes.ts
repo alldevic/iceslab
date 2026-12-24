@@ -88,6 +88,7 @@ function mapDevice(d: {
   deviceModel: string | null;
   userAgent: string | null;
   firstSeenAt: Date;
+  lastSeenAt: Date;
 }) {
   return {
     id: d.id,
@@ -97,6 +98,7 @@ function mapDevice(d: {
     deviceModel: d.deviceModel,
     userAgent: d.userAgent,
     createdAt: d.firstSeenAt.toISOString(),
+    updatedAt: d.lastSeenAt.toISOString(),
   };
 }
 
@@ -105,6 +107,9 @@ function mapDevice(d: {
 // address (describeWgTunnel); the line under the name carries its traffic and
 // when it last moved any, and user agent stays empty: the shop draws that row
 // under a "User Agent" label, where traffic figures would be worse than none.
+// No `updatedAt`, unlike mapDevice: the shop's opt-in cleanup of inactive
+// devices removes one whose updatedAt is over 30 days old, removing a tunnel
+// here revokes its key, and a WireGuard client never refetches the subscription.
 function mapWgTunnel(
   d: { id: string; createdAt: Date; bytesIn: bigint; bytesOut: bigint; lastSeenAt: Date | null; peers: { ip: string; profileId: string }[] },
   served: Set<string>,
@@ -812,6 +817,12 @@ export async function remnawaveCompatRoutes(app: FastifyInstance): Promise<void>
     }
     return sendResponse(reply, { affected });
   });
+
+  // No external-squad entity here; the shop (from v3.9.0) lists them for a
+  // dropdown in its admin.
+  app.get('/api/external-squads', opts, async (_request, reply) =>
+    sendResponse(reply, { total: 0, externalSquads: [] }),
+  );
 
   // GET /api/external-squads/:uuid — iceslab has no external-squad entity; the
   // minishop only uses this to read an install-guides subpage pointer (which we
