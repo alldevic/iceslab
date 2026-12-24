@@ -417,7 +417,7 @@ func (m *Manager) rollback(ctx context.Context, failed engine, block, prev *dto.
 	// of the file must match.
 	back := prevFile
 	if len(back) == 0 {
-		back = prev.Config
+		back = withChainDNS(prev.Config)
 	}
 	if err := writeConfig(m.cfg.ConfigPath, back); err != nil {
 		m.mu.Lock()

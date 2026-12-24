@@ -240,7 +240,10 @@ func (m *Manager) adoptCandidate(cfg []byte) (ad *adopted, same bool) {
 	}
 	ad = newAdopted(rec, m.cfg.AdoptPoll)
 	onDisk, err := os.ReadFile(m.cfg.ConfigPath)
-	same = err == nil && shaMatches(rec.SHA, cfg) && shaMatches(rec.SHA, onDisk)
+	// 29.2: the block's config with the chain's DNS, or without it (a process
+	// an agent before 29.2 started): neither is a reason to restart it.
+	ofBlock := shaMatches(rec.SHA, cfg) || shaMatches(rec.SHA, withChainDNS(cfg))
+	same = err == nil && ofBlock && shaMatches(rec.SHA, onDisk)
 	return ad, same
 }
 
@@ -373,6 +376,7 @@ func (m *Manager) respawnAfter(ad *adopted) {
 			m.applyMu.Unlock()
 			return
 		}
+		m.addChainDNS()
 		proc := m.newProc()
 		err := proc.Start(m.cfg.Lifetime)
 		if err == nil {
@@ -387,6 +391,25 @@ func (m *Manager) respawnAfter(ad *adopted) {
 		if backoff *= 2; backoff > subprocess.MaxRestartBackoff {
 			backoff = subprocess.MaxRestartBackoff
 		}
+	}
+}
+
+// addChainDNS (29.2) rewrites the file of the block in force when it is the one
+// an earlier agent wrote, without the chain's DNS: the process that ran on it is
+// gone, so the next one gets the section. Any other file is left alone. Under
+// applyMu.
+func (m *Manager) addChainDNS() {
+	block := m.Accepted()
+	if block == nil {
+		return
+	}
+	want := withChainDNS(block.Config)
+	onDisk, err := os.ReadFile(m.cfg.ConfigPath)
+	if err != nil || canonSHA(onDisk) != canonSHA(block.Config) || canonSHA(onDisk) == canonSHA(want) {
+		return
+	}
+	if err := writeConfig(m.cfg.ConfigPath, want); err != nil {
+		m.cfg.Logger.Warn("chain: cannot add the chain's DNS to the config, starting it as it is", "err", err)
 	}
 }
 

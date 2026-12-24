@@ -466,8 +466,12 @@ func (m *Manager) Apply(ctx context.Context, block *dto.NodeChain) error {
 		// The same config by meaning (canonSHA) already there, only spelled
 		// otherwise (the store's re-indented copy of a restored block): the
 		// file stays as it is, so the operator's before/after sha of it holds.
-		if len(onDisk) == 0 || canonSHA(onDisk) != canonSHA(block.Config) {
-			if err := writeConfig(m.cfg.ConfigPath, block.Config); err != nil {
+		// What is compared is what a start now would be given (29.2): a file
+		// an earlier agent wrote without the chain's DNS is brought up to it,
+		// this being the process's next start.
+		want := withChainDNS(block.Config)
+		if len(onDisk) == 0 || canonSHA(onDisk) != canonSHA(want) {
+			if err := writeConfig(m.cfg.ConfigPath, want); err != nil {
 				return m.fail(err)
 			}
 		}
@@ -665,7 +669,8 @@ func (m *Manager) check(ctx context.Context, blob json.RawMessage) error {
 	}
 	defer os.RemoveAll(dir)
 	candidate := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(candidate, blob, 0o600); err != nil {
+	// What is checked is what would be written (29.2).
+	if err := os.WriteFile(candidate, withChainDNS(blob), 0o600); err != nil {
 		return fmt.Errorf("write candidate config: %w", err)
 	}
 	out, err := m.cfg.Run(ctx, m.cfg.BinaryPath, "check", "-c", candidate)
