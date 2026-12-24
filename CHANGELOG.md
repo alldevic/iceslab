@@ -69,6 +69,45 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: name lookups on a cascade entry (milestones 29.1–29.3)
+
+Found on a production entry (agent `0e6d11a2`): every connection by name through
+the entry's xray took 8–16 s. Nothing changes on the nodes when the panel is
+updated (no migrations, no new push, the panel's chain render is the same); all
+of it is in the agent and applies after `--upgrade`.
+
+- **The xray core's own DNS goes direct on a cascade entry** (29.1): its lookups
+  (`1.1.1.1`, `8.8.8.8`, then the host's resolver, when the node has no DNS of
+  its own) went through routing and landed in the entry's final refusal
+  (`network tcp,udp -> blocked`): each server waited out its timeout. They now
+  take the `dns-internal -> direct` rule (22.7) wherever routing ends in a
+  refusal: a node with a policy, with a cascade or without, and a cascade entry
+  with or without a policy. On the node: the entry's xray config gets
+  `dns.tag` and one rule under `api-in`; xray restarts with the agent, as on any
+  upgrade. Nodes without a cascade and without a policy are byte for byte as
+  before. The workaround `Node.dns = {"servers":[{"address":"localhost"}]}` is
+  no longer needed; remove it (`null`) after the upgrade if you set it.
+- **The chain no longer drops a connection when the host's resolver says
+  NXDOMAIN** (29.2): an entry's chain resolves names for its IP rules, and in
+  sing-box a failed lookup closes the connection (seen with part of the
+  `googlevideo.com` names at one hoster). When the chain config resolves and
+  has no `dns` section, the agent adds one that asks the host's resolver first
+  (as before: same answers, same latency where it answers), then `1.1.1.1`, then
+  `8.8.8.8`, taking only an answer that holds an address. A server that does not
+  answer at all costs its 10 s before the next one. A running chain is adopted
+  as it is by the upgrade and gets the section at its next start (a new block,
+  a retry, a rollback, the process dying, a reboot); exits, transits and entries
+  without IP rules are byte for byte as before. `Node.dns` is not passed to the
+  chain.
+- **Stand (29.3, cascade entry -> exit, agents `0e6d11a2` -> HEAD by `--upgrade`,
+  entry policy with an IP rule as in production):** connections by name
+  through the entry at `0e6d11a2` took 8.2–14.3 s each (median 10.7 s); after
+  the upgrade 0.45–0.82 s for 20 new names in a row on a quiet network. Slower
+  ones that remained were the exit resolving the name through the stand's own
+  lossy network (the entry's query went out at once), not the entry. Both
+  chains were adopted by the upgrade (pid and config file unchanged); a respawn
+  of the entry's chain kept its file byte for byte (no resolve rule there).
+
 ### Fixed: the first upgrade and rollback details, after the review of m27 (milestones 28.1–28.3)
 
 Nothing changes on the nodes when the panel is updated (no migrations, no new

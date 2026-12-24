@@ -167,6 +167,16 @@ Panel logins: the new panel does not accept the old administrator sessions (the
 token has no `jti`): log in again with the same password and 2FA code. API
 tokens keep working.
 
+Name lookups of the cores change with the reinstall. The fork's agent (before
+E37) left them to the host's resolver; the new one asks `1.1.1.1`, `8.8.8.8` and
+the host's resolver last, unless the node has its own DNS in the panel. On a
+cascade entry an agent older than stage 29 (`0e6d11a2` and older) sent those
+lookups into the entry's final refusal, and every connection by name through
+the entry waited 8–16 s: reinstall with this version or newer. If a node has to
+stay on such an agent for a while, give the entry its own DNS in the panel,
+`{"servers":[{"address":"localhost"}]}` (the host's resolver alone; remove it,
+`null`, after the upgrade).
+
 Leftovers of zapret2 on a node the move does not touch (remove by hand, only
 where it was enabled):
 
