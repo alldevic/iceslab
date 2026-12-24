@@ -125,6 +125,18 @@ ACCEPTED_DIVERGENCE: dict[str, dict[str, str]] = {
         # hwid-limit step compares clean on both halves.
         "hwid_devices.max_devices": "reference-only fixture: their SQL gives the seeded user a device limit of 5 (and three devices)",
     },
+    "audience-counts": {
+        # New in shop v3.9.0: broadcast audiences by the platform of a registered device,
+        # one row per platform that any account has. seed-remnawave.sql registers devices for
+        # its runes_* users; the users our shop sync creates have none, so the rows are absent.
+        # The path itself was seen working on our half: with iOS devices registered
+        # through the subscription the shop listed `platform:ios` (m30-03.md).
+        "counts.platform:android": "reference-only fixture: their SQL registers devices for the seeded users, ours have none",
+        "counts.platform:ios": "reference-only fixture: their SQL registers devices for the seeded users, ours have none",
+        "counts.platform:linux": "reference-only fixture: their SQL registers devices for the seeded users, ours have none",
+        "counts.platform:macos": "reference-only fixture: their SQL registers devices for the seeded users, ours have none",
+        "counts.platform:windows": "reference-only fixture: their SQL registers devices for the seeded users, ours have none",
+    },
     "users-list": {
         # The expired demo user: the reference's SQL holds a panel row for it (username
         # runes_expired), on our half the shop's sync never creates a panel user for an

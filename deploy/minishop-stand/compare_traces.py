@@ -55,6 +55,8 @@ CACHED_BEHIND_TTL = {
 #     often than the reference" is covered. The reverse (the shop asked the
 #     reference for something the facade never got) is the failure this file
 #     exists to find, and stays unexpected.
+#   * `candidate_fewer_by` - the exception to that, bounded: our half may make up
+#     to this many calls fewer, for a cause that is named and counted.
 #   * `statuses` - extra statuses that may appear on either side besides the
 #     contract's declared success set (a 404 is a probe answer, not a success).
 #
@@ -109,6 +111,15 @@ ACCEPTED_TRACE_DIFFERENCES: dict[tuple[str, str], dict] = {
         "statuses": (),
         "reason": "shop cache of 300 s: one call more or less is the gap between the halves' steps (m20-02.md)",
     },
+    # Shop v3.9.0 counts broadcast audiences by device platform and asks for the devices
+    # of every account it has linked to the panel. The expired demo user is linked only on
+    # the reference (see `users-list` in compare_admin.py), so ours makes ONE call fewer.
+    ("GET", "/hwid/devices"): {
+        "candidate_more": False,
+        "candidate_fewer_by": 1,
+        "statuses": (),
+        "reason": "one request per linked account, and the expired demo user is linked only on the reference (m30-03.md)",
+    },
 }
 
 
@@ -160,7 +171,11 @@ def compare(ref, cand):
         if r == c:
             continue
         entry = ACCEPTED_TRACE_DIFFERENCES.get(key)
-        if entry and ((entry["candidate_more"] and c > r) or abs(c - r) <= entry.get("either_way_by", 0)):
+        if entry and (
+            (entry["candidate_more"] and c > r)
+            or abs(c - r) <= entry.get("either_way_by", 0)
+            or 0 < r - c <= entry.get("candidate_fewer_by", 0)
+        ):
             out["accepted_counts"].append((key, r, c, entry["reason"]))
         else:
             out["unexpected_counts"].append((key, r, c))
@@ -288,6 +303,12 @@ def selftest() -> int:
         ("a cached call one more on the candidate is accepted", base, base + ";GET /internal-squads 200 1", 0),
         ("a cached call one fewer on the candidate is accepted", base + ";GET /internal-squads 200 1", base, 0),
         ("a cached call two more fails", base, base + ";GET /internal-squads 200 2", 1),
+        ("one device listing fewer on the candidate is accepted",
+         base + ";GET /hwid/devices 200 9", base + ";GET /hwid/devices 200 8", 0),
+        ("two device listings fewer fail",
+         base + ";GET /hwid/devices 200 9", base + ";GET /hwid/devices 200 7", 1),
+        ("a device listing more on the candidate fails",
+         base + ";GET /hwid/devices 200 8", base + ";GET /hwid/devices 200 9", 1),
         ("registered and unexpected together fail",
          base + ";POST /users 201 1", base + ";POST /users 201 3;DELETE /nodes 200 1", 1),
     ]

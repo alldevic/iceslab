@@ -69,6 +69,47 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Fixed: the facade's webhooks name the user as the shop knows them (milestones 30.1–30.3)
+
+For installations with a Mini Shop on the Remnawave-compatible facade. Nothing
+changes on the nodes: no migrations, no push, the agent, links and subscriptions
+are the same.
+
+- **`payload.user` of every facade webhook carries `id`, the number the facade
+  gives in every read, instead of `uuid`** (30.1): `user.expired`,
+  `user.expires_in_{72,48,24}_hours`, `user_hwid_devices.added` (HWID and
+  WireGuard devices). The panel used to send its internal UUID, which the shop
+  has nowhere. Shops up to v3.8.6 look for the Telegram ID first, so only
+  customers without Telegram were missed; v3.9.0 looks for the panel id first
+  and refuses a Telegram match whose stored id differs, so **with the old panel
+  nobody is found**: expiry and device notices disappear while the shop answers
+  200. **Update the panel before the shop goes to v3.9.0**; the new body works
+  with v3.8.6 too. Notices already sent are not repeated by the update. If
+  something else of yours reads these webhooks by `user.uuid`, move it to
+  `user.id`.
+- **`GET /api/external-squads`** answers with an empty list (30.1): v3.9.0 asks
+  for it to fill a dropdown in its admin. The panel has no external squads, so a
+  tariff cannot be given one (the shop refuses to save it); a tariff that
+  already carries one, from a catalogue used with a real Remnawave, is treated by
+  the shop as pointing at a deleted squad.
+- **`updatedAt` on HWID devices** (30.1), the time of the last subscription
+  fetch: the "last connection" line of the v3.9.0 cabinet. The shop's removal of
+  devices silent for 30 days reads the same field and is off by default: it acts
+  only on accounts whose owner turned it on in the cabinet. WireGuard devices
+  carry no `updatedAt`, so that cleanup never revokes a key.
+- **The shop release the facade is tested against is v3.9.0** (30.2, was
+  v3.8.6), the stand's reference is Remnawave 3.4.11. The facade serves every
+  call of that release.
+- **Checked on a stand (30.3)** with unmodified shops: the panel itself sent
+  `user_hwid_devices.added` and `user.expired` for a customer with Telegram and
+  for one with only an email. v3.9.0 with the previous panel: 0 of 4 notices sent.
+  The same shop after the panel's update: 4 of 4, to the right chat and address;
+  v3.8.6 with the new panel: 4 of 4. The stand's `differential` on v3.9.0 against
+  Remnawave 3.4.11 has nothing outside its registry of accepted differences.
+- **The stand's `differential` waits for the shop's first sync** (30.3) and
+  refuses a half where it failed: a hanging api.telegram.org used to let the walk
+  start before the demo users were linked, and the difference looked like ours.
+
 ### Fixed: name lookups on a cascade entry (milestones 29.1–29.3)
 
 Found on a production entry (agent `0e6d11a2`): every connection by name through

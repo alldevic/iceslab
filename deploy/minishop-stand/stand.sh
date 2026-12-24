@@ -415,6 +415,30 @@ reach the panel through a tariff would answer 400 and 502 on both halves, and
 the differential would compare two refusals."
 }
 
+# The shop's worker links the panel's users to its own in the sync it runs once
+# on every start, and the walk is meaningless before that. A quiet log does not
+# prove it has happened: the worker first asks api.telegram.org who the bot is,
+# and when that hangs it is silent for the whole 60 s timeout. So the sync is
+# read where the shop records it: `panel_sync_status`, later than this worker's
+# start. A failed one, or none in time, is fatal: such a half proves nothing.
+wait_for_first_sync() {
+  local which="$1" timeout="${2:-150}" started row waited=0
+  started="$(docker inspect -f '{{.State.StartedAt}}' remnawave-minishop-worker)" \
+    || die "no worker container on the $which half"
+  while (( waited < timeout )); do
+    row="$(docker exec remnawave-minishop-postgres sh -ec \
+      'psql -qtAX -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select status from panel_sync_status where last_sync_time > '"'$started'"'"' 2>/dev/null || true)"
+    case "$row" in
+      '') ;;
+      failed*) die "the shop's first sync failed on the $which half; its worker log says why" ;;
+      *) echo "stand: $which first sync $row after ${waited}s"; return 0 ;;
+    esac
+    sleep 1
+    waited=$(( waited + 1 ))
+  done
+  die "the shop's worker made no sync within ${timeout}s of the wait on the $which half"
+}
+
 # The walk reads the worker's log window, and the worker's own background sync
 # calls land in it unless it has gone quiet. Idleness is read as "the worker's
 # log tail did not change for N consecutive seconds", not as a particular line:
@@ -958,6 +982,7 @@ case "${1:-}" in
     buyer="${STAND_BUYER:-stand-buyer@example.com}"
     "$0" reset
     "$0" "up-$which"
+    wait_for_first_sync "$which"
     # Node traffic, so the walk compares two FILLED `topNodes` lists. Without it
     # both halves report an empty one and the claim that we always fill it is
     # never exercised (see seed_node_traffic.py).

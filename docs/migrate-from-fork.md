@@ -211,7 +211,12 @@ The script does not do these, in this order:
 5. **The reverse proxy in front of the panel**: if a rule of your Caddy handles
    `/rw/api/sub/...` for the shop gateway, keep it until milestone 21.3 of
    this port is in your build.
-6. Delete the old database and images only when you are sure (below).
+6. **The Mini Shop**: move the panel first, then the shop to v3.9.0. The old fork
+   names the user in its facade webhooks by an internal UUID (`user.uuid`), and
+   v3.9.0 finds nobody by it: expiry and new-device notices disappear without an
+   error. This panel (stage 30 on) sends the numeric `user.id` the shop stores,
+   which v3.8.6 understands as well.
+7. Delete the old database and images only when you are sure (below).
 
 ## Source of categories (geosite and geoip)
 
