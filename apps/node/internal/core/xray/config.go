@@ -29,11 +29,57 @@ import (
 // its queries out (22.7).
 const dnsInternalTag = "dns-internal"
 
-// hasCascadeFragments tells a cascade hop from a node with none: nil and empty
-// fragments render the same, as a plain node.
-func hasCascadeFragments(c *CascadeFragments) bool {
-	return c != nil && (len(c.Inbounds) > 0 || len(c.Outbounds) > 0 || len(c.RoutingRules) > 0 ||
-		len(c.Balancers) > 0 || len(c.Observatory) > 0)
+// cascadeEntryTerminal tells a cascade entry by the last rule the panel draws
+// for it: everything that matched no route is refused, {network: tcp,udp ->
+// blocked} with no other condition. A rule that also names who, where from or
+// where to (inboundTag, user, vlessRoute, domain, ip, port, protocol...) is not
+// that refusal. A fragment this cannot read is not it either.
+func cascadeEntryTerminal(c *CascadeFragments) bool {
+	if c == nil {
+		return false
+	}
+	for _, raw := range c.RoutingRules {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		var outbound string
+		if json.Unmarshal(fields["outboundTag"], &outbound) != nil || outbound != "blocked" {
+			continue
+		}
+		delete(fields, "type")
+		delete(fields, "outboundTag")
+		if len(fields) == 1 && isTCPAndUDP(fields["network"]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isTCPAndUDP reads a rule's `network` as xray does: a "tcp,udp" string or a
+// list, in any order and letter case. It is true for both networks and nothing
+// else.
+func isTCPAndUDP(raw json.RawMessage) bool {
+	var names []string
+	if json.Unmarshal(raw, &names) != nil {
+		var joined string
+		if json.Unmarshal(raw, &joined) != nil {
+			return false
+		}
+		names = strings.Split(joined, ",")
+	}
+	var tcp, udp bool
+	for _, name := range names {
+		switch strings.ToLower(name) {
+		case "tcp":
+			tcp = true
+		case "udp":
+			udp = true
+		default:
+			return false
+		}
+	}
+	return tcp && udp
 }
 
 // buildPolicyRules turns the node-level policy into xray routing rules.
@@ -982,14 +1028,22 @@ func renderMultiConfigInto(
 	}
 
 	// 22.7: the core's own name lookups (the `dns` section, tagged below) go
-	// through routing like any traffic, and on a node whose policy ends in a
-	// catch-all block they land in that block: every server waits out its
-	// timeout, the name is asked twice, ~16 s on each connection by name. They
-	// are sent out directly, right under the management rule. Only a node with a
-	// policy and no cascade: a node without a policy has nothing to block them,
-	// and a cascade entry's DNS takes the shared path (the customer's decision),
-	// so both render byte-identically to before.
-	internalDns := len(policy) > 0 && !hasCascadeFragments(cascade)
+	// through routing like any traffic, and where routing ends in a catch-all
+	// block they land in that block: every server waits out its timeout, the
+	// name is asked twice, ~16 s on each connection by name. They are sent out
+	// directly, right under the management rule. Two routings end that way: a
+	// node's policy (with a cascade or without) and a cascade entry, whose
+	// terminal rule refuses whatever matched no route.
+	//
+	// The core's own lookups go direct also on a cascade entry (decided
+	// 24.12.2026, replacing the "shared path" of 02.12: there was no such rule,
+	// the lookups fell into the terminal block). They only choose a rule
+	// (geoip:ru) and resolve what leaves the entry directly; names going into
+	// the link are resolved by the exit.
+	//
+	// A node with no policy and no entry terminal has nothing to block them and
+	// renders byte-identically to before.
+	internalDns := len(policy) > 0 || cascadeEntryTerminal(cascade)
 	if internalDns {
 		direct := map[string]any{
 			"type":        "field",
