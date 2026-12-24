@@ -2,8 +2,9 @@
 """Does this response read to the shop as "this panel build lacks the route"?
 
 The shop's own predicate, `bot/services/panel_api_responses.py::
-_is_missing_endpoint_response` (v3.8.6), applied to the dict the shop's request
-layer builds from a non-2xx answer (`panel_api_core.py`): the status, and a
+_is_missing_endpoint_response` (v3.9.0, unchanged since v3.8.6), applied to the
+dict the shop's request layer builds from a non-2xx answer
+(`panel_api_core.py`): the status, and a
 `details` dict that starts as `{message: "Request failed with status N",
 raw_response_text: <body>}` and is updated with the body's own keys when the
 answer is `application/json`. The same predicate is transcribed on the panel side

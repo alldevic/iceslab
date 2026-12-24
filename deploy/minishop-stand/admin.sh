@@ -161,6 +161,8 @@ record me                GET /api/admin/me
 record stats             GET /api/admin/stats
 record health            GET /api/admin/health
 record panel-squads      GET /api/admin/panel/internal-squads
+# New in v3.9.0: the tariff editor's external-squad dropdown.
+record panel-ext-squads  GET /api/admin/panel/external-squads
 record users-list        GET '/api/admin/users?limit=50'
 record user-seeded       GET /api/admin/users/910000002
 record user-seeded-refs  GET /api/admin/users/910000002/referrals

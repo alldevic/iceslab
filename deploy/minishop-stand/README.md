@@ -1,9 +1,9 @@
 # Mini Shop stand
 
 A manual differential test of the Remnawave facade. The unmodified
-[remnawave-minishop](https://gitlab.com/3252a8/remnawave-minishop) **v3.8.6** is
+[remnawave-minishop](https://gitlab.com/3252a8/remnawave-minishop) **v3.9.0** is
 brought up twice, once against this panel's facade and once against a real
-Remnawave **3.4.10** (the version that tag pins in
+Remnawave **3.4.11** (the version that tag pins in
 `deploy/dev/remnawave-versions.lock.json`). Each half gets the same tariff
 catalogue and node traffic, runs the same scripted purchase in the shop's QA
 mode, and then a walk of the shop's admin API on the user it just bought for.
@@ -29,8 +29,10 @@ under the buyer's and the shop's demo-seed addresses. Use a dedicated lab panel.
   openssl, sed. The probes also pull `nginx:1.27-alpine` (the TLS proxy and the shim). Network access: the first build of the shop images compiles
   nginx with brotli and takes several minutes.
 - A checkout of the shop at the tag, outside this repo:
-  `git clone https://gitlab.com/3252a8/remnawave-minishop.git && git -C remnawave-minishop checkout v3.8.6`
-  (`stand.sh` refuses any other version; `STAND_ANY_SHOP_VERSION=1` overrides).
+  `git clone https://gitlab.com/3252a8/remnawave-minishop.git && git -C remnawave-minishop checkout v3.9.0`
+  (`stand.sh` refuses any other version; `STAND_ANY_SHOP_VERSION=1` overrides,
+  the lock-file check included, for a probe against an older release; run
+  `reset` between two versions, the shop's database does not migrate back).
 - A lab panel of this repo on the host, dev process on `127.0.0.1:3000` (it must
   listen on `0.0.0.0`, the default), with `REMNAWAVE_COMPAT_ENABLED=true`, the
   facade's migrations applied, and the prefix in `REMNAWAVE_COMPAT_PREFIX`
@@ -55,7 +57,7 @@ under the buyer's and the shop's demo-seed addresses. Use a dedicated lab panel.
   names).
 
 External images: `postgres:17.12`, `redis:7-alpine`, `valkey/valkey:9-alpine`,
-`remnawave/backend:3.4.10`, `remnawave/subscription-page:7.2.6`, and the shop's
+`remnawave/backend:3.4.11`, `remnawave/subscription-page:7.2.6`, and the shop's
 own pinned build bases (alpine, ubuntu, node, nginx). The shop's images are built
 from source; `3252a8/remnawave-minishop-*` from a registry are not used.
 `iceslab-frontend:stand` is built from `apps/panel-frontend/Dockerfile` of this
@@ -68,7 +70,7 @@ All from this directory, with `MINISHOP_DIR` set.
 | | |
 |---|---|
 | `./stand.sh up-iceslab` | shop -> facade (through `panel-front`); seeds the shop's demo fixtures; creates the stand's two squads on the panel and strips their profiles; stores the tariff catalogue; asserts the frontend image forwards the facade prefix and still serves the SPA |
-| `./stand.sh up-ref` | shop -> real Remnawave 3.4.10 in docker; stores the same catalogue |
+| `./stand.sh up-ref` | shop -> real Remnawave 3.4.11 in docker; stores the same catalogue |
 | `./stand.sh check iceslab\|ref` | what `up-*` asserts, on a stand that is up: admin seeded, the worker has a panel key |
 | `./stand.sh seed-tariffs` | the catalogue step alone |
 | `./stand.sh half iceslab\|ref DIR` | one half from dropped volumes: up, node traffic, purchase, admin walk; writes `<half>-buy.*` and `<half>-admin.{log,jsonl,trace}` into `DIR` |
@@ -203,8 +205,11 @@ the failure these were written against.
 - The reference shop's worker only sees `PANEL_API_KEY` through its env file;
   `stand.sh` fills it from the shop's compose, and asserts both workers have one.
 - The shop's demo seed may exit non-zero; `stand.sh` checks the admin row.
-- The shop's Dockerfile needs a real `.git` directory in the checkout (a git
-  worktree does not work); `MINISHOP_BUILD_*` args carry the version.
+- The reference half builds with the shop's own compose, where the Dockerfile
+  reads `.git` (`VERSION_SOURCE=git`): the checkout needs a real `.git`
+  directory (a git worktree does not work). The iceslab half passes
+  `VERSION_SOURCE=ci` and `MINISHOP_BUILD_*` and does not read it (a v3.8.6
+  checkout needs it on both).
 - `compare_traces.py` finds the registry relative to this repo's root.
 - The shop caches the squad list and the system metadata for 300 s, so counters
   of those lines in the admin trace may differ by one between runs; the

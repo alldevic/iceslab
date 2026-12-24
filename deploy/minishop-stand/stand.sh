@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drive the Mini Shop (remnawave-minishop v3.8.6, unmodified) against either this
+# Drive the Mini Shop (remnawave-minishop v3.9.0, unmodified) against either this
 # panel's Remnawave-compat facade or a real Remnawave, for the differential test
 # described in README.md next to this file.
 #
@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The shop version this stand is written for, and the Remnawave it certifies
 # against (deploy/dev/remnawave-versions.lock.json of that tag).
-SHOP_TAG="v3.8.6"
+SHOP_TAG="v3.9.0"
 # The shop's checkout. No default: the stand is only meaningful against a known
 # shop version, and guessing a path would run it against whatever is there.
 SHOP="${MINISHOP_DIR:-}"
@@ -97,11 +97,14 @@ if ! offline "${1:-}"; then
   fi
   # ...and the Remnawave the reference half runs has to be the one that tag
   # certifies, or the differential compares the facade to a version the shop
-  # does not stand behind.
-  lock_ver="$(sed -n 's/.*"remnawave_panel": *"\([^"]*\)".*/\1/p' "$SHOP/deploy/dev/remnawave-versions.lock.json" 2>/dev/null | head -1)"
-  env_ver="$(sed -n 's/^REMNAWAVE_DEV_VERSION=//p' "$HERE/remnawave-ref.env" | tail -1)"
-  [[ -n "$lock_ver" && "$lock_ver" == "$env_ver" ]] \
-    || die "remnawave-ref.env pins Remnawave '$env_ver', the shop's lock file says '${lock_ver:-nothing}'"
+  # does not stand behind. Skipped with the override above: an older tag (a
+  # probe against the previous release) pins an older Remnawave.
+  if [[ -z "${STAND_ANY_SHOP_VERSION:-}" ]]; then
+    lock_ver="$(sed -n 's/.*"remnawave_panel": *"\([^"]*\)".*/\1/p' "$SHOP/deploy/dev/remnawave-versions.lock.json" 2>/dev/null | head -1)"
+    env_ver="$(sed -n 's/^REMNAWAVE_DEV_VERSION=//p' "$HERE/remnawave-ref.env" | tail -1)"
+    [[ -n "$lock_ver" && "$lock_ver" == "$env_ver" ]] \
+      || die "remnawave-ref.env pins Remnawave '$env_ver', the shop's lock file says '${lock_ver:-nothing}'"
+  fi
   # The Dockerfile's version stamp comes in as build args; see stand.override.yml.
   MINISHOP_BUILD_COMMIT="$(git -C "$SHOP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   export MINISHOP_BUILD_COMMIT
@@ -1125,7 +1128,7 @@ STUB
     # none had been called by a real shop: their whole guard was the panel's own
     # tests. The shop reaches them only through a chain of preconditions, every
     # link of which fails QUIETLY: it must certify the Remnawave version the
-    # facade declares (3.4.10 is in v3.8.6's `certified_versions`), a
+    # facade declares (3.4.10 is in v3.9.0's `certified_versions`), a
     # premium-bearing subscription must be ALIVE (the admin walk deletes its
     # buyer, so a probe run after one finds no candidates), the tariff's premium
     # squad must resolve to nodes (or the worker logs "no accessible nodes" and
@@ -1479,8 +1482,8 @@ in 60 s. The run proved nothing."
 
     # ASCII-escaped exactly as buildRemnaWebhookBody does, including the
     # non-ASCII case that motivates it.
-    ascii='{"name":"user.expired","payload":{"user":{"uuid":"1","telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
-    escaped='{"name":"user.expired","payload":{"user":{"uuid":"1","telegramId":null,"email":"почта@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
+    ascii='{"name":"user.expired","payload":{"user":{"id":1,"telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
+    escaped='{"name":"user.expired","payload":{"user":{"id":1,"telegramId":null,"email":"почта@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
 
     wmark="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "stand: webhook signature through a real proxy"
@@ -1498,9 +1501,9 @@ in 60 s. The run proved nothing."
     # logs "Panel webhook event received: <name>" for each one it took in.
     # (Whether it ACTS needs a subscriber that exists: the shop's contract gate in
     # the panel's own tests covers that.)
-    stage='{"name":"user.expires_in_24_hours","payload":{"user":{"uuid":"1","telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
+    stage='{"name":"user.expires_in_24_hours","payload":{"user":{"id":1,"telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
     # A WireGuard tunnel shown to the shop as a device: `wg:<id>` as the hwid.
-    wg='{"name":"user_hwid_devices.added","payload":{"user":{"uuid":"1","telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"},"hwidUserDevice":{"hwid":"wg:00000000-0000-4000-8000-000000000001","platform":"WireGuard/AmneziaWG","osVersion":null,"deviceModel":"10.8.0.2 / fd00::2","createdAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
+    wg='{"name":"user_hwid_devices.added","payload":{"user":{"id":1,"telegramId":null,"email":"probe@example.test","expireAt":"2030-01-01T00:00:00.000Z"},"hwidUserDevice":{"hwid":"wg:00000000-0000-4000-8000-000000000001","platform":"WireGuard/AmneziaWG","osVersion":null,"deviceModel":"10.8.0.2 / fd00::2","createdAt":"2030-01-01T00:00:00.000Z"}},"meta":{}}'
     probe "24-hour stage event, through nginx"        "$proxied" "$stage" 200
     probe "new device event (wg: tunnel), through nginx" "$proxied" "$wg" 200
     wlog="$(docker logs --since "$wmark" remnawave-minishop-backend 2>&1)"
@@ -1672,7 +1675,7 @@ usage: $(basename "$0") <command>
   mint-token   admin login (PANEL_ADMIN_USER/PANEL_ADMIN_PASSWORD) -> an icp_ token in .runtime/panel-token
   up-iceslab   shop -> this panel's facade, through the panel's own frontend image
                (needs the panel running with the facade on)
-  up-ref       shop -> a real Remnawave 3.4.10 in docker (the reference half)
+  up-ref       shop -> a real Remnawave 3.4.11 in docker (the reference half)
   down         stop both halves, keep their volumes
   reset        stop both halves AND drop their volumes
   status       what is running

@@ -42,10 +42,10 @@ const USER_INCLUDE = {
  * Its MAJOR is the load-bearing part: the client derives the user-identity model
  * and the whole route set from it, so changing this to a 2.x string silently
  * re-points every user-scoped call at an identity this facade no longer emits.
- * The exact value is the client's certified preset for the 3.x generation (the
- * shop's `remnawave_support.json` at v3.8.6 names 3.4.10), which keeps us on its
- * tested matrix instead of in best-effort mode, and equals the reference the
- * shop stand compares against.
+ * The exact value is one of the client's certified versions for the 3.x
+ * generation (`certified_versions` in the shop's `remnawave_support.json`; at
+ * v3.9.0 the preset is 3.4.11 and 3.4.10 is still listed), which keeps us on its
+ * tested matrix instead of in best-effort mode.
  */
 const REMNAWAVE_API_VERSION = '3.4.10';
 
@@ -860,7 +860,7 @@ export async function remnawaveCompatRoutes(app: FastifyInstance): Promise<void>
   // module exists to make that declaration true — so this string and the shapes
   // below move together or not at all.
   //
-  // 3.4.10 is the client's certified preset for that generation (its
+  // 3.4.10 is one of the client's certified versions for that generation (its
   // remnawave_support.json), which puts us on the matrix it actually tests
   // rather than in the best-effort mode an unrecognised version falls into.
   //

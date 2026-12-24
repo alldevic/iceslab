@@ -22,7 +22,7 @@ BODY = {
     "name": "user.expired",
     "payload": {
         "user": {
-            "uuid": "1",
+            "id": 1,
             "telegramId": None,
             "email": "почта@example.test",
             "expireAt": "2030-01-01T00:00:00.000Z",

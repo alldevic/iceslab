@@ -4,18 +4,20 @@
 # two compose files (see stand.sh).
 #
 # 1. The version stamp as build args instead of a git call. The shop's
-#    Dockerfile derives the image version by running `git describe` inside the
-#    build context, and it needs a real `.git` directory there (a git WORKTREE
-#    has a `.git` file pointing outside the context, and the build fails). The
-#    Dockerfile already skips git when the tag and commit are supplied, so
-#    supply them. Provenance is `custom` because we built it: the source is the
-#    unmodified v3.8.6 tag, but the image is not an official one.
+#    Dockerfile (v3.9.0) takes VERSION_SOURCE: with its default `git` a stage
+#    runs git over a bind-mounted `.git`, which has to be a real directory (a
+#    git WORKTREE has a `.git` file pointing outside the context, and the build
+#    fails); with `ci` that stage is not built and the tag and commit come from
+#    the build args, so `.git` is not needed. A v3.8.6 checkout ignores the arg
+#    and still needs the directory. Provenance is `custom` because we built it:
+#    the source is the unmodified tag, but the image is not an official one.
 #    Every service that builds the backend or worker image gets it, so one
 #    image name never comes from two different builds.
 x-shop-build: &shop-build
   context: .
   dockerfile: deploy/docker/Dockerfile
   args:
+    VERSION_SOURCE: ci
     REMNAWAVE_MINISHOP_BUILD_TAG: ${MINISHOP_BUILD_TAG:?set in the env file}
     REMNAWAVE_MINISHOP_BUILD_COMMIT: ${MINISHOP_BUILD_COMMIT:-unknown}
     REMNAWAVE_MINISHOP_BUILD_PROVENANCE: custom

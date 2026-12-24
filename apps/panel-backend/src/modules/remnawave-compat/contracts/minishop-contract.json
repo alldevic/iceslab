@@ -1,9 +1,9 @@
 {
   "source": {
     "repo": "git@gitlab.com:3252a8/remnawave-minishop.git",
-    "describe": "v3.8.6",
-    "commit": "45b6ff5b82d6093e1d17333c4d31b4f91e6c2f25",
-    "committed": "2026-11-20"
+    "describe": "v3.9.0",
+    "commit": "1b3084dc1ef140ec842d97fdf8da056f5d8ad490",
+    "committed": "2026-12-13"
   },
   "operations": [
     {
@@ -138,7 +138,7 @@
       "idempotent": true,
       "empty_success_body": false,
       "identity_sensitive": false,
-      "compatibility_note": "The username lookup route remains stable through 3.4.10; 3.1+ reports an absent user as 404/A063.",
+      "compatibility_note": "The username lookup route remains stable through 3.4.11; 3.1+ reports an absent user as 404/A063.",
       "coverage": [
         "unit",
         "live-read"
@@ -439,6 +439,29 @@
       "method": "GET",
       "path": "/subscription-page-configs/{uuid}",
       "log_label": "/subscription-page-configs",
+      "generations": [
+        "rw2-uuid-user-id",
+        "rw3-numeric-user-id"
+      ],
+      "success_statuses": [
+        200
+      ],
+      "response_shape": "JSON envelope with response",
+      "mutation": false,
+      "idempotent": true,
+      "empty_success_body": false,
+      "identity_sensitive": false,
+      "compatibility_note": "Stable across the certified API generations.",
+      "coverage": [
+        "unit",
+        "live-read"
+      ]
+    },
+    {
+      "operation": "external-squads.list",
+      "method": "GET",
+      "path": "/external-squads",
+      "log_label": "/external-squads",
       "generations": [
         "rw2-uuid-user-id",
         "rw3-numeric-user-id"
