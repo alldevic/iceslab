@@ -214,6 +214,7 @@ export const CLIENTS = {
     site: 'https://github.com/2dust/v2rayNG/releases',
     platforms: ['android'],
     // Plain links, not xray-json (13.4): see the v2rayNG rule in CLIENT_RULES.
+    // A new panel hands 2.x the array instead (the `v2rayNG 2.x` rule).
     format: 'plain',
     uaSamples: [
       { ua: 'v2rayNG/1.10.24', source: 'v2rayNG@bd21bbc app/src/main/java/com/v2ray/ang/util/HttpUtil.kt:154-158' },
@@ -488,6 +489,8 @@ export interface ClientRule {
    * one (`Line unrecognized: 'Jc = 4'`). Absent = the rule names no flavour.
    */
   proto?: 'amneziawg' | 'wireguard';
+  /** The template the rule's clients are framed by; absent = the Default. */
+  templateName?: string;
   clients: ClientId[];
 }
 
@@ -510,6 +513,17 @@ export const CLIENT_RULES: ClientRule[] = [
   // Its own rule: the old `stash` sat inside the Clash rule in lower case, and
   // the app sends `Stash`.
   { name: 'Stash', pattern: '(?i)stash', format: 'stash', priority: 45, clients: ['stash'] },
+  // v2rayNG 2.x and newer (core 26.1.13+, which reads the flat outbounds) take
+  // the array and get the routing rules with it; the template adds the sniffing
+  // those rules need. Seeded on a new panel only (m31.3).
+  {
+    name: 'v2rayNG 2.x',
+    pattern: 'v2rayNG/([2-9]|[1-9][0-9]+)\\.',
+    format: 'xrayjson-array',
+    templateName: 'v2rayNG',
+    priority: 48,
+    clients: ['v2rayng'],
+  },
   // v2rayNG before v2rayN: its UA contains `v2rayN`, and the two get different
   // formats (13.4). Plain links for v2rayNG: on 2.2.6 (the fork, 2026-09-07) a
   // whole xray config from a subscription came in as ONE nameless "custom

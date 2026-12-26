@@ -98,14 +98,25 @@ const HTTP_IN = `{
       "settings": {}
     }`;
 
+// v2rayNG hands its SOCKS inbound IP addresses (hev-tunnel), so without
+// sniffing no domain rule would match there.
+const SOCKS_IN_SNIFFING = `{
+      "tag": "socks-in",
+      "port": 10808,
+      "listen": "127.0.0.1",
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": true },
+      "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
+    }`;
+
 // xray-json-array: the body is ONE config, the frame of each element. The
 // panel writes one copy per node, the node's outbound first and its remarks on
 // top; `iceslab` sits on that one object and is removed from every copy.
-const XRAY_JSON_ARRAY = `{
-  "iceslab": { "routing": "preset" },
+const xrayJsonArray = (service: string, socksIn: string): string => `{
+  "iceslab": ${service},
   "log": { "loglevel": "warning" },
   "inbounds": [
-    ${SOCKS_IN},
+    ${socksIn},
     ${HTTP_IN}
   ],
   "outbounds": [
@@ -119,6 +130,20 @@ const XRAY_JSON_ARRAY = `{
   }
 }
 `;
+
+const XRAY_JSON_ARRAY = xrayJsonArray('{ "routing": "preset" }', SOCKS_IN);
+
+/**
+ * m31.3: the ready template for v2rayNG 2.x (core 26.1.13 and newer): the array
+ * Default with flat outbounds and sniffing. Not a Default: a row the seed
+ * migration writes on a new panel, and the SRR rule `v2rayNG 2.x` names it. The
+ * migration holds a copy of this body; a test keeps the two equal.
+ */
+export const V2RAYNG_TEMPLATE_NAME = 'v2rayNG';
+export const V2RAYNG_TEMPLATE_BODY = xrayJsonArray(
+  '{ "routing": "preset", "outbounds": "flat" }',
+  SOCKS_IN_SNIFFING,
+);
 
 // xray-json: our own contract, every node in ONE config, a balancer over them
 // when asked; the panel puts the proxy outbounds first and the catch-all last.

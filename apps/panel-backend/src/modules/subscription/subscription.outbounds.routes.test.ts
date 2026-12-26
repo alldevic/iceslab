@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../../app.js';
 import { prisma } from '../../prisma.js';
@@ -7,11 +10,17 @@ import { cleanDatabase } from '../../../tests/helpers/db.js';
 import { registerAndLogin } from '../../../tests/helpers/auth.js';
 import { DEFAULT_TEMPLATE_BODIES } from '../subscription-templates/templates.defaults.js';
 import { invalidateTemplateCache } from '../subscription-templates/templates.service.js';
+import { invalidateSrrCache } from '../srr/srr.service.js';
 
 /**
  * m31.1: the form of the xray outbounds as the route picks it: `?outbounds=`,
  * then the template's `iceslab.outbounds`, else nested.
  */
+const SEED = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../../prisma/migrations/20261226100000_srr_v2rayng_2x_seed/migration.sql',
+);
+
 let app: FastifyInstance;
 let token: string;
 
@@ -77,6 +86,26 @@ describe('GET /sub/:token?outbounds=', () => {
       expect(await form(t, q), type).toBe('flat');
       expect(await form(t, `${q}&outbounds=nested`), type).toBe('nested');
     }
+  });
+
+  it('on a new panel v2rayNG 2.x gets flat outbounds and sniffing, by the seeded rule and template', async () => {
+    // The seed migration asks for an empty panel: before the admin is made.
+    await cleanDatabase();
+    const sql = readFileSync(SEED, 'utf8').split('\n').filter((l) => !l.startsWith('--')).join('\n');
+    for (const statement of sql.split(/;\s*\n/).filter((x) => x.trim())) await prisma.$executeRawUnsafe(statement);
+    invalidateSrrCache();
+    invalidateTemplateCache();
+    token = await registerAndLogin(app);
+    const t = await subscriber();
+    const get = async (ua: string) =>
+      (await app.inject({ method: 'GET', url: `/sub/${t}`, headers: { 'user-agent': ua } })).body;
+
+    const [doc] = JSON.parse(await get('v2rayNG/2.4.9')) as [
+      { inbounds: { sniffing?: unknown }[]; outbounds: { settings: Record<string, unknown> }[] },
+    ];
+    expect(doc.outbounds[0]!.settings.address).toBe('eu1.test');
+    expect(doc.inbounds[0]!.sniffing).toEqual({ enabled: true, destOverride: ['http', 'tls', 'quic'] });
+    expect(Buffer.from(await get('v2rayNG/1.9.30'), 'base64').toString()).toMatch(/^vless:\/\//);
   });
 
   it('changes nothing in the other formats', async () => {

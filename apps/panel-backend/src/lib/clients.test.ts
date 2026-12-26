@@ -43,6 +43,12 @@ describe('v2rayNG and v2rayN are told apart (13.4)', () => {
   it('v2rayNG/... does not land on the v2rayN rule', () => {
     expect(firstMatch('v2rayNG/1.10.24')).toMatchObject({ name: 'v2rayNG', format: 'plain' });
   });
+  it.each(['2.0.0', '2.4.9', '10.1'])('v2rayNG/%s gets the array with its template', (v) => {
+    expect(firstMatch(`v2rayNG/${v}`)).toMatchObject({ name: 'v2rayNG 2.x', format: 'xrayjson-array', templateName: 'v2rayNG' });
+  });
+  it.each(['v2rayNG/1.9.30', 'v2rayNG'])('%s stays on plain links', (ua) => {
+    expect(firstMatch(ua)).toMatchObject({ name: 'v2rayNG', format: 'plain' });
+  });
   it('v2rayN/... still gets xray-json', () => {
     expect(firstMatch('v2rayN/7.16.3')).toMatchObject({ name: 'v2rayN', format: 'xrayjson' });
   });

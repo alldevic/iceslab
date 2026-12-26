@@ -156,9 +156,9 @@ describe('the move of the filled installation', () => {
 
   const target = (): string => withDatabase(URL, state.target!);
 
-  it('applies 48 + 12 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
+  it('applies 48 + 13 migrations, marks the 7 analogs, takes the 15 old names out of the journal', async () => {
     const steps = Object.fromEntries(state.report!.report.steps.map((s) => [s.step, s]));
-    expect(steps['migrate-deploy']!.summary).toBe('60 migrations applied (expected 60)');
+    expect(steps['migrate-deploy']!.summary).toBe('61 migrations applied (expected 61)');
     expect(steps['journal']!.details).toMatchObject({ analogs: Object.keys(ANALOGS), removed: OLD_ONLY_MIGRATIONS });
     const names = (await q<{ migration_name: string }>(target(), `SELECT migration_name FROM _prisma_migrations ORDER BY migration_name`)).map((r) => r.migration_name);
     expect(names).toEqual(omegaMigrationNames());
@@ -326,9 +326,15 @@ describe('the move of the filled installation', () => {
     expect(srr.differsFromFresh.map((d) => d.name)).toEqual(expect.arrayContaining(['Clash', 'NekoBox/NekoRay', 'WireGuard', 'v2rayN', 'Happ']));
     expect(srr.differsFromFresh.find((d) => d.name === 'Outline')!.origin).toMatch(/edited by the operator/);
     expect(srr.notInFreshSeed).toEqual(['MyApp']);
-    expect(srr.missingFromDatabase).toEqual(['v2rayNG']); // the guard of its migration did not fire: v2rayN was edited
+    // v2rayNG: the guard of its migration did not fire, v2rayN was edited. v2rayNG 2.x: seeded on an empty panel only.
+    expect(srr.missingFromDatabase).toEqual(['v2rayNG 2.x', 'v2rayNG']);
     const clash = await q<{ format: string }>(target(), `SELECT format FROM subscription_response_rules WHERE name = 'Clash'`);
     expect(clash[0]!.format).toBe('clash'); // the fresh install says mihomo: not changed silently
+  });
+
+  it('gets neither the v2rayNG 2.x rule nor its template: its v2rayNG is served as before', async () => {
+    expect(await q(target(), `SELECT name FROM subscription_response_rules WHERE name = 'v2rayNG 2.x' OR template_name = 'v2rayNG'`)).toEqual([]);
+    expect(await q(target(), `SELECT name FROM subscription_templates WHERE name = 'v2rayNG'`)).toEqual([]);
   });
 
   it('swaps in and out: the old database is kept, a second move on the moved installation is refused', async () => {
