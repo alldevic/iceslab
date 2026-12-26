@@ -18,6 +18,10 @@ import { DEFAULT_TEMPLATE_BODIES } from '../subscription-templates/templates.def
 
 export type Frame = Record<string, unknown>;
 
+/** How an xray proxy outbound names its server: the lists `vnext` / `servers`,
+ *  or the keys straight in `settings` (the only form Xray 26.12.22 takes). */
+export type XrayOutboundsForm = 'nested' | 'flat';
+
 /** A frame read once per body. Bodies are few and immutable as strings. */
 const parsed = new Map<string, Frame>();
 
@@ -39,14 +43,21 @@ export function defaultFrame(type: TemplateType): Frame {
 }
 
 /** A deep copy of the frame without the service key, whether it asked for
- *  the panel's routing, and whether it asked for the panel's DNS rules to be
- *  poured into its own `dns` (`iceslab: { dns: merge }`, 19.8). The cached frame
- *  is never written to. */
-export function openFrame(frame: Frame): { cfg: Frame; routing: boolean; dnsMerge: boolean } {
+ *  the panel's routing, whether it asked for the panel's DNS rules to be
+ *  poured into its own `dns` (`iceslab: { dns: merge }`, 19.8), and the form of
+ *  the xray outbounds it names (`iceslab: { outbounds: flat }`; absent = the
+ *  caller's default). The cached frame is never written to. */
+export function openFrame(frame: Frame): {
+  cfg: Frame;
+  routing: boolean;
+  dnsMerge: boolean;
+  outbounds: XrayOutboundsForm | undefined;
+} {
   const cfg = structuredClone(frame);
-  const service = cfg.iceslab as { routing?: unknown; dns?: unknown } | undefined;
+  const service = cfg.iceslab as { routing?: unknown; dns?: unknown; outbounds?: unknown } | undefined;
   delete cfg.iceslab;
-  return { cfg, routing: service?.routing === 'preset', dnsMerge: service?.dns === 'merge' };
+  const outbounds = service?.outbounds === 'flat' || service?.outbounds === 'nested' ? service.outbounds : undefined;
+  return { cfg, routing: service?.routing === 'preset', dnsMerge: service?.dns === 'merge', outbounds };
 }
 
 /**

@@ -32,7 +32,9 @@ export function importTemplate(body: string, type?: TemplateType): ImportDraft {
   // Checked even without a type: the rules are one per language (the
   // Clash-family YAML, the JSON of sing-box and xray), so a broken file or a
   // service key we do not read is said now, not after the operator picks.
-  checkTemplateBody(resolved ?? (json ? 'singbox' : 'mihomo'), body);
+  // An untyped JSON is read as xray-json, which takes every key sing-box does
+  // and `outbounds` besides; the save checks against the type picked.
+  checkTemplateBody(resolved ?? (json ? 'xray-json' : 'mihomo'), body);
   return { body, type: resolved };
 }
 

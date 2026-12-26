@@ -99,6 +99,10 @@ const QuerySchema = z.object({
   // it on, `0` forces it off. Only meaningful for the xrayjson format - the
   // fragment outbound + dialerProxy is an Xray-native technique.
   fragment: z.enum(['0', '1']).optional(),
+  // How the xray outbounds name their server, over the template's
+  // `iceslab.outbounds`: `flat` for Xray 26.12.22 and newer. xrayjson,
+  // xrayjson-array and xkeen (which takes no template); others ignore it.
+  outbounds: z.enum(['flat', 'nested']).optional(),
   // Node selector for single-node formats (wgconf, amneziavpn, outline).
   // wg-quick holds one tunnel per file and an Outline key one server, so a user
   // with several such nodes gets one link per node, each pinned with
@@ -1126,7 +1130,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
               : undefined;
           return reply
             .type('application/json')
-            .send(buildXrayJson(served, { bundle: xjBundle, routingPreset, ownPresetRules, dnsRules, customRules: customRoutingRules, customDomainLists, tlsFragment, frame, remarks: docRemarks, presetGeoInline: await inlineGeo() }));
+            .send(buildXrayJson(served, { bundle: xjBundle, routingPreset, ownPresetRules, dnsRules, customRules: customRoutingRules, customDomainLists, tlsFragment, frame, outbounds: query.outbounds, remarks: docRemarks, presetGeoInline: await inlineGeo() }));
         }
         case 'xrayjson-array': {
           // A1: top-level JSON array of standalone xray configs (one per
@@ -1135,7 +1139,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
           // `bundle` (no balancer: the client picks a server, not an outbound).
           return reply
             .type('application/json')
-            .send(buildXrayJsonArray(served, { routingPreset, ownPresetRules, dnsRules, customRules: customRoutingRules, customDomainLists, tlsFragment, frame, presetGeoInline: await inlineGeo() }));
+            .send(buildXrayJsonArray(served, { routingPreset, ownPresetRules, dnsRules, customRules: customRoutingRules, customDomainLists, tlsFragment, frame, outbounds: query.outbounds, presetGeoInline: await inlineGeo() }));
         }
         case 'xkeen': {
           // XKeen (xray-core on Keenetic routers): outbounds + routing +
@@ -1152,7 +1156,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
               'Content-Disposition',
               `attachment; filename="${sanitizeFilename(result.json.user.username)}-xkeen.json"`,
             )
-            .send(buildXrayJson(served, { bundle: xkBundle, routingPreset, ownPresetRules, dnsRules, forRouter: true, customRules: customRoutingRules, customDomainLists }));
+            .send(buildXrayJson(served, { bundle: xkBundle, routingPreset, ownPresetRules, dnsRules, forRouter: true, customRules: customRoutingRules, customDomainLists, outbounds: query.outbounds }));
         }
         case 'outline':
           // Outline dynamic key: one Shadowsocks server, `?node=` picks which,

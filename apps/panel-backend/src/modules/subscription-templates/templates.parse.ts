@@ -13,6 +13,8 @@ import type { TemplateType } from '@iceslab/shared';
  *     the one value: it names the preset in force, not a preset of its own;
  *     and `includeHiddenHosts` (boolean), the hosts the operator hid go into
  *     this frame's format, and only there (A-236 step 6);
+ *     and, for xray-json and xray-json-array only, `outbounds: flat | nested`,
+ *     how the proxy outbounds name their server (Xray 26.12.22 takes only flat);
  *   - in a Clash-family proxy group: `include-proxies`, `select-random-proxy`,
  *     `shuffle-proxies-order` (booleans), how the panel fills that group;
  *   - in a Clash-family proxy provider: `include-proxies` (boolean), the nodes
@@ -105,7 +107,9 @@ export function checkTemplateBody(type: TemplateType, body: string): void {
     );
   }
 
-  checkServiceKey(root, ['routing', 'includeHiddenHosts', 'dns'], at, (key, value) => {
+  const topKeys = ['routing', 'includeHiddenHosts', 'dns'];
+  if (type === 'xray-json' || type === 'xray-json-array') topKeys.push('outbounds');
+  checkServiceKey(root, topKeys, at, (key, value) => {
     if (key === 'routing' && !(isScalar(value) && value.value === 'preset')) {
       return 'iceslab.routing takes one value, "preset" (the routing preset in force)';
     }
@@ -115,6 +119,9 @@ export function checkTemplateBody(type: TemplateType, body: string): void {
     }
     // A-236 step 6: the hosts the operator hid go into this frame's format.
     if (key === 'includeHiddenHosts') return booleanValue(key, value);
+    if (key === 'outbounds' && !(isScalar(value) && (value.value === 'flat' || value.value === 'nested'))) {
+      return 'iceslab.outbounds is "flat" or "nested" (how the proxy outbounds name their server)';
+    }
     return null;
   });
 

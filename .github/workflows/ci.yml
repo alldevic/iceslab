@@ -327,6 +327,27 @@ jobs:
           echo "XRAY_BIN=/tmp/xray-bin/xray" >> "$GITHUB_ENV"
           /tmp/xray-bin/xray version | sed -n 1p
 
+      # A second xray for the client formats only: 26.12.22 refuses the nested
+      # outbound settings, so the panel writes a flat form, and only a core can
+      # say it takes it. The nodes stay on the pin above; this one is in no
+      # manifest. Its own directory: xray reads the .dat files beside it.
+      - name: Install the next xray (for the client formats)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if curl -fsSL --retry 2 --retry-delay 3 -o /tmp/xray-next.zip \
+              https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip
+            then break; fi
+            echo "xray download failed (attempt ${attempt}/3)"
+            [ "$attempt" = 3 ] && exit 1
+            sleep $(( attempt * 5 ))
+          done
+          echo "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e  /tmp/xray-next.zip" | sha256sum -c -
+          unzip -o /tmp/xray-next.zip xray geosite.dat geoip.dat -d /tmp/xray-next-bin
+          chmod +x /tmp/xray-next-bin/xray
+          echo "XRAY_NEXT_BIN=/tmp/xray-next-bin/xray" >> "$GITHUB_ENV"
+          /tmp/xray-next-bin/xray version | sed -n 1p
+
       # A sing-box binary, for the same reason and with the same shape as xray
       # above: phase 4 moves the chain into a sing-box process whose config the
       # PANEL renders, and structure tests cannot answer the only question that
@@ -501,7 +522,7 @@ jobs:
             else
               echo "- tests: no report, so the part did not get as far as running"
             fi
-            echo "- config validity asked of the pinned engines: xray v26.3.27, sing-box v1.13.14 (our build with v2ray_api, core-singbox-v1.13.14)"
+            echo "- config validity asked of the pinned engines: xray v26.3.27 (client formats also v26.12.22), sing-box v1.13.14 (our build with v2ray_api, core-singbox-v1.13.14)"
             echo "- geo rule-sets compared on the release pair ${{ steps.geo.outputs.tag || '-' }} (dlc.dat and sing-geosite of one tag)"
           } >> "$GITHUB_STEP_SUMMARY"
 

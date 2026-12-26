@@ -5,7 +5,16 @@ import { ADS_GEOSITE, BUILTIN_PRESET_RULES, splitGeoTags, type DeviceRouteRule }
 import type { PresetGeoInline } from '../../geo-sets/geo-preset-inline.js';
 import { xrayDeviceRules, xrayDnsPinRules, xrayDnsRules, type XrayProxyTarget } from '../subscription.device-rules.js';
 import { exitsHaveIpv6, xrayQueryStrategy } from '../subscription.address-family.js';
-import { asArray, asObject, defaultFrame, dnsMergeable, insertAfter, openFrame, type Frame } from '../subscription.frames.js';
+import {
+  asArray,
+  asObject,
+  defaultFrame,
+  dnsMergeable,
+  insertAfter,
+  openFrame,
+  type Frame,
+  type XrayOutboundsForm,
+} from '../subscription.frames.js';
 
 /** An xray endpoint this format writes. The socks/http doors always; the rest
  *  as the shared table says (A-224), the same question the other formats ask,
@@ -125,6 +134,12 @@ export interface XrayJsonBuildOpts {
    * output byte-identical. Xray JSON only (the technique is Xray-native).
    */
   tlsFragment?: boolean;
+  /**
+   * How a proxy outbound names its server (see serverSettings), from
+   * `?outbounds=`: it wins over the frame's `iceslab.outbounds`. Absent in both
+   * = nested = byte-identical output.
+   */
+  outbounds?: XrayOutboundsForm;
   /**
    * Name for the single-config document as ONE entry. Clients that import a
    * whole xray config (v2rayNG, FoXray) take the row label from here; without
@@ -339,6 +354,25 @@ function dnsPlanFor(
 }
 
 /**
+ * The `settings` of a proxy outbound: the server and the one account on it.
+ * Xray 26.12.22 refuses the nested lists (`vnext` / `servers`) and cores before
+ * 25.9.11 do not read the flat keys, so both forms are written and the caller
+ * picks by client. In the nested form vmess, vless and socks/http put the
+ * account under `users`; trojan puts its password on the server itself.
+ */
+function serverSettings(
+  form: XrayOutboundsForm,
+  e: SubscriptionEndpoint,
+  list: 'vnext' | 'servers',
+  account: Record<string, unknown>,
+  users = true,
+): Record<string, unknown> {
+  const server = { address: e.host, port: e.port };
+  if (form === 'flat') return { ...server, ...account };
+  return { [list]: [{ ...server, ...(users ? { users: [account] } : account) }] };
+}
+
+/**
  * Build one xray proxy outbound from an endpoint. Extracted from buildXrayJson
  * (T1) so the single-config builder and buildXrayJsonArray emit byte-identical
  * outbounds from one place. The caller owns the proxyTags bookkeeping; the tag
@@ -349,18 +383,17 @@ function buildProxyOutbound(
   tlsFragment: boolean,
   fragmentTag: string,
   tag: string,
+  form: XrayOutboundsForm,
 ): Record<string, unknown> {
   if (e.protocol !== 'xray') throw new Error('unreachable'); // narrowing
-  // The Telegram doors: xray `socks` / `http` outbound, the `servers` form with
-  // one user (Xray-core infra/conf/socks.go:66-70, one member only). No TLS,
-  // no transport, and no TLS fragment: there is no ClientHello to split.
+  // The Telegram doors: xray `socks` / `http` outbound with one user
+  // (Xray-core infra/conf/socks.go:66-70, one member only). No TLS, no
+  // transport, and no TLS fragment: there is no ClientHello to split.
   if (isPlainXray(e)) {
     return {
       tag,
       protocol: e.subprotocol,
-      settings: {
-        servers: [{ address: e.host, port: e.port, users: [{ user: e.username, pass: e.password }] }],
-      },
+      settings: serverSettings(form, e, 'servers', { user: e.username, pass: e.password }),
     };
   }
   const sub = e.subprotocol ?? 'vless';
@@ -372,24 +405,12 @@ function buildProxyOutbound(
   // settings block by subprotocol.
   let settings: Record<string, unknown>;
   if (sub === 'trojan') {
-    settings = { servers: [{ address: e.host, port: e.port, password: e.uuid }] };
+    settings = serverSettings(form, e, 'servers', { password: e.uuid }, false);
   } else if (sub === 'vmess') {
-    settings = {
-      vnext: [
-        { address: e.host, port: e.port, users: [{ id: e.uuid, security: 'auto', alterId: 0 }] },
-      ],
-    };
+    settings = serverSettings(form, e, 'vnext', { id: e.uuid, security: 'auto', alterId: 0 });
   } else {
-    settings = {
-      vnext: [
-        {
-          address: e.host,
-          port: e.port,
-          // Vision flow: one rule for every format, see emitsVisionFlow.
-          users: [{ id: e.uuid, encryption: 'none', ...(emitsVisionFlow(e) ? { flow: e.flow } : {}) }],
-        },
-      ],
-    };
+    // Vision flow: one rule for every format, see emitsVisionFlow.
+    settings = serverSettings(form, e, 'vnext', { id: e.uuid, encryption: 'none', ...(emitsVisionFlow(e) ? { flow: e.flow } : {}) });
   }
 
   const streamSettings: Record<string, unknown> = { network, security };
@@ -553,12 +574,18 @@ export function buildXrayJson(
   const reservedTags = new Set<string>(['direct', 'block', ...xrayTags]);
   const fragmentTag = reservedTags.has('fragment') ? 'tls-fragment' : 'fragment';
 
+  // A-236 step 3: all of it goes into the frame, the operator's xray-json
+  // template or the Default (templates.defaults.ts: log, the client SOCKS
+  // inbound, direct and block).
+  const { cfg, routing, dnsMerge, outbounds } = openFrame(opts.frame ?? defaultFrame('xray-json'));
+  const form = opts.outbounds ?? outbounds ?? 'nested';
+
   // T1: per-endpoint outbound now built by the shared buildProxyOutbound. The
   // caller owns the tag, so the rules below and the outbound they point at can
   // only ever be given the same string.
   const proxyOutbounds = xrayEps.map((e, i) => {
     proxyTags.push(xrayTags[i]!);
-    return buildProxyOutbound(e, tlsFragment, fragmentTag, xrayTags[i]!);
+    return buildProxyOutbound(e, tlsFragment, fragmentTag, xrayTags[i]!, form);
   });
 
   // Slice 29 follow-up: when balancer is on AND we have ≥2 proxies, wrap
@@ -602,11 +629,7 @@ export function buildXrayJson(
   const splitRules = xrayDeviceRules(deviceRules, proxyTarget);
   const dnsPlan = dnsPlanFor(opts, endpoints, splitDns, proxyTarget);
 
-  // A-236 step 3: all of it goes into the frame, the operator's xray-json
-  // template or the Default (templates.defaults.ts: log, the client SOCKS
-  // inbound, direct and block). forRouter (XKeen) drops log and the inbound;
-  // the router owns those.
-  const { cfg, routing, dnsMerge } = openFrame(opts.frame ?? defaultFrame('xray-json'));
+  // forRouter (XKeen) drops log and the inbound; the router owns those.
   if (opts.forRouter) {
     delete cfg.log;
     delete cfg.inbounds;
@@ -777,8 +800,9 @@ export function buildXrayJsonArray(
     const tag = endpointTag(e);
     const fragmentTag = 'fragment';
     const applyFragment = tlsFragment && isXray;
+    const { cfg, routing, dnsMerge, outbounds } = openFrame(frame);
     const primary = isXray
-      ? buildProxyOutbound(e, applyFragment, fragmentTag, tag)
+      ? buildProxyOutbound(e, applyFragment, fragmentTag, tag, opts.outbounds ?? outbounds ?? 'nested')
       : buildHysteriaOutbound(e, tag);
 
     const fragment: Record<string, unknown>[] = applyFragment
@@ -804,7 +828,6 @@ export function buildXrayJsonArray(
     // first, and the catch-all through it last. Precedence of the rules
     // mirrors buildXrayJson: custom rules, domain lists, the preset, then the
     // frame's own (the Default's torrent rule).
-    const { cfg, routing, dnsMerge } = openFrame(frame);
     delete cfg.remarks;
     // A-236 step 6: the host's line under the server name, `meta` beside
     // `remarks` as Happ reads it (happ.su dev-docs/app-management, read 24.10),
