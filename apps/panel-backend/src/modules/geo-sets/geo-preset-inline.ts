@@ -62,9 +62,7 @@ export async function presetGeoInline(preset: RoutingPresetId): Promise<PresetGe
   if (memo.has(key)) return memo.get(key)!;
   const [s, i] = await Promise.all([parsedVersion(site.sha256, 'geosite'), parsedVersion(ip.sha256, 'geoip')]);
   const out: PresetGeoInline = { domains: {}, cidrs: {} };
-  for (const t of want.geosite) {
-    out.domains[t] = [...new Set(geositeEntries(s.buf, s.index, t).map((d) => XRAY_PREFIX[d.type] + d.value))];
-  }
+  for (const t of want.geosite) out.domains[t] = categoryDomains(s, t);
   for (const t of want.geoip) {
     out.cidrs[t] = [
       ...new Set(
@@ -81,7 +79,47 @@ export async function presetGeoInline(preset: RoutingPresetId): Promise<PresetGe
   return result;
 }
 
+/** A category in xray's spelling, de-duplicated, in file order. */
+function categoryDomains(site: Awaited<ReturnType<typeof parsedVersion>>, tag: string): string[] {
+  return [...new Set(geositeEntries(site.buf, site.index, tag).map((d) => XRAY_PREFIX[d.type] + d.value))];
+}
+
+export interface GeoCategories {
+  /** Changes when the data does: the set, its version and the tags read. */
+  key: string;
+  /** Per tag found (lower case). A tag the set does not have is absent. */
+  domains: Record<string, string[]>;
+}
+
+// By version and tag: the content under a sha never changes.
+const KEEP_CATEGORIES = 32;
+const categoryMemo = new Map<string, string[]>();
+
+/**
+ * Domain categories from the panel's category source, for whoever writes them
+ * out whatever SUBSCRIPTION_XRAY_GEO_INLINE says (the v2rayTun routing header).
+ * null when no geosite set is served.
+ */
+export async function geositeCategories(tags: readonly string[]): Promise<GeoCategories | null> {
+  const site = await servedSet((await getCategorySource()).geosite);
+  if (!site) return null;
+  const have = [...new Set(tags)].filter((t) => site.tags.has(t)).sort();
+  const domains: Record<string, string[]> = {};
+  for (const t of have) {
+    const key = `${site.sha256}|${t}`;
+    let list = categoryMemo.get(key);
+    if (!list) {
+      list = categoryDomains(await parsedVersion(site.sha256, 'geosite'), t);
+      if (categoryMemo.size >= KEEP_CATEGORIES) categoryMemo.delete(categoryMemo.keys().next().value!);
+      categoryMemo.set(key, list);
+    }
+    domains[t] = list;
+  }
+  return { key: `${site.name}|${site.sha256}|${have.join(',')}`, domains };
+}
+
 /** For tests. */
 export function resetPresetGeoInlineMemo(): void {
   memo.clear();
+  categoryMemo.clear();
 }

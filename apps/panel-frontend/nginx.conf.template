@@ -254,6 +254,11 @@ server {
         sub_filter_once off;
         sub_filter '<script>' '<script nonce="$request_id">';
         sub_filter '<style>' '<style nonce="$request_id">';
+        # v2rayTun's `routing` header is up to 16 KB; with nginx's default
+        # 4-8k the answer is 502 "upstream sent too big header".
+        proxy_buffer_size 32k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
         proxy_pass http://$backend;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -289,6 +294,11 @@ server {
     # locations (static assets, honeypot) off it. The replies are JSON: no page
     # policy, the server-level headers apply as for /api/.
     location ^~ /${REMNAWAVE_COMPAT_PREFIX}/ {
+        # v2rayTun's `routing` header is up to 16 KB; with nginx's default
+        # 4-8k the answer is 502 "upstream sent too big header".
+        proxy_buffer_size 32k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
         proxy_pass http://$backend;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

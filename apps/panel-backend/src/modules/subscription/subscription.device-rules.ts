@@ -24,7 +24,7 @@ import { parseGeoRef, srsFileName } from '../geo-sets/geo-names.js';
 
 type Kind = 'domain' | 'ip' | 'port';
 
-function kindOf(m: string): Kind {
+export function kindOf(m: string): Kind {
   if (m.startsWith('port:')) return 'port';
   if (m.startsWith('geoip:')) return 'ip';
   const bare = m.split('/')[0]!;
@@ -56,7 +56,7 @@ export type XrayProxyTarget = { outboundTag: string } | { balancerTag: string } 
  * subdomain".
  */
 const XRAY_DOMAIN_PREFIXES = ['geosite:', 'domain:', 'full:', 'keyword:', 'regexp:'];
-function xrayDomain(m: string): string {
+export function xrayDomain(m: string): string {
   return XRAY_DOMAIN_PREFIXES.some((p) => m.startsWith(p)) ? m : `domain:${m}`;
 }
 

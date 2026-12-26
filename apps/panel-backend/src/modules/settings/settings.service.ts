@@ -32,6 +32,8 @@ export interface SubscriptionSettings {
   /** TLS-fragment - split the ClientHello via a freedom `fragment` outbound in
    *  the Xray JSON format so SNI-DPI cannot match the handshake. Xray JSON only. */
   tlsFragment: boolean;
+  /** The "direct" tag of the v2rayTun `routing` header; null = no header. */
+  v2raytunRouting: 'freedom' | 'direct' | null;
   /** R3-b - raw custom xray routing rules, or null. Applied to xray/xkeen. */
   customRoutingRules: Record<string, unknown>[] | null;
   /** R3 - operator-defined custom domain lists (direct/proxy/block), or null
@@ -164,6 +166,10 @@ export async function getSubscriptionSettings(): Promise<SubscriptionSettings> {
   // rows fall back to false, keeping the Xray JSON output byte-identical.
   const tlsFragment = map.get('subscriptionTlsFragment') === true;
 
+  // v2rayTun routing header. Anything but the two tags is off.
+  const v2raytunRaw = map.get('subscriptionV2raytunRouting');
+  const v2raytunRouting = v2raytunRaw === 'freedom' || v2raytunRaw === 'direct' ? v2raytunRaw : null;
+
   // R3-b - custom xray routing rules. Must be an array of objects, else null
   // so a hand-edited / malformed row can never break /sub.
   const customRaw = map.get('subscriptionCustomRoutingRules');
@@ -273,6 +279,7 @@ export async function getSubscriptionSettings(): Promise<SubscriptionSettings> {
     routingPreset: isRoutingPresetId(routingRaw) ? routingRaw : 'proxy-all',
     defaultPresetId: asString('subscriptionDefaultPresetId'),
     tlsFragment,
+    v2raytunRouting,
     customRoutingRules,
     customDomainLists,
     dnsRules,

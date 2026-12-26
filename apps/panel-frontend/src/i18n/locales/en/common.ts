@@ -379,6 +379,10 @@ export const common = {
     fragmentTitle: 'TLS fragment',
     fragmentHint:
       'Dials each server through a fragment outbound that chops the ClientHello into pieces, so SNI-based DPI cannot cleanly match it. Xray JSON format only.',
+    v2raytunTitle: 'Routing for v2rayTun',
+    v2raytunOff: 'Off',
+    v2raytunHint:
+      'Sends split routing (your domain lists and the preset) in a response header. Only for v2rayTun, and only when it gets plain links. The value is the name of the "direct" outbound in the app: check on a phone which one works (the app\'s log says the subscription\'s routing was applied, and a site that should go direct shows the phone\'s own address). A wrong value sends everything into the tunnel, with no error.',
     wgTitle: 'WireGuard configs',
     wgDns: 'DNS servers',
     wgDnsPlaceholder: '1.1.1.1, 9.9.9.9',

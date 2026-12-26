@@ -112,6 +112,10 @@ async function peerCertificateExpiry(url: string): Promise<string | null> {
  *                                                   so SNI-based DPI cannot
  *                                                   cleanly match the handshake.
  *                                                   Default false. Xray JSON only.
+ *   - `subscriptionV2raytunRouting` ('freedom' | 'direct' | null) - split routing
+ *                                                   for v2rayTun in the `routing` response
+ *                                                   header of plain links; the value is the
+ *                                                   "direct" outbound tag. Default null (off).
  *   - `subscriptionDnsRules` (DnsRule[], stage 19) - "names -> DNS server" rules added to
  *                                                   every routing preset; a preset's own
  *                                                   rule with the same name wins. Default none.

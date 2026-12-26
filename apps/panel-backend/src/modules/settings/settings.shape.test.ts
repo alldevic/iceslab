@@ -54,6 +54,7 @@ const WRITABLE = [
   'subscriptionRoutingPreset',
   'subscriptionEntryPoolSize',
   'subscriptionTlsFragment',
+  'subscriptionV2raytunRouting',
   'subscriptionCustomRoutingRules',
   'subscriptionCustomDomainLists',
   'subscriptionDnsRules',

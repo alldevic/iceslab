@@ -59,6 +59,7 @@ const SUBSCRIPTION = {
   subscriptionAnnounceTemplate: 'Left: {{TRAFFIC_LEFT}}',
   subscriptionRoutingPreset: 'ru-split',
   subscriptionTlsFragment: true,
+  subscriptionV2raytunRouting: 'direct',
   subscriptionWgDns: ['1.1.1.1', '2606:4700:4700::1111'],
   subscriptionWgDropIpv6: true,
   wgShowUnusedTunnels: true,

@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Box,
   NumberInput,
+  SegmentedControl,
   Stack,
   Switch,
   Text,
@@ -77,6 +78,8 @@ interface Draft {
   /** 19.15: an own preset as the default (its id), stronger than `preset`; null = the built-in one above. */
   defaultPresetId: string | null;
   tlsFragment: boolean;
+  /** The `routing` header for v2rayTun: the tag it takes for "direct", or off. */
+  v2raytunRouting: 'off' | 'freedom' | 'direct';
   /** One field, comma- or space-separated: what an operator pastes. */
   wgDns: string;
   wgDropIpv6: boolean;
@@ -120,6 +123,7 @@ export function SubscriptionMetadataPage() {
         subscriptionRoutingPreset: draft.preset,
         subscriptionDefaultPresetId: draft.defaultPresetId,
         subscriptionTlsFragment: draft.tlsFragment,
+        subscriptionV2raytunRouting: draft.v2raytunRouting === 'off' ? null : draft.v2raytunRouting,
         subscriptionWgDns: wgDnsList(draft.wgDns),
         subscriptionWgDropIpv6: draft.wgDropIpv6,
         wgShowUnusedTunnels: draft.wgShowUnusedTunnels,
@@ -441,6 +445,30 @@ export function SubscriptionMetadataPage() {
             </Text>
           </Stack>
 
+          {/* v2rayTun routing header */}
+          <Stack
+            gap={12}
+            style={{ padding: 20, borderRadius: 10, backgroundColor: CARD, border: `1px solid ${HAIRLINE}` }}
+          >
+            <Box style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <RouteIcon size={15} color={CYAN_HI} />
+              <CardCaption>{t('metadata.v2raytunTitle')}</CardCaption>
+            </Box>
+            <SegmentedControl
+              aria-label={t('metadata.v2raytunTitle')}
+              value={draft.v2raytunRouting}
+              onChange={(v) => patch({ v2raytunRouting: v as Draft['v2raytunRouting'] })}
+              data={[
+                { value: 'off', label: t('metadata.v2raytunOff') },
+                { value: 'freedom', label: 'freedom' },
+                { value: 'direct', label: 'direct' },
+              ]}
+            />
+            <Text style={{ fontFamily: DISPLAY, fontSize: 12, lineHeight: '16px', color: MIST }}>
+              {t('metadata.v2raytunHint')}
+            </Text>
+          </Stack>
+
           {/* WireGuard / AmneziaWG config lines */}
           <Stack
             gap={12}
@@ -504,6 +532,7 @@ function toDraft(s: AdminSettings): Draft {
     preset: s.subscriptionRoutingPreset ?? 'proxy-all',
     defaultPresetId: s.subscriptionDefaultPresetId ?? null,
     tlsFragment: s.subscriptionTlsFragment ?? false,
+    v2raytunRouting: s.subscriptionV2raytunRouting ?? 'off',
     wgDns: (s.subscriptionWgDns ?? []).join(', '),
     wgDropIpv6: s.subscriptionWgDropIpv6 ?? false,
     wgShowUnusedTunnels: s.wgShowUnusedTunnels ?? false,

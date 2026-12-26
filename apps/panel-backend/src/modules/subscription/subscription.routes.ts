@@ -43,7 +43,8 @@ import {
 import { endpointId, isLaterDevice, ofDevice, pickServer } from './endpoint-identity.js';
 import { matchRuleForUserAgent } from '../srr/srr.service.js';
 import type { ResolvedPreset } from '../routing-presets/routing-presets.resolve.js';
-import { loadDefaultPreset } from '../routing-presets/routing-presets.default.js';
+import { presetInForce } from './subscription.preset-in-force.js';
+import { setV2raytunRouting } from './subscription.v2raytun.js';
 import { frameFor, templateTypeForFormat } from '../subscription-templates/templates.service.js';
 import { frameIncludesHidden, type Frame } from './subscription.frames.js';
 import type { DeviceRouteRule } from '../routing-presets/routing-presets.builtins.js';
@@ -898,12 +899,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
         format === 'xkeen'
       ) {
         const settings = await getSubscriptionSettings();
-        preset =
-          (query.routing ? { kind: 'builtin', id: query.routing } : null) ??
-          result.userPreset ??
-          result.squadPreset ??
-          (await loadDefaultPreset(settings.defaultPresetId)) ??
-          { kind: 'builtin', id: settings.routingPreset };
+        preset = await presetInForce(query.routing, result, settings);
         routingPreset = preset.kind === 'builtin' ? preset.id : 'proxy-all';
         ownPresetRules = preset.kind === 'custom' ? preset.rules : undefined;
         dnsRules = effectiveDnsRules(preset, settings.dnsRules);
@@ -1183,6 +1179,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
             .send(linksFor('raw').filter((u) => u.length > 0).join('\n'));
         case 'plain':
         default:
+          if (format === 'plain') await setV2raytunRouting(reply, request.log, userAgent, query.routing, result);
           return reply
             .type('text/plain; charset=utf-8')
             .send(Buffer.from(filteredPlain.filter((u) => u.length > 0).join('\n'), 'utf8').toString('base64'));

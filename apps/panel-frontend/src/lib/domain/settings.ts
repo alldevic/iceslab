@@ -52,6 +52,9 @@ export interface AdminSettings extends PublicSettings {
   /** TLS-fragment - split the ClientHello in the Xray JSON format so SNI-DPI
    *  cannot match the handshake. Xray JSON only. */
   subscriptionTlsFragment?: boolean;
+  /** Split routing for v2rayTun in a response header: the "direct" outbound
+   *  tag; null = off. */
+  subscriptionV2raytunRouting?: 'freedom' | 'direct' | null;
   /** Resolvers for the `DNS =` line of wg configs; null/empty = no line. */
   subscriptionWgDns?: string[] | null;
   /** Take `::/0` out of AllowedIPs in every wg config. */
@@ -186,6 +189,7 @@ export interface UpdateSettingsInput {
   subscriptionRoutingPreset?: RoutingPresetId;
   subscriptionDefaultPresetId?: string | null;
   subscriptionTlsFragment?: boolean;
+  subscriptionV2raytunRouting?: 'freedom' | 'direct' | null;
   subscriptionWgDns?: string[] | null;
   subscriptionWgDropIpv6?: boolean;
   wgShowUnusedTunnels?: boolean;

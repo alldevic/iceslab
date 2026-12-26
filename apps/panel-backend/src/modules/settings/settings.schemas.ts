@@ -61,6 +61,10 @@ export const UpdateSettingsSchema = z.object({
   // TLS-fragment - split the client's outgoing ClientHello so SNI-based DPI
   // (RU TSPU / RKN) cannot cleanly match the handshake. Xray JSON format only.
   subscriptionTlsFragment: z.boolean().optional(),
+  // The `routing` response header for v2rayTun (plain links only): the outbound
+  // tag that app's core takes for "direct"; null = no header. Its own examples
+  // disagree (`freedom`, `direct`), so the operator picks after trying a phone.
+  subscriptionV2raytunRouting: z.enum(['freedom', 'direct']).nullable().optional(),
   // R3-b - raw custom xray routing rules (array of rule objects), or null to
   // clear. Applied to xray/xkeen subscription output ahead of the preset.
   subscriptionCustomRoutingRules: z
