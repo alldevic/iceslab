@@ -1,7 +1,7 @@
 # Mini Shop stand
 
 A manual differential test of the Remnawave facade. The unmodified
-[remnawave-minishop](https://gitlab.com/3252a8/remnawave-minishop) **v3.9.0** is
+[remnawave-minishop](https://gitlab.com/3252a8/remnawave-minishop) **v3.9.1** is
 brought up twice, once against this panel's facade and once against a real
 Remnawave **3.4.11** (the version that tag pins in
 `deploy/dev/remnawave-versions.lock.json`). Each half gets the same tariff
@@ -29,7 +29,7 @@ under the buyer's and the shop's demo-seed addresses. Use a dedicated lab panel.
   openssl, sed. The probes also pull `nginx:1.27-alpine` (the TLS proxy and the shim). Network access: the first build of the shop images compiles
   nginx with brotli and takes several minutes.
 - A checkout of the shop at the tag, outside this repo:
-  `git clone https://gitlab.com/3252a8/remnawave-minishop.git && git -C remnawave-minishop checkout v3.9.0`
+  `git clone https://gitlab.com/3252a8/remnawave-minishop.git && git -C remnawave-minishop checkout v3.9.1`
   (`stand.sh` refuses any other version; `STAND_ANY_SHOP_VERSION=1` overrides,
   the lock-file check included, for a probe against an older release; run
   `reset` between two versions, the shop's database does not migrate back).

@@ -1,7 +1,7 @@
 // What the shop's install screen is allowed to promise a buyer.
 //
 // The constraints checked here are the shop's, read from
-// `backend/config/subscription_guides_config.py` at v3.6.1 (14.6: re-check against v3.8.6 on the stand, 15.1; the file is the same at v3.9.0) — a document that
+// `backend/config/subscription_guides_config.py` at v3.6.1 (14.6: re-check against v3.8.6 on the stand, 15.1; the file is the same at v3.9.1) — a document that
 // breaks one of them is REJECTED whole, and the shop silently renders its own
 // generic guide instead. That failure is invisible from this side, which is
 // exactly why it is worth a test.

@@ -44,7 +44,7 @@ const USER_INCLUDE = {
  * re-points every user-scoped call at an identity this facade no longer emits.
  * The exact value is one of the client's certified versions for the 3.x
  * generation (`certified_versions` in the shop's `remnawave_support.json`; at
- * v3.9.0 the preset is 3.4.11 and 3.4.10 is still listed), which keeps us on its
+ * v3.9.1 the preset is 3.4.11 and 3.4.10 is still listed), which keeps us on its
  * tested matrix instead of in best-effort mode.
  */
 const REMNAWAVE_API_VERSION = '3.4.10';

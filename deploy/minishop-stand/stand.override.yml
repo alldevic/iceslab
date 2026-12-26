@@ -4,7 +4,7 @@
 # two compose files (see stand.sh).
 #
 # 1. The version stamp as build args instead of a git call. The shop's
-#    Dockerfile (v3.9.0) takes VERSION_SOURCE: with its default `git` a stage
+#    Dockerfile (v3.9.1) takes VERSION_SOURCE: with its default `git` a stage
 #    runs git over a bind-mounted `.git`, which has to be a real directory (a
 #    git WORKTREE has a `.git` file pointing outside the context, and the build
 #    fails); with `ci` that stage is not built and the tag and commit come from

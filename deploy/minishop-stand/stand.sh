@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drive the Mini Shop (remnawave-minishop v3.9.0, unmodified) against either this
+# Drive the Mini Shop (remnawave-minishop v3.9.1, unmodified) against either this
 # panel's Remnawave-compat facade or a real Remnawave, for the differential test
 # described in README.md next to this file.
 #
@@ -14,7 +14,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The shop version this stand is written for, and the Remnawave it certifies
 # against (deploy/dev/remnawave-versions.lock.json of that tag).
-SHOP_TAG="v3.9.0"
+SHOP_TAG="v3.9.1"
 # The shop's checkout. No default: the stand is only meaningful against a known
 # shop version, and guessing a path would run it against whatever is there.
 SHOP="${MINISHOP_DIR:-}"
@@ -1153,7 +1153,7 @@ STUB
     # none had been called by a real shop: their whole guard was the panel's own
     # tests. The shop reaches them only through a chain of preconditions, every
     # link of which fails QUIETLY: it must certify the Remnawave version the
-    # facade declares (3.4.10 is in v3.9.0's `certified_versions`), a
+    # facade declares (3.4.10 is in v3.9.1's `certified_versions`), a
     # premium-bearing subscription must be ALIVE (the admin walk deletes its
     # buyer, so a probe run after one finds no candidates), the tariff's premium
     # squad must resolve to nodes (or the worker logs "no accessible nodes" and

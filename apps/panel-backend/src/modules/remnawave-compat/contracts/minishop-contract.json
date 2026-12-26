@@ -1,9 +1,9 @@
 {
   "source": {
     "repo": "git@gitlab.com:3252a8/remnawave-minishop.git",
-    "describe": "v3.9.0",
-    "commit": "1b3084dc1ef140ec842d97fdf8da056f5d8ad490",
-    "committed": "2026-12-13"
+    "describe": "v3.9.1",
+    "commit": "fbcba1ccbc816c16f42c6c90fc736598f36737c1",
+    "committed": "2026-12-25"
   },
   "operations": [
     {
