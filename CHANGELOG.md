@@ -69,6 +69,68 @@ through it every 0.2 s; `ACCEPTANCE-23.md` of the migration records).
   back on the backup 4 s after the kill. The backup carries traffic only for
   the time of the outage.
 
+### Added: clients on Xray 26.12.22, split routing for v2rayNG and v2rayTun (milestones 31.1–31.5)
+
+Nothing changes until you turn it on: without the new template key and the new
+setting every format is byte for byte the same and no header is added. Nothing
+is sent to the nodes; the agent and the cascades are the same. One migration,
+data only: it adds a template and a rule to an EMPTY database and touches
+nothing on a working panel.
+
+- **Outbounds in the flat form** (31.1). Xray 26.12.22 refuses the nested
+  `vnext` / `servers` lists that the panel has always written, so a client that
+  moves to that core cannot load our xray-json at all. A template of type
+  `xray-json` or `xray-json-array` can now say
+  `"iceslab": { "outbounds": "flat" }`, and a response rule that names the
+  template switches one app, or one version of it, without a panel rollout.
+  `?outbounds=flat|nested` in the address does the same for one link and wins
+  over the template; for `xkeen`, which takes no template, it is the only way.
+  Covers vless, vmess, trojan, socks and http. **Cores before 25.9.11 do not
+  read the flat form**, so switch by version, not everybody at once.
+- **v2rayNG 2.x on a new installation gets a JSON array with routing** (31.3):
+  the template `v2rayNG` (the Default, flat, with `sniffing` on the socks
+  inbound: the app hands over addresses, not names, and without sniffing no
+  domain rule matches) and the rule `v2rayNG 2.x` ahead of `v2rayNG`, which keeps
+  giving older versions links. An existing panel adds both by hand:
+  `docs/migrate-from-fork.md`, "Clients on new Xray cores".
+- **Split routing for v2rayTun in the `routing` response header** (31.2), off by
+  default: "Routing for v2rayTun" on the subscription page
+  (`subscriptionV2raytunRouting`: `freedom`, `direct` or off). Sent only to
+  v2rayTun and only with plain links. Built from your block, direct and proxy
+  lists, then the routing preset in force, then everything else into the
+  tunnel; at most 16 KB, the region's zones first and the rest of the category
+  while it fits. If your own lists do not fit, there is no header and a line in
+  the log. The value is the name the app gives its direct outbound; the
+  official examples disagree, and with the wrong one everything goes into the
+  tunnel without an error, so **try it on a phone first**. With the preset
+  `proxy-all` and no lists the header still goes out, with "everything into the
+  tunnel": it replaces routing the user set up in the app.
+- **The panel's nginx passes such a header** (31.2): larger response buffers for
+  the subscription and the facade. **If your own nginx stands in front of the
+  panel, give it `proxy_buffer_size 32k; proxy_buffers 8 32k;` before turning the
+  setting on**, otherwise v2rayTun gets 502 instead of the subscription.
+- **CI asks Xray 26.12.22 as well** about every client format; the nodes stay on
+  the pinned 26.3.27.
+- **The shop release the facade is tested against is v3.9.1** (31.4): its panel
+  contract is that of v3.9.0.
+- **Checked on a stand (31.5)** through an unmodified shop v3.9.1 (`/s/<token>`).
+  The array of the new template, run on cores 26.3.27 and 26.12.22 with
+  destinations given to its socks inbound as addresses: `api.oneme.ru`,
+  `gosuslugi.ru` and a name of the direct list with a foreign address go
+  direct, everything else into the tunnel; without `sniffing` the listed name
+  goes into the tunnel. The v2rayTun header (16 372 characters, 520 domains)
+  comes through the panel's nginx and the shop unchanged; 2.x versions of v2rayNG
+  get the array, 1.x get links, Happ gets what it got before.
+
+Known limitations:
+
+- **Cascade links still use the nested form** (`cascade.config.ts`). The nodes
+  run the pinned 26.3.27, which reads it; it has to be converted before the
+  nodes' core goes to 26.12.22.
+- Xray 26.12.22 also refuses, in any form, vless and trojan without TLS to a
+  public IP address. `allowInsecure`, and mKCP with a `header` as our xray-json
+  writes it, are refused by 26.3.27 already.
+
 ### Fixed: the facade's webhooks name the user as the shop knows them (milestones 30.1–30.3)
 
 For installations with a Mini Shop on the Remnawave-compatible facade. Nothing

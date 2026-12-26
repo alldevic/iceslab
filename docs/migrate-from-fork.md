@@ -23,7 +23,7 @@ traffic history, the admin account and its 2FA, API tokens, the node trust
 - A window of downtime for the panel: from the stop of backend and frontend
   (step 5 below) to the moment `/health` answers. The images are built BEFORE
   the stop (step 2), so the window holds no build: the copy of the database,
-  60 migrations, the transforms and the verification (they grow with the size of
+  61 migrations, the transforms and the verification (they grow with the size of
   the database; the 20.3 stand, a small synthetic one, took seconds), the swap
   and the start of the containers. The script prints the measured window at the
   end ("the panel was down for ..."). Measure it on a copy first if it matters
@@ -139,7 +139,7 @@ not counted and not touched.
 | Hysteria port-hopping range | the agent reports it now | comes back after the agent is reinstalled; until then the subscription does not carry it |
 | Hysteria `pinnedPeerCertSha256` of a profile | the pin comes from the node's report now | listed under `config-keys-dropped`; reinstall the agent |
 | Subscription body | other formats and orders (milestones 6.2, 6.4, 10.5, 12.x, 13.x) | links `/sub/<token>` stay the same |
-| Response rules (User-Agent to format) | left as they are | the report lists the differences from a fresh install (Clash and NekoBox stay on `clash`/`singbox` instead of `mihomo`, WireGuard priority 60 instead of 65, no `v2rayNG` rule when v2rayN was edited) |
+| Response rules (User-Agent to format) | left as they are | the report lists the differences from a fresh install (Clash and NekoBox stay on `clash`/`singbox` instead of `mihomo`, WireGuard priority 60 instead of 65, no `v2rayNG` rule when v2rayN was edited, no `v2rayNG 2.x` rule: see "Clients on new Xray cores") |
 | Redis: rate counters, login lockouts, honeypot list | temporary | none |
 | `hwid_user_devices.user_agent` over 512 characters | column type | cut |
 | Tables `inbounds`, `group_inbounds` | dead since long | **blocking** when not empty |
@@ -256,6 +256,75 @@ An installation that was already moved switches like this:
 Going back is the same choice with `geosite` and `geoip` (the built-in sets);
 nothing else changes. The workaround `ext-ip:geo-custom-ip:ru-direct` in a rule
 keeps working as it is.
+
+## Clients on new Xray cores
+
+Xray 26.12.22 refuses the nested form of the outbounds the panel writes by
+default; Xray before 25.9.11 does not read the flat one. So the form is chosen
+per response rule, through the template the rule names, and no panel rollout is
+needed for it. A moved or updated panel changes nothing by itself; only a new
+installation has the first step below already done.
+
+1. **v2rayNG 2.x** (core 26.1.13 and newer). Subscription templates: create one
+   of type `xray-json-array` named `v2rayNG` with this body. The `sniffing` is
+   what makes domain rules work there: the app hands xray addresses, not names.
+
+```json
+{
+  "iceslab": { "routing": "preset", "outbounds": "flat" },
+  "log": { "loglevel": "warning" },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "port": 10808,
+      "listen": "127.0.0.1",
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": true },
+      "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
+    },
+    {
+      "tag": "http-in",
+      "port": 10809,
+      "listen": "127.0.0.1",
+      "protocol": "http",
+      "settings": {}
+    }
+  ],
+  "outbounds": [
+    { "tag": "direct", "protocol": "freedom" },
+    { "tag": "block", "protocol": "blackhole" }
+  ],
+  "routing": {
+    "rules": [
+      { "type": "field", "protocol": ["bittorrent"], "outboundTag": "direct" }
+    ]
+  }
+}
+```
+
+   Response rules: create `v2rayNG 2.x`, User-Agent
+   `v2rayNG/([2-9]|[1-9][0-9]+)\.`, format `xrayjson-array`, template `v2rayNG`,
+   priority just ahead of your v2rayNG and v2rayN rules (48 when they are 49 and
+   50). Older versions stay on the rule they have. Check on a phone: update the
+   subscription, every server has its name and connects, a site of your direct
+   list sees the phone's own address. To undo it, disable the rule.
+   Keep the app's SOCKS port at 10808 and its SOCKS login off: a ready config is
+   run as it is, with the port written in it.
+2. **v2rayTun** gets routing in a response header, not a template: "Routing for
+   v2rayTun" on the subscription page. The value is the name the app gives its
+   direct outbound; its official examples disagree (`freedom`, `direct`), and
+   with the wrong one everything goes into the tunnel without an error. Try it on
+   a phone: a site of your direct list has to see the phone's own address. If
+   your own nginx stands in front of the panel, give it
+   `proxy_buffer_size 32k; proxy_buffers 8 32k;` first, or v2rayTun gets 502.
+3. **Happ, INCY, v2rayN and other apps on xray-json**: before the app ships core
+   26.12.22, and once its core is 25.9.11 or newer, give its rule a copy of the
+   template it uses now (the Default of its type if it names none) with
+   `"outbounds": "flat"` added to the `iceslab` block
+   (without `sniffing`). If only some versions of the app are new enough, make a
+   separate rule for them by User-Agent.
+4. **XKeen** takes no template: add `&outbounds=flat` to the address on the
+   router when its xray needs it.
 
 ## Checking away from the production host
 
